@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import ProviderError, UnsupportedParameterError
+from any_llm.types.completion import Embedding, Usage
 from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 
@@ -41,6 +43,9 @@ REASONING_EFFORT_TO_THINKING_BUDGETS = {
     "xhigh": 32768,
     "max": 32768,
 }
+
+# Cohere's documented per-request limit on `texts` for the v2 embed endpoint.
+_MAX_TEXTS_PER_EMBED = 96
 
 
 class CohereProvider(AnyLLM):
@@ -153,9 +158,23 @@ class CohereProvider(AnyLLM):
     ) -> CreateEmbeddingResponse:
         encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         embedding_kwargs = self._convert_embedding_params(inputs, **kwargs)
-        result = await self.client.embed(model=model, **embedding_kwargs)
-        response_data = {"model": model, "result": result}
-        return apply_encoding_format(self._convert_embedding_response(response_data), encoding_format)
+        texts = embedding_kwargs.pop("texts")
+        # The v2 embed endpoint rejects more than 96 texts per request, and
+        # AsyncClientV2.embed does not split them the way the v1 client does.
+        batches = [texts[i : i + _MAX_TEXTS_PER_EMBED] for i in range(0, len(texts), _MAX_TEXTS_PER_EMBED)] or [texts]
+        results = await asyncio.gather(
+            *(self.client.embed(model=model, texts=batch, **embedding_kwargs) for batch in batches)
+        )
+        responses = [self._convert_embedding_response({"model": model, "result": result}) for result in results]
+        response = responses[0]
+        if len(responses) > 1:
+            vectors = [item.embedding for part in responses for item in part.data]
+            response.data = [
+                Embedding(embedding=vector, index=i, object="embedding") for i, vector in enumerate(vectors)
+            ]
+            prompt_tokens = sum(part.usage.prompt_tokens for part in responses)
+            response.usage = Usage(prompt_tokens=prompt_tokens, total_tokens=prompt_tokens)
+        return apply_encoding_format(response, encoding_format)
 
     @staticmethod
     @override

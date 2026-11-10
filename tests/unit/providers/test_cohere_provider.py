@@ -1552,3 +1552,30 @@ async def test_openai_style_params_are_renamed_for_chat_stream() -> None:
     assert sent["stop_sequences"] == ["END"]
     assert sent["p"] == 0.5
     assert sent["max_tokens"] == 64
+
+
+@pytest.mark.asyncio
+async def test_aembedding_splits_inputs_over_cohere_limit() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    async def fake_embed(**kwargs: Any) -> Any:
+        texts = kwargs["texts"]
+        if len(texts) > 96:
+            msg = f"total number of texts must be at most 96 - received {len(texts)}"
+            raise ValueError(msg)
+        return _mock_embed_by_type_response([[float(text)] for text in texts], input_tokens=len(texts))
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(side_effect=fake_embed)
+
+        provider = CohereProvider(api_key="test-key")
+        result = await provider._aembedding("embed-v4.0", [str(i) for i in range(200)], input_type="search_query")
+
+    assert [len(call.kwargs["texts"]) for call in mock_client.embed.call_args_list] == [96, 96, 8]
+    assert all(call.kwargs["input_type"] == "search_query" for call in mock_client.embed.call_args_list)
+    assert [item.index for item in result.data] == list(range(200))
+    assert [item.embedding[0] for item in result.data] == [float(i) for i in range(200)]
+    assert result.usage.prompt_tokens == 200
