@@ -271,3 +271,40 @@ def test_stream_parses_json_lines(parts: list[bytes]) -> None:
     chunks, _ = _stream_with_body(parts)
 
     assert [chunk.choices[0].delta.content for chunk in chunks] == ["a", "b"]
+
+
+@pytest.mark.parametrize("separator", [b"", b" ", b"\n"])
+def test_stream_consumes_every_object_at_any_payload_boundary(separator: bytes) -> None:
+    first = '{"generated_text":"café"}'.encode()
+    second = b'{"generated_text":"b"}'
+    stream = first + separator + second
+
+    for boundary in range(len(stream) + 1):
+        chunks, _ = _stream_with_body([stream[:boundary], stream[boundary:]])
+        assert [chunk.choices[0].delta.content for chunk in chunks] == ["café", "b"], boundary
+
+
+@pytest.mark.parametrize("terminated", [False, True])
+def test_stream_rejects_oversized_messages(terminated: bool) -> None:
+    # Exercise both a growing unfinished message and a complete record in one PayloadPart.
+    prefix = b'{"generated_text":"'
+    content = "é".encode() * (512 * 1024)
+    parts = [prefix + content + b'"}\n'] if terminated else [prefix, content]
+
+    with pytest.raises(ValueError, match=r"SageMaker stream message exceeds .* bytes"):
+        _stream_with_body(parts)
+
+
+def test_stream_limit_applies_to_each_object_in_a_payload_part() -> None:
+    content = b"a" * (600 * 1024)
+    record = b'{"generated_text":"' + content + b'"}'
+
+    chunks, _ = _stream_with_body([record + record])
+
+    assert [len(chunk.choices[0].delta.content) for chunk in chunks] == [len(content), len(content)]
+
+
+def test_stream_resumes_after_malformed_lines_and_ignores_incomplete_eof() -> None:
+    chunks, _ = _stream_with_body([b'data: n/a\n{"generated_text":"ok"}{"generated_text":'])
+
+    assert [chunk.choices[0].delta.content for chunk in chunks] == ["ok"]
