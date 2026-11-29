@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Iterable, Iterator
 from time import time
 from typing import Any, Literal, cast
@@ -138,25 +139,57 @@ def _parse_stream_line(line: bytes) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _iter_sagemaker_stream_lines(events: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
-    """Regroup a SageMaker event stream into one `PayloadPart` event per line.
+_MAX_STREAM_MESSAGE_BYTES = 1024 * 1024
+_STREAM_WHITESPACE = re.compile(r"[ \t\r]+")
 
-    SageMaker does not align `PayloadPart` boundaries with the container's messages: a JSON object can be
-    split over several parts, and one part can carry several lines.
-    """
-    buffer = b""
+
+def _check_stream_message_size(size: int) -> None:
+    if size > _MAX_STREAM_MESSAGE_BYTES:
+        msg = f"SageMaker stream message exceeds {_MAX_STREAM_MESSAGE_BYTES} bytes"
+        raise ValueError(msg)
+
+
+def _iter_sagemaker_stream_lines(events: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Yield individual JSON objects from newline-delimited JSON or SSE payload parts."""
+    decoder = json.JSONDecoder()
+    pending = b""
     for event in events:
-        buffer += event.get("PayloadPart", {}).get("Bytes", b"")
-        *lines, buffer = buffer.split(b"\n")
-        # Containers that don't newline-terminate their messages send a complete object per part.
-        if _parse_stream_line(buffer) is not None:
-            lines.append(buffer)
-            buffer = b""
-        for line in lines:
-            if line.strip():
-                yield {"PayloadPart": {"Bytes": line}}
-    if buffer.strip():
-        yield {"PayloadPart": {"Bytes": buffer}}
+        part = event.get("PayloadPart", {}).get("Bytes", b"")
+        segments = part.split(b"\n")
+        for index, segment in enumerate(segments):
+            # Preserve split UTF-8 sequences byte for byte until the next PayloadPart.
+            line = (pending + segment).decode("utf-8", errors="surrogateescape")
+            offset = 0
+            while offset < len(line):
+                whitespace = _STREAM_WHITESPACE.match(line, offset)
+                if whitespace:
+                    offset = whitespace.end()
+                    if offset == len(line):
+                        break
+
+                start = offset
+                if line.startswith("data:", offset):
+                    start += len("data:")
+                    whitespace = _STREAM_WHITESPACE.match(line, start)
+                    if whitespace:
+                        start = whitespace.end()
+                if not line.startswith("{", start):
+                    break
+
+                try:
+                    _, end = decoder.raw_decode(line, start)
+                except json.JSONDecodeError:
+                    break
+
+                record = line[offset:end].encode("utf-8", errors="surrogateescape")
+                _check_stream_message_size(len(record))
+                offset = end
+                yield {"PayloadPart": {"Bytes": record}}
+
+            suffix = line[offset:].encode("utf-8", errors="surrogateescape")
+            _check_stream_message_size(len(suffix))
+            # A newline ends the record even when it is malformed or an SSE marker.
+            pending = suffix if index == len(segments) - 1 else b""
 
 
 def _create_openai_chunk_from_sagemaker_chunk(event: dict[str, Any], model: str) -> ChatCompletionChunk | None:
