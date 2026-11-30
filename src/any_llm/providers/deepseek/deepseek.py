@@ -25,6 +25,7 @@ from any_llm.utils.messages_compat import (
     sampling_params_in_extra_body,
     stream_native_messages,
 )
+from any_llm.utils.redirects import strip_headers_on_redirect
 from any_llm.utils.structured_output import normalize_output_config
 
 if TYPE_CHECKING:
@@ -113,6 +114,7 @@ class DeepseekProvider(BaseOpenAIProvider):
             base_url=_derive_anthropic_base(resolved_base),
             **anthropic_client_kwargs(kwargs),
         )
+        strip_headers_on_redirect(self._anthropic_client._client, "x-api-key")
 
     @override
     def _reasoning_effort_for_model(
