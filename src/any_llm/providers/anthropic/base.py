@@ -355,6 +355,11 @@ class BaseAnthropicProvider(AnyLLM, ABC):
         if betas:
             api_kwargs["betas"] = betas
         api_kwargs.update(kwargs)
+        # No anthropic release types `safeguards` yet, so it rides the body rather than
+        # the call's own keywords, which the SDK rejects as unexpected.
+        safeguards = api_kwargs.pop("safeguards", None)
+        if safeguards is not None:
+            api_kwargs["extra_body"] = {**(api_kwargs.get("extra_body") or {}), "safeguards": safeguards}
         api_kwargs = sampling_params_in_extra_body(api_kwargs)
 
         # GA, beta, and Vertex resources have incompatible SDK method overloads.

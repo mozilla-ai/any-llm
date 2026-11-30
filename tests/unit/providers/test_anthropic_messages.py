@@ -2270,3 +2270,120 @@ async def test_amessages_strips_bridge_extra_content_from_blocks() -> None:
     ]
     assert sent[2] == _GEMINI_SIGNED_CONVERSATION[2]
     assert "extra_content" in params.messages[1]["content"][0]
+
+
+_SAFEGUARD_VERDICTS: list[dict[str, Any]] = [
+    {
+        "type": "dangerous_tool_use",
+        "status": {
+            "type": "available",
+            "tool_uses": {
+                "toolu_01probe": {
+                    "type": "evaluated",
+                    "outcome": "flagged",
+                    "explanation": "[Credential Exploration]",
+                }
+            },
+        },
+    }
+]
+
+
+@pytest.mark.asyncio
+async def test_amessages_sends_safeguards_and_keeps_verdicts() -> None:
+    """Auto-mode safeguards ride the request body and their verdicts survive the response."""
+    seen: dict[str, Any] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = json.loads(request.content)
+        body = {**_sdk_message_response(), "safeguard_results": _SAFEGUARD_VERDICTS}
+        return httpx2.Response(200, json=body)
+
+    safeguards = [{"type": "dangerous_tool_use", "classifier_context": {"v": 1, "permission_mode": "auto"}}]
+    http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    provider = AnthropicProvider(api_key="test-key", http_client=http_client)
+    params = MessagesParams(
+        model="claude-sonnet-4-6",
+        messages=[{"role": "user", "content": "Run: echo hello"}],
+        max_tokens=256,
+        safeguards=safeguards,
+    )
+
+    try:
+        result = await provider._amessages(params)
+    finally:
+        await http_client.aclose()
+
+    assert seen["body"]["safeguards"] == safeguards
+    assert isinstance(result, MessageResponse)
+    assert result.safeguard_results == _SAFEGUARD_VERDICTS
+
+
+@pytest.mark.asyncio
+async def test_amessages_streaming_keeps_safeguard_results() -> None:
+    """The verdicts arrive with the final delta and must survive the event conversion."""
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        events = [
+            (
+                "message_start",
+                {
+                    "type": "message_start",
+                    "message": {
+                        "id": "msg_test123",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": "claude-sonnet-4-6",
+                        "content": [],
+                        "stop_reason": None,
+                        "stop_sequence": None,
+                        "usage": {"input_tokens": 10, "output_tokens": 0},
+                    },
+                },
+            ),
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "tool_use", "id": "toolu_01probe", "name": "Bash", "input": {}},
+                },
+            ),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            (
+                "message_delta",
+                {
+                    "type": "message_delta",
+                    "delta": {
+                        "stop_reason": "tool_use",
+                        "stop_sequence": None,
+                        "safeguard_results": _SAFEGUARD_VERDICTS,
+                    },
+                    "usage": {"output_tokens": 5},
+                },
+            ),
+            ("message_stop", {"type": "message_stop"}),
+        ]
+        body = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+        return httpx2.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    provider = AnthropicProvider(api_key="test-key", http_client=http_client)
+    params = MessagesParams(
+        model="claude-sonnet-4-6",
+        messages=[{"role": "user", "content": "Run: echo hello"}],
+        max_tokens=256,
+        stream=True,
+        safeguards=[{"type": "dangerous_tool_use", "classifier_context": {"v": 1}}],
+    )
+
+    try:
+        stream = await provider._amessages(params)
+        assert isinstance(stream, AsyncIterator)
+        collected = [event async for event in stream]
+    finally:
+        await http_client.aclose()
+
+    message_delta = collected[-2]
+    assert isinstance(message_delta, MessageDeltaEvent)
+    assert message_delta.delta.safeguard_results == _SAFEGUARD_VERDICTS
