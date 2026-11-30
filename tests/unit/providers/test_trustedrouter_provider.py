@@ -3,7 +3,7 @@ import hashlib
 import json
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -12,10 +12,11 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from typing_extensions import override
 
 from any_llm import AnyLLM
 from any_llm.constants import LLMProvider, ProviderTier, get_provider_tier
-from any_llm.exceptions import MissingApiKeyError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import MissingApiKeyError, ModelNotFoundError, ProviderError, UnsupportedParameterError
 from any_llm.providers.trustedrouter import (
     AttestationPolicy,
     AttestationVerificationError,
@@ -31,7 +32,7 @@ from any_llm.providers.trustedrouter.attestation import (
     verify_attestation_jwt,
     verify_gateway_attestation,
 )
-from any_llm.providers.trustedrouter.utils import _convert_models_list, normalize_min_privacy
+from any_llm.providers.trustedrouter.utils import _convert_models_list, merge_min_privacy, normalize_min_privacy
 from any_llm.types.completion import CompletionParams
 from any_llm.types.model import Model
 
@@ -448,6 +449,40 @@ async def test_completion_streaming_responses_and_embeddings_with_min_privacy() 
     assert emb.data[0].embedding == [0.1, 0.2]
     assert json.loads(requests[3].content)["provider"] == {"min_privacy": "zdr"}
 
+    # 5. Explicit nested min_privacy=None does not suppress the configured default across APIs.
+    null_extra: dict[str, Any] = {"provider": {"min_privacy": None, "allow_fallbacks": False}}
+    await provider.acompletion(
+        model="trustedrouter/auto",
+        messages=[{"role": "user", "content": "hi"}],
+        extra_body=null_extra,
+    )
+    assert json.loads(requests[4].content)["provider"] == {"min_privacy": "zdr", "allow_fallbacks": False}
+    assert null_extra == {"provider": {"min_privacy": None, "allow_fallbacks": False}}
+
+    await provider.aresponses("trustedrouter/auto", "hi", extra_body={"provider": {"min_privacy": None}})
+    assert json.loads(requests[5].content)["provider"] == {"min_privacy": "zdr"}
+
+    await provider.aembedding("openai/text-embedding-3-small", "hi", extra_body={"provider": {"min_privacy": None}})
+    assert json.loads(requests[6].content)["provider"] == {"min_privacy": "zdr"}
+
+
+def test_merge_min_privacy_replaces_null_nested_tier_with_default() -> None:
+    caller_extra: dict[str, Any] = {"provider": {"min_privacy": None, "allow_fallbacks": False}}
+    kwargs: dict[str, Any] = {"extra_body": caller_extra}
+    merge_min_privacy(kwargs, min_privacy=None, default_min_privacy="confidential")
+    assert kwargs["extra_body"] == {"provider": {"min_privacy": "confidential", "allow_fallbacks": False}}
+    assert caller_extra == {"provider": {"min_privacy": None, "allow_fallbacks": False}}
+
+    # Valid nested tier still wins over instance default.
+    kwargs_valid: dict[str, Any] = {"extra_body": {"provider": {"min_privacy": "e2e"}}}
+    merge_min_privacy(kwargs_valid, min_privacy=None, default_min_privacy="zdr")
+    assert kwargs_valid["extra_body"] == {"provider": {"min_privacy": "e2e"}}
+
+    # Explicit per-request min_privacy overrides nested None.
+    kwargs_explicit: dict[str, Any] = {"extra_body": {"provider": {"min_privacy": None}}}
+    merge_min_privacy(kwargs_explicit, min_privacy="e2ee", default_min_privacy="zdr")
+    assert kwargs_explicit["extra_body"] == {"provider": {"min_privacy": "e2ee"}}
+
 
 def test_convert_completion_params_handles_min_privacy_and_validation() -> None:
     params = CompletionParams(model_id="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
@@ -577,6 +612,22 @@ def test_verify_attestation_jwt_rejects_invalid_tokens_and_claims() -> None:
     bad_alg = _sign_jwt(private_key, _valid_claims(nonce=nonce, now=now), header={"alg": "HS256", "kid": "test-kid-1"})
     with pytest.raises(AttestationVerificationError, match="unsupported JWT alg"):
         verify_attestation_jwt(bad_alg, policy=policy, nonce_hex=nonce, jwks=jwks, now=now)
+
+    crit_ext = _sign_jwt(
+        private_key,
+        _valid_claims(nonce=nonce, now=now),
+        header={"alg": "RS256", "kid": "test-kid-1", "crit": ["b64"], "b64": True},
+    )
+    with pytest.raises(AttestationVerificationError, match="critical header"):
+        verify_attestation_jwt(crit_ext, policy=policy, nonce_hex=nonce, jwks=jwks, now=now)
+
+    crit_empty = _sign_jwt(
+        private_key,
+        _valid_claims(nonce=nonce, now=now),
+        header={"alg": "RS256", "kid": "test-kid-1", "crit": []},
+    )
+    with pytest.raises(AttestationVerificationError, match="critical header"):
+        verify_attestation_jwt(crit_empty, policy=policy, nonce_hex=nonce, jwks=jwks, now=now)
 
     no_kid = _sign_jwt(private_key, _valid_claims(nonce=nonce, now=now), header={"alg": "RS256", "kid": ""})
     with pytest.raises(AttestationVerificationError, match="JWT kid"):
@@ -712,6 +763,200 @@ def test_verify_gateway_attestation_over_mock_transport_with_tls_stream() -> Non
     assert seen_urls[2].startswith("https://api.trustedrouter.com/attestation?nonce=")
 
 
+def test_verify_gateway_attestation_captures_peer_cert_before_body_read_on_connection_close() -> None:
+    private_key, jwks = _generate_rsa_jwk()
+    cert_der = b"trustedrouter-connection-close-cert"
+    cert_sha = hashlib.sha256(cert_der).hexdigest()
+
+    class _FakeSSLObject:
+        def getpeercert(self, binary_form: bool = False) -> bytes | None:
+            return cert_der if binary_form else None
+
+    class _ClosingTLSStream:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def get_extra_info(self, key: str) -> Any:
+            if key == "ssl_object" and not self.closed:
+                return _FakeSSLObject()
+            return None
+
+    class _CloseOnReadBody(httpx.SyncByteStream):
+        def __init__(self, payload: bytes, net_stream: _ClosingTLSStream) -> None:
+            self._payload = payload
+            self._net_stream = net_stream
+
+        @override
+        def __iter__(self) -> Iterator[bytes]:
+            yield self._payload
+            # Simulates `Connection: close` clearing the SSL object once the body is consumed.
+            self._net_stream.closed = True
+
+        @override
+        def close(self) -> None:
+            self._net_stream.closed = True
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DEFAULT_TRUST_RELEASE_URL:
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        if str(request.url) == GCP_JWKS_URI:
+            return httpx.Response(200, json=jwks)
+        if request.url.path == "/attestation":
+            nonce = request.url.params["nonce"]
+            jwt_bytes = _sign_jwt(private_key, _valid_claims(nonce=nonce, cert_sha256=cert_sha))
+            net_stream = _ClosingTLSStream()
+            return httpx.Response(
+                200,
+                headers={"Connection": "close"},
+                stream=_CloseOnReadBody(jwt_bytes, net_stream),
+                extensions={"network_stream": net_stream},
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+
+    assert result.binding == "tls-cert"
+    assert result.cert_sha256 == cert_sha
+
+
+def test_verify_gateway_attestation_https_requires_peer_cert_while_http_allows_none() -> None:
+    private_key, jwks = _generate_rsa_jwk()
+    policy = policy_from_trust_release(SAMPLE_RELEASE)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/attestation":
+            nonce = request.url.params["nonce"]
+            jwt_bytes = _sign_jwt(private_key, _valid_claims(nonce=nonce))
+            return httpx.Response(200, content=jwt_bytes)
+        return httpx.Response(404)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(AttestationVerificationError, match="no peer TLS certificate"),
+    ):
+        verify_gateway_attestation(
+            api_base="https://api.trustedrouter.com/v1",
+            policy=policy,
+            jwks=jwks,
+            http_client=client,
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        http_result = verify_gateway_attestation(
+            api_base="http://127.0.0.1:8080/v1",
+            policy=policy,
+            jwks=jwks,
+            http_client=client,
+        )
+    assert http_result.binding == "none"
+    assert http_result.cert_sha256 is None
+
+
+def test_verify_gateway_attestation_wraps_http_status_and_transport_errors() -> None:
+    def release_404(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(release_404)) as client,
+        pytest.raises(AttestationVerificationError, match="failed to fetch trust release: HTTP 404") as exc_info,
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+    assert isinstance(exc_info.value.__cause__, httpx.HTTPStatusError)
+
+    def release_connect_err(request: httpx.Request) -> httpx.Response:
+        msg = "release dns failure"
+        raise httpx.ConnectError(msg, request=request)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(release_connect_err)) as client,
+        pytest.raises(AttestationVerificationError, match="failed to fetch trust release") as exc_info,
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+    assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+
+    def jwks_503(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DEFAULT_TRUST_RELEASE_URL:
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        return httpx.Response(503)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(jwks_503)) as client,
+        pytest.raises(
+            AttestationVerificationError,
+            match="failed to fetch Google Confidential Space JWKS: HTTP 503",
+        ) as exc_info,
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+    assert isinstance(exc_info.value.__cause__, httpx.HTTPStatusError)
+
+    def jwks_timeout(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DEFAULT_TRUST_RELEASE_URL:
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        msg = "jwks timeout"
+        raise httpx.ReadTimeout(msg, request=request)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(jwks_timeout)) as client,
+        pytest.raises(
+            AttestationVerificationError,
+            match="failed to fetch Google Confidential Space JWKS",
+        ) as exc_info,
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+    assert isinstance(exc_info.value.__cause__, httpx.ReadTimeout)
+
+    def attestation_404(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DEFAULT_TRUST_RELEASE_URL:
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        if str(request.url) == GCP_JWKS_URI:
+            return httpx.Response(200, json={"keys": []})
+        return httpx.Response(404)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(attestation_404)) as client,
+        pytest.raises(
+            AttestationVerificationError,
+            match="failed to fetch gateway /attestation: HTTP 404",
+        ) as exc_info,
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+    assert isinstance(exc_info.value.__cause__, httpx.HTTPStatusError)
+
+    def attestation_connect_err(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DEFAULT_TRUST_RELEASE_URL:
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        if str(request.url) == GCP_JWKS_URI:
+            return httpx.Response(200, json={"keys": []})
+        msg = "gateway unreachable"
+        raise httpx.ConnectError(msg, request=request)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(attestation_connect_err)) as client,
+        pytest.raises(
+            AttestationVerificationError,
+            match="failed to fetch gateway /attestation",
+        ) as exc_info,
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+    assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+
+    # With unified_exceptions=True, an /attestation 404 becomes ProviderError, never ModelNotFoundError.
+    real_client_cls = httpx.Client
+
+    def _mock_client(*_args: Any, **_kwargs: Any) -> httpx.Client:
+        return real_client_cls(transport=httpx.MockTransport(attestation_404))
+
+    with (
+        patch("any_llm.providers.trustedrouter.attestation.httpx.Client", side_effect=_mock_client),
+        pytest.raises(ProviderError, match="failed to fetch gateway /attestation: HTTP 404") as unified_exc,
+    ):
+        AnyLLM.create("trustedrouter", api_key="sk-tr-test", verify_attestation=True, unified_exceptions=True)
+    assert not isinstance(unified_exc.value, ModelNotFoundError)
+    assert isinstance(unified_exc.value.original_exception, AttestationVerificationError)
+    assert isinstance(unified_exc.value.original_exception.__cause__, httpx.HTTPStatusError)
+
+
 def test_verify_gateway_attestation_error_paths() -> None:
     with pytest.raises(AttestationVerificationError, match="invalid TrustedRouter api_base"):
         verify_gateway_attestation(api_base="not-a-url")
@@ -786,14 +1031,38 @@ def test_provider_init_and_on_demand_attestation_verification() -> None:
             jwks={"keys": []},
         )
 
-        # On-demand verification updates provider.attestation.
+        # On-demand verification reuses stored client-level policy and jwks defaults.
         provider.attestation = None
         verified = provider.verify_gateway_attestation()
         assert verified is fake_attestation
         assert provider.attestation is fake_attestation
+        assert mock_verify.call_count == 2
+        mock_verify.assert_called_with(
+            api_base="https://api.trustedrouter.com/v1",
+            trust_release_url="https://trust.example/release.json",
+            jwks_url="https://jwks.example/keys",
+            timeout=5.0,
+            policy=policy,
+            jwks={"keys": []},
+        )
+
+        # Explicit per-call policy and jwks overrides take precedence over stored client defaults.
+        override_policy = AttestationPolicy(expected_image_digests=("sha256:override",))
+        override_jwks: dict[str, Any] = {"keys": [{"kid": "override"}]}
+        provider.verify_gateway_attestation(policy=override_policy, jwks=override_jwks)
+        mock_verify.assert_called_with(
+            api_base="https://api.trustedrouter.com/v1",
+            trust_release_url="https://trust.example/release.json",
+            jwks_url="https://jwks.example/keys",
+            timeout=5.0,
+            policy=override_policy,
+            jwks=override_jwks,
+        )
 
 
-def test_attestation_failure_classification_with_and_without_unified_exceptions() -> None:
+def test_attestation_failure_classification_with_and_without_unified_exceptions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     with (
         patch(
             "any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation",
@@ -813,6 +1082,27 @@ def test_attestation_failure_classification_with_and_without_unified_exceptions(
         AnyLLM.create("trustedrouter", api_key="sk-tr-test", verify_attestation=True, unified_exceptions=True)
     assert isinstance(exc_info.value.original_exception, AttestationVerificationError)
     assert TrustedrouterProvider._classify_exception(RuntimeError("other")) is None
+
+    # On-demand verification also honors unified_exceptions=False, unified_exceptions=True, and env var.
+    raw_provider = TrustedrouterProvider(api_key="sk-tr-test", unified_exceptions=False)
+    unified_provider = TrustedrouterProvider(api_key="sk-tr-test", unified_exceptions=True)
+    env_provider = TrustedrouterProvider(api_key="sk-tr-test")
+
+    with patch(
+        "any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation",
+        side_effect=AttestationVerificationError("invalid JWT signature"),
+    ):
+        with pytest.raises(AttestationVerificationError, match="invalid JWT signature"):
+            raw_provider.verify_gateway_attestation()
+
+        with pytest.raises(ProviderError, match="invalid JWT signature") as on_demand_exc:
+            unified_provider.verify_gateway_attestation()
+        assert isinstance(on_demand_exc.value.original_exception, AttestationVerificationError)
+
+        monkeypatch.setenv("ANY_LLM_UNIFIED_EXCEPTIONS", "1")
+        with pytest.raises(ProviderError, match="invalid JWT signature") as env_exc:
+            env_provider.verify_gateway_attestation()
+        assert isinstance(env_exc.value.original_exception, AttestationVerificationError)
 
 
 def test_missing_cryptography_raises_helpful_import_error() -> None:

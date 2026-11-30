@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from any_llm.types.model import Model
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 VALID_MIN_PRIVACY = frozenset({"any", "no_store", "zdr", "confidential", "e2e", "e2ee"})
 _HIDDEN_MODEL_FLAGS = ("internal_only", "configuration_hidden", "synthetic_monitor")
@@ -34,8 +37,8 @@ def merge_min_privacy(
     """Merge ``min_privacy`` into ``kwargs['extra_body']['provider']`` without mutating caller dicts.
 
     An explicit per-request ``min_privacy`` overrides any value in ``extra_body['provider']``;
-    an instance-level default only fills in ``min_privacy`` when the request did not already
-    specify one in ``extra_body['provider']``.
+    an instance-level default fills in ``min_privacy`` when ``extra_body['provider']`` omits it
+    or sets it to ``None``.
     """
     explicit = normalize_min_privacy(min_privacy) if min_privacy is not None else None
     effective = explicit or default_min_privacy
@@ -56,8 +59,8 @@ def merge_min_privacy(
 
     if explicit is not None:
         provider_prefs["min_privacy"] = explicit
-    else:
-        provider_prefs.setdefault("min_privacy", effective)
+    elif provider_prefs.get("min_privacy") is None:
+        provider_prefs["min_privacy"] = effective
 
     extra_body["provider"] = provider_prefs
     kwargs["extra_body"] = extra_body

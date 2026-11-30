@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from openresponses_types import ResponseResource
 from typing_extensions import override
 
 from any_llm.exceptions import AnyLLMError, ProviderError
@@ -19,9 +17,16 @@ from any_llm.providers.trustedrouter.attestation import (
     verify_gateway_attestation,
 )
 from any_llm.providers.trustedrouter.utils import _convert_models_list, merge_min_privacy, normalize_min_privacy
-from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
-from any_llm.types.model import Model
-from any_llm.types.responses import ParsedResponse, Response, ResponsesParams, ResponseStreamEvent
+from any_llm.utils.exception_handler import provider_exception_handler
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Mapping, Sequence
+
+    from openresponses_types import ResponseResource
+
+    from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
+    from any_llm.types.model import Model
+    from any_llm.types.responses import ParsedResponse, Response, ResponsesParams, ResponseStreamEvent
 
 
 class TrustedrouterProvider(BaseOpenAIProvider):
@@ -36,14 +41,18 @@ class TrustedrouterProvider(BaseOpenAIProvider):
       May also be passed per request on ``completion``/``responses``/``embedding``.
     - ``verify_attestation``: when ``True``, fetches ``GET <origin>/attestation?nonce=<hex>``
       and verifies the Google Confidential Space RS256 JWT against Google's JWKS, the release
-      manifest at ``trust_release_url``, the fresh challenge nonce, and (on direct HTTPS) the
-      gateway's TLS leaf certificate. Off by default to avoid blocking network calls during
-      client construction; call ``verify_gateway_attestation()`` at any time to verify on demand.
+      manifest at ``trust_release_url``, the fresh challenge nonce, and (for ``https://``
+      endpoints) the peer TLS leaf certificate presented on that ``/attestation`` connection.
+      Verification applies to the ``/attestation`` fetch only and does not pin the TLS leaf
+      certificate on subsequent inference connections made by the underlying OpenAI client.
+      Off by default to avoid blocking network calls during client construction; call
+      ``verify_gateway_attestation()`` at any time to verify on demand.
     - ``trust_release_url``: override the release manifest URL
       (default: ``https://trust.trustedrouter.com/gcp-release.json``).
     - ``attestation_jwks_url``: override Google's Confidential Space JWKS URL.
     - ``attestation_timeout``: timeout in seconds for attestation HTTP fetches (default: ``10.0``).
-    - ``attestation_policy`` / ``attestation_jwks``: optional pre-built policy or JWKS dict.
+    - ``attestation_policy`` / ``attestation_jwks``: optional pre-built policy or JWKS dict,
+      stored as defaults for subsequent ``verify_gateway_attestation()`` calls unless overridden.
     """
 
     API_BASE = "https://api.trustedrouter.com/v1"
@@ -71,6 +80,8 @@ class TrustedrouterProvider(BaseOpenAIProvider):
     _trust_release_url: str = DEFAULT_TRUST_RELEASE_URL
     _attestation_jwks_url: str = GCP_JWKS_URI
     _attestation_timeout: float = 10.0
+    _attestation_policy: AttestationPolicy | None = None
+    _attestation_jwks: Mapping[str, Any] | None = None
     attestation: GatewayAttestation | None = None
 
     @staticmethod
@@ -95,6 +106,8 @@ class TrustedrouterProvider(BaseOpenAIProvider):
         self._trust_release_url = trust_release_url
         self._attestation_jwks_url = attestation_jwks_url
         self._attestation_timeout = attestation_timeout
+        self._attestation_policy = attestation_policy
+        self._attestation_jwks = attestation_jwks
         self.attestation = None
 
         if verify_attestation:
@@ -118,15 +131,24 @@ class TrustedrouterProvider(BaseOpenAIProvider):
         policy: AttestationPolicy | None = None,
         jwks: Mapping[str, Any] | None = None,
     ) -> GatewayAttestation:
-        """Fetch and verify the gateway's Confidential Space attestation on demand."""
-        result = verify_gateway_attestation(
-            api_base=self._effective_api_base,
-            trust_release_url=trust_release_url or self._trust_release_url,
-            jwks_url=jwks_url or self._attestation_jwks_url,
-            timeout=self._attestation_timeout if timeout is None else timeout,
-            policy=policy,
-            jwks=jwks,
-        )
+        """Fetch and verify the gateway's Confidential Space attestation on demand.
+
+        Verifies the JWT, release image pins, fresh challenge nonce, and (for ``https://``
+        endpoints) the peer TLS leaf certificate presented during the ``/attestation`` fetch.
+        Does not pin TLS certificates on subsequent inference connections made by ``self.client``.
+        """
+        try:
+            result = verify_gateway_attestation(
+                api_base=self._effective_api_base,
+                trust_release_url=self._trust_release_url if trust_release_url is None else trust_release_url,
+                jwks_url=self._attestation_jwks_url if jwks_url is None else jwks_url,
+                timeout=self._attestation_timeout if timeout is None else timeout,
+                policy=self._attestation_policy if policy is None else policy,
+                jwks=self._attestation_jwks if jwks is None else jwks,
+            )
+        except Exception as exc:
+            provider_exception_handler(self)(exc)
+            raise  # pragma: no cover
         self.attestation = result
         return result
 

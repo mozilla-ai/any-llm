@@ -163,6 +163,9 @@ def _verify_rs256(
     if header.get("alg") != "RS256":
         msg = f"unsupported JWT alg {header.get('alg')!r}; expected RS256"
         raise AttestationVerificationError(msg)
+    if "crit" in header:
+        msg = f"unsupported JWT critical header parameter(s): {header['crit']!r}"
+        raise AttestationVerificationError(msg)
     kid = header.get("kid")
     if not isinstance(kid, str) or not kid:
         msg = "JWT kid must be a non-empty string"
@@ -372,8 +375,15 @@ def _extract_peer_cert_der(response: httpx.Response) -> bytes | None:
 
 
 def _fetch_json_object(client: httpx.Client, url: str, description: str) -> dict[str, Any]:
-    response = client.get(url)
-    response.raise_for_status()
+    try:
+        response = client.get(url)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        msg = f"failed to fetch {description}: HTTP {exc.response.status_code}"
+        raise AttestationVerificationError(msg) from exc
+    except httpx.HTTPError as exc:
+        msg = f"failed to fetch {description}: {exc}"
+        raise AttestationVerificationError(msg) from exc
     try:
         payload: object = response.json()
     except ValueError as exc:
@@ -395,7 +405,13 @@ def verify_gateway_attestation(
     jwks: Mapping[str, Any] | None = None,
     http_client: httpx.Client | None = None,
 ) -> GatewayAttestation:
-    """Fetch and verify TrustedRouter's live Google Confidential Space attestation."""
+    """Fetch and verify TrustedRouter's live Google Confidential Space attestation.
+
+    On ``https://`` endpoints, requires the peer TLS leaf certificate from the
+    ``/attestation`` connection to be present and committed in the verified JWT.
+    This verifies the ``/attestation`` fetch itself and does not pin TLS
+    certificates on separate inference HTTP clients.
+    """
     nonce_hex = secrets.token_hex(32)
     attestation_endpoint = _attestation_url(api_base, nonce_hex)
 
@@ -408,14 +424,30 @@ def verify_gateway_attestation(
         resolved_jwks = (
             jwks if jwks is not None else _fetch_json_object(client, jwks_url, "Google Confidential Space JWKS")
         )
-        response = client.get(attestation_endpoint, headers={"Accept": "application/jwt, */*"})
-        response.raise_for_status()
-        if not response.content.strip():
+        try:
+            with client.stream(
+                "GET",
+                attestation_endpoint,
+                headers={"Accept": "application/jwt, */*"},
+            ) as response:
+                response.raise_for_status()
+                tls_cert_der = _extract_peer_cert_der(response)
+                attestation_body = response.read()
+        except httpx.HTTPStatusError as exc:
+            msg = f"failed to fetch gateway /attestation: HTTP {exc.response.status_code}"
+            raise AttestationVerificationError(msg) from exc
+        except httpx.HTTPError as exc:
+            msg = f"failed to fetch gateway /attestation: {exc}"
+            raise AttestationVerificationError(msg) from exc
+
+        if not attestation_body.strip():
             msg = "gateway /attestation returned an empty response"
             raise AttestationVerificationError(msg)
-        tls_cert_der = _extract_peer_cert_der(response)
+        if tls_cert_der is None and urlsplit(api_base).scheme == "https":
+            msg = "gateway /attestation response has no peer TLS certificate for live binding"
+            raise AttestationVerificationError(msg)
         return verify_attestation_jwt(
-            response.content,
+            attestation_body,
             policy=resolved_policy,
             nonce_hex=nonce_hex,
             jwks=resolved_jwks,
