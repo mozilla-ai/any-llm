@@ -9,7 +9,7 @@ from azure.ai.inference.models import JsonSchemaFormat, ModelInfo, StreamingChat
 from azure.core.exceptions import HttpResponseError
 
 from any_llm.exceptions import MissingApiKeyError
-from any_llm.providers.azure.azure import AzureProvider
+from any_llm.providers.azure.azure import _BLOCKED_REDIRECT_HEADERS, AzureProvider
 from any_llm.providers.azure.utils import (
     _convert_model_info_to_list,
     _convert_response_format,
@@ -90,6 +90,7 @@ async def test_azure_with_api_version() -> None:
                 endpoint=custom_endpoint,
                 credential=mock_azure_key_credential(api_key),
                 api_version="2025-04-01-preview",
+                blocked_redirect_headers=_BLOCKED_REDIRECT_HEADERS,
             )
 
 
@@ -206,6 +207,7 @@ async def test_azure_with_token_credential() -> None:
         mock_chat_client.assert_called_once_with(
             endpoint=custom_endpoint,
             credential=mock_credential,
+            blocked_redirect_headers=_BLOCKED_REDIRECT_HEADERS,
         )
 
         mock_client.complete.assert_called_once_with(
@@ -228,6 +230,7 @@ async def test_azure_token_credential_ignores_api_key() -> None:
         mock_chat_client.assert_called_once_with(
             endpoint=custom_endpoint,
             credential=mock_credential,
+            blocked_redirect_headers=_BLOCKED_REDIRECT_HEADERS,
         )
 
 
@@ -475,3 +478,30 @@ def test_tool_call_indexer_continues_a_repeated_id_and_tracks_each_choice() -> N
     assert indexer.index_for(0, None) == 1
     assert indexer.index_for(1, "call_c") == 0
     assert indexer.index_for(1, None) == 0
+
+
+def test_azure_clients_drop_the_api_key_header_when_a_redirect_changes_domain() -> None:
+    with (
+        patch("any_llm.providers.azure.azure.aio.ChatCompletionsClient") as mock_chat_client,
+        patch("any_llm.providers.azure.azure.aio.EmbeddingsClient") as mock_embeddings_client,
+    ):
+        AzureProvider(api_key="test-api-key", api_base="https://test.eu.models.ai.azure.com")
+
+    for mock_client in (mock_chat_client, mock_embeddings_client):
+        blocked = mock_client.call_args.kwargs["blocked_redirect_headers"]
+        assert "api-key" in blocked
+        assert "Authorization" in blocked
+
+
+def test_azure_keeps_caller_blocked_redirect_headers() -> None:
+    with (
+        patch("any_llm.providers.azure.azure.aio.ChatCompletionsClient") as mock_chat_client,
+        patch("any_llm.providers.azure.azure.aio.EmbeddingsClient"),
+    ):
+        AzureProvider(
+            api_key="test-api-key",
+            api_base="https://test.eu.models.ai.azure.com",
+            blocked_redirect_headers=["api-key"],
+        )
+
+    assert mock_chat_client.call_args.kwargs["blocked_redirect_headers"] == ["api-key"]
