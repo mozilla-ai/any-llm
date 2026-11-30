@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import json
@@ -47,6 +48,7 @@ from any_llm.types.completion import (
     ReasoningEffort,
     ServerToolUsage,
 )
+from any_llm.utils.redirects import async_request_hook, request_hook
 
 TEST_IMAGE_BYTES = b"test-image-bytes"
 TEST_PDF_BYTES = b"%PDF-1.4\ntest"
@@ -4813,3 +4815,54 @@ async def test_speech_moves_timeout_onto_http_options() -> None:
     config = generate.call_args.kwargs["config"]
     assert config.http_options is not None
     assert config.http_options.timeout == 2500
+
+
+def test_gemini_keeps_the_api_key_off_cross_origin_redirects() -> None:
+    with patch("any_llm.providers.gemini.gemini.genai.Client") as mock_client:
+        GeminiProvider(api_key="test-key")
+
+    http_options = mock_client.call_args[1]["http_options"]
+    assert http_options.client_args["event_hooks"]["request"] == [request_hook("x-goog-api-key")]
+    assert http_options.async_client_args["event_hooks"]["request"] == [async_request_hook("x-goog-api-key")]
+    assert http_options.async_client_args["max_redirects"] == 1
+
+
+def test_gemini_redirect_guard_keeps_caller_client_args() -> None:
+    async def caller_hook(request: httpx.Request) -> None:
+        return None
+
+    caller_options = types.HttpOptions(
+        client_args={"trust_env": False},
+        async_client_args={"max_redirects": 5, "event_hooks": {"request": [caller_hook]}},
+    )
+    with patch("any_llm.providers.gemini.gemini.genai.Client") as mock_client:
+        GeminiProvider(api_key="test-key", http_options=caller_options)
+
+    http_options = mock_client.call_args[1]["http_options"]
+    assert http_options.client_args["trust_env"] is False
+    assert http_options.async_client_args["max_redirects"] == 5
+    assert http_options.async_client_args["event_hooks"]["request"] == [
+        caller_hook,
+        async_request_hook("x-goog-api-key"),
+    ]
+    assert caller_options.client_args == {"trust_env": False}
+    assert caller_options.async_client_args == {"max_redirects": 5, "event_hooks": {"request": [caller_hook]}}
+
+
+def test_gemini_redirect_guard_covers_caller_httpx_clients() -> None:
+    sync_client = httpx.Client()
+    async_client = httpx.AsyncClient()
+    caller_options = types.HttpOptions(httpx_client=sync_client, httpx_async_client=async_client)
+    try:
+        with patch("any_llm.providers.gemini.gemini.genai.Client") as mock_client:
+            GeminiProvider(api_key="test-key", http_options=caller_options)
+            GeminiProvider(api_key="test-key", http_options=caller_options)
+
+        http_options = mock_client.call_args[1]["http_options"]
+        assert sync_client.event_hooks["request"] == [request_hook("x-goog-api-key")]
+        assert async_client.event_hooks["request"] == [async_request_hook("x-goog-api-key")]
+        assert http_options.client_args is None
+        assert http_options.async_client_args is None
+    finally:
+        sync_client.close()
+        asyncio.run(async_client.aclose())
