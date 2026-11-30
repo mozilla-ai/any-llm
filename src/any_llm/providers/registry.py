@@ -68,6 +68,13 @@ class OpenAICompatibleProviderConfig:
 # folder-based class inherited from BaseOpenAIProvider defaults (for example
 # moderation). Flag corrections are their own change, not part of a migration.
 PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
+    "atlara": OpenAICompatibleProviderConfig(
+        name="atlara",
+        api_base="https://api.atlara.ai/v1",
+        env_api_key_name="ATLARA_API_KEY",
+        env_api_base_name="ATLARA_API_BASE",
+        provider_documentation_url="https://cloud.atlara.ai/docs",
+    ),
     "atlascloud": OpenAICompatibleProviderConfig(
         name="atlascloud",
         api_base="https://api.atlascloud.ai/v1",
