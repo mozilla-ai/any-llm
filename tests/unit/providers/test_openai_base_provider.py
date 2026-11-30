@@ -958,6 +958,66 @@ async def test_chunk_stream_requires_finish_reason_for_every_choice() -> None:
         [chunk async for chunk in stream]
 
 
+def _sse(*chunks: dict[str, Any]) -> bytes:
+    events = [
+        "data: "
+        + json.dumps({"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1, "model": "m", **chunk})
+        for chunk in chunks
+    ]
+    return ("\n\n".join([*events, "data: [DONE]"]) + "\n\n").encode()
+
+
+_CONTENT = {"choices": [{"index": 0, "delta": {"content": "1, 2, 3."}, "finish_reason": None}]}
+_STOP = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+_USAGE = {"usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}}
+
+
+async def _stream_body(body: bytes) -> list[ChatCompletionChunk]:
+    provider = OpenaiProvider(
+        api_key="key",
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+            )
+        ),
+    )
+    try:
+        stream = await provider.acompletion(model="m", messages=[{"role": "user", "content": "Hi"}], stream=True)
+        assert isinstance(stream, AsyncIterator)
+        return [chunk async for chunk in stream]
+    finally:
+        await provider.client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(_sse(_CONTENT, _STOP, {"choices": [], **_USAGE}), id="usage-with-no-choices"),
+        pytest.param(
+            _sse({"choices": [{**_CONTENT["choices"][0], "finish_reason": "stop"}]}, {"choices": [], **_USAGE}),
+            id="finish-on-last-content-chunk",
+        ),
+        pytest.param(
+            _sse(_CONTENT, _STOP, {"choices": [{"index": 0, "delta": {}, "finish_reason": None}], **_USAGE}),
+            id="usage-repeating-the-finished-choice",
+        ),
+    ],
+)
+async def test_stream_accepts_each_usage_chunk_shape(body: bytes) -> None:
+    chunks = await _stream_body(body)
+    assert "".join(c.choices[0].delta.content or "" for c in chunks if c.choices) == "1, 2, 3."
+    assert chunks[-1].usage is not None
+    assert chunks[-1].usage.total_tokens == 8
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_only_usage_follows_unfinished_content() -> None:
+    body = _sse(_CONTENT, {"choices": [{"index": 0, "delta": {}, "finish_reason": None}], **_USAGE})
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await _stream_body(body)
+
+
 @pytest.mark.asyncio
 async def test_chunk_stream_allows_empty_stream() -> None:
     stream, _ = _chunk_stream()
