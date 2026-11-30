@@ -18,12 +18,14 @@ from any_llm.types.image import ImageEditParams, ImageGenerationParams, ImagesRe
 from any_llm.types.responses import Response, ResponsesParams, ResponseStreamEvent
 from any_llm.types.video import VideoGenerationParams, VideoJob
 from any_llm.utils.aio import aclose_quietly
+from any_llm.utils.redirects import async_request_hook, request_hook, strip_headers_on_redirect, with_request_hook
 
 from .base import GoogleProvider
 from .files import GeminiFileMethods
 from .image import convert_responses_to_images, edit_request, generation_request
 
 _FILES_API_HOST = "generativelanguage.googleapis.com"
+_API_KEY_HEADER = "x-goog-api-key"
 
 # A Gemini TTS model answers with one inline blob of headerless 16-bit mono PCM whose MIME type
 # carries the rate, such as ``audio/L16;codec=pcm;rate=24000``.
@@ -102,6 +104,7 @@ class GeminiProvider(GeminiFileMethods, GoogleProvider):
             http_options.api_version = _DEFAULT_API_VERSION
         if api_base and http_options.base_url is None:
             http_options.base_url = api_base
+        self._keep_api_key_on_origin(http_options)
         kwargs["http_options"] = http_options
         self._interactions_api_version = http_options.api_version
 
@@ -110,6 +113,30 @@ class GeminiProvider(GeminiFileMethods, GoogleProvider):
             GoogleProvider._merge_timeout_into_http_options(timeout, kwargs)
 
         self.client = genai.Client(api_key=api_key, **kwargs)
+
+    @staticmethod
+    def _keep_api_key_on_origin(http_options: types.HttpOptions) -> None:
+        """Stop a redirect from carrying ``x-goog-api-key`` to another origin.
+
+        genai follows redirects, and neither httpx nor aiohttp removes the key header from them.
+        """
+        if http_options.httpx_client is not None:
+            hooks = http_options.httpx_client.event_hooks["request"]
+            if (sync_hook := request_hook(_API_KEY_HEADER)) not in hooks:
+                hooks.append(sync_hook)
+        else:
+            http_options.client_args = with_request_hook(http_options.client_args, request_hook(_API_KEY_HEADER))
+
+        if http_options.httpx_async_client is not None:
+            strip_headers_on_redirect(http_options.httpx_async_client, _API_KEY_HEADER)
+            return
+        async_args = with_request_hook(http_options.async_client_args, async_request_hook(_API_KEY_HEADER))
+        # genai sends async requests through aiohttp when it is installed, and passes it only the
+        # arguments aiohttp also understands, so the hook does not reach it. `max_redirects` is the
+        # one shared argument that helps: at 1, aiohttp raises on the first redirect instead of
+        # following it, and httpx follows a single hop with the hook applied.
+        async_args.setdefault("max_redirects", 1)
+        http_options.async_client_args = async_args
 
     @staticmethod
     @override
