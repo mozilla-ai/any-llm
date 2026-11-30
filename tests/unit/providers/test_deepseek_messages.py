@@ -43,6 +43,7 @@ from any_llm.types.messages import (
     MessageStartEvent,
     MessageStopEvent,
 )
+from any_llm.utils.redirects import async_request_hook
 
 
 def _build_provider(api_base: str | None = None) -> DeepseekProvider:
@@ -367,3 +368,9 @@ async def test_stream_messages_async_emits_typed_events() -> None:
         MessageStopEvent,
     ]
     assert collected[2].delta.text == "Hello!"  # type: ignore[union-attr]
+
+
+def test_anthropic_client_drops_the_api_key_on_a_cross_origin_redirect() -> None:
+    provider = DeepseekProvider(api_key="test-key")
+
+    assert async_request_hook("x-api-key") in provider._anthropic_client._client.event_hooks["request"]
