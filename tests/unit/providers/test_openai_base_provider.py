@@ -959,6 +959,12 @@ async def test_chunk_stream_requires_finish_reason_for_every_choice() -> None:
 
 
 @pytest.mark.asyncio
+async def test_chunk_stream_keeps_a_finished_choice_finished() -> None:
+    stream, _ = _chunk_stream((0, None), (0, "stop"), (0, None))
+    assert len([chunk async for chunk in stream]) == 3
+
+
+@pytest.mark.asyncio
 async def test_chunk_stream_allows_empty_stream() -> None:
     stream, _ = _chunk_stream()
     assert [chunk async for chunk in stream] == []
