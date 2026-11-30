@@ -2850,10 +2850,11 @@ async def test_n_greater_than_one_raises_before_calling_anthropic() -> None:
 
 @pytest.mark.asyncio
 async def test_api_key_is_not_sent_to_the_host_a_redirect_names() -> None:
-    seen: dict[str, str | None] = {}
+    seen: dict[str, tuple[str | None, bool]] = {}
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        seen[request.url.host] = request.headers.get("x-api-key")
+        leaked = any("secret" in value for value in request.headers.values())
+        seen[request.url.host] = (request.headers.get("x-api-key"), leaked)
         if request.url.host == "api.example.com":
             return httpx2.Response(307, headers={"location": "https://other.example.net/v1/messages"})
         return httpx2.Response(400, json={})
@@ -2865,7 +2866,12 @@ async def test_api_key_is_not_sent_to_the_host_a_redirect_names() -> None:
 
     with pytest.raises(APIStatusError):
         await provider.client.messages.create(
-            model="model-id", max_tokens=1, messages=[{"role": "user", "content": "hi"}]
+            model="model-id",
+            max_tokens=1,
+            messages=[{"role": "user", "content": "hi"}],
+            # Anthropic SDK 2.x sends the key as a bearer token, which httpx2 removes by itself.
+            # The explicit header makes every SDK version depend on the provider's hook.
+            extra_headers={"x-api-key": "secret"},
         )
 
-    assert seen == {"api.example.com": "secret", "other.example.net": None}
+    assert seen == {"api.example.com": ("secret", True), "other.example.net": (None, False)}
