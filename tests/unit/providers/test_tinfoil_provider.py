@@ -9,7 +9,7 @@ import pytest
 from any_llm import AnyLLM
 from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.providers.tinfoil import TinfoilProvider
-from any_llm.providers.tinfoil.tinfoil import _label_the_request
+from any_llm.providers.tinfoil.tinfoil import _CALLER_MAX_TOKENS, _label_the_request
 
 ENCLAVE = "router-0.tinfoil.sh"
 
@@ -320,3 +320,90 @@ async def test_an_output_limit_header_the_caller_passed_is_kept() -> None:
     )
 
     assert requests[0].headers["X-Tinfoil-Max-Output-Tokens"] == "50"
+
+
+@pytest.mark.asyncio
+async def test_an_output_limit_header_the_caller_defaulted_is_kept() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(
+            api_key="test-key",
+            api_base="https://proxy.example.com/v1/",
+            default_headers={"X-Tinfoil-Max-Output-Tokens": "50"},
+        )
+
+    await provider.acompletion(
+        model="gpt-oss-120b",
+        messages=[{"role": "user", "content": "Say hi"}],
+        max_tokens=60,
+        max_completion_tokens=200,
+    )
+
+    assert requests[0].headers["X-Tinfoil-Max-Output-Tokens"] == "50"
+
+
+@pytest.mark.asyncio
+async def test_an_output_limit_header_the_caller_passed_in_another_case_is_kept() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+
+    await provider.acompletion(
+        model="gpt-oss-120b",
+        messages=[{"role": "user", "content": "Say hi"}],
+        max_tokens=60,
+        extra_headers={"x-tinfoil-max-output-tokens": "50"},
+    )
+
+    assert requests[0].headers["X-Tinfoil-Max-Output-Tokens"] == "50"
+
+
+@pytest.mark.asyncio
+async def test_an_output_limit_in_extra_body_is_named_too() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+
+    await provider.acompletion(
+        model="gpt-oss-120b",
+        messages=[{"role": "user", "content": "Say hi"}],
+        max_tokens=60,
+        extra_body={"max_completion_tokens": 30},
+    )
+
+    assert json.loads(requests[0].content)["max_completion_tokens"] == 30
+    assert requests[0].headers["X-Tinfoil-Max-Output-Tokens"] == "30"
+
+
+@pytest.mark.asyncio
+async def test_a_completion_without_a_limit_does_not_reuse_the_previous_one() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+
+    await provider.acompletion(
+        model="gpt-oss-120b",
+        messages=[{"role": "user", "content": "Say hi"}],
+        max_tokens=60,
+        max_completion_tokens=200,
+    )
+    await provider.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
+
+    assert requests[0].headers["X-Tinfoil-Max-Output-Tokens"] == "60"
+    assert "X-Tinfoil-Max-Output-Tokens" not in requests[1].headers
+
+
+@pytest.mark.asyncio
+async def test_a_limit_carried_past_the_conversion_does_not_label_another_request() -> None:
+    _CALLER_MAX_TOKENS.set(60)
+    request = httpx.Request(
+        "POST", "https://proxy.example.com/v1/embeddings", json={"model": "gpt-oss-120b", "input": "hi"}
+    )
+
+    await _label_the_request(request)
+
+    assert "X-Tinfoil-Max-Output-Tokens" not in request.headers

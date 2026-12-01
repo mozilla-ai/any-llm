@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -45,6 +46,18 @@ keeps it in force and lets the proxy size its hold on it.
 
 _OUTPUT_LIMIT_FIELDS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
+_CALLER_MAX_TOKENS: ContextVar[int | None] = ContextVar("tinfoil_caller_max_tokens", default=None)
+"""The caller's `max_tokens`, which the conversion discards when a request sets both limits.
+
+The request hook reads the body, where only `max_completion_tokens` survives. Every completion
+sets this, including to `None`, so a request cannot inherit the previous one's limit.
+"""
+
+
+def _as_limit(value: object) -> int | None:
+    """`value` if a header can carry it as a limit, which only a positive integer can."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
 
 async def _label_the_request(request: httpx.Request) -> None:
     """Copy the model and the output limit from the JSON body into headers, which a hook sees before encryption."""
@@ -65,11 +78,14 @@ async def _label_the_request(request: httpx.Request) -> None:
     # A header value must be printable ASCII; a model named otherwise is left for the body alone.
     if MODEL_HEADER not in request.headers and isinstance(model, str) and model.isascii() and model.isprintable():
         request.headers[MODEL_HEADER] = model
-    limits = [
-        body[field]
-        for field in _OUTPUT_LIMIT_FIELDS
-        if isinstance(body.get(field), int) and not isinstance(body[field], bool) and body[field] > 0
-    ]
+    limits = [limit for field in _OUTPUT_LIMIT_FIELDS if (limit := _as_limit(body.get(field))) is not None]
+    # The conversion drops `max_tokens` from a request that sets both limits, and the value it
+    # carried belongs to that request: a body naming `max_completion_tokens` is such a request.
+    caller_limit = _CALLER_MAX_TOKENS.get()
+    if caller_limit is not None and "max_completion_tokens" in body:
+        limits.append(caller_limit)
+    # A header the caller set wins. `request.headers` holds the ones the client merged in, from
+    # its defaults as well as the request, and membership in it ignores case.
     if MAX_OUTPUT_TOKENS_HEADER not in request.headers and limits:
         request.headers[MAX_OUTPUT_TOKENS_HEADER] = str(min(limits))
 
@@ -139,22 +155,14 @@ class TinfoilProvider(BaseOpenAIProvider):
     @staticmethod
     @override
     def _convert_completion_params(params: CompletionParams, **kwargs: Any) -> dict[str, Any]:
-        """Name the caller's smallest output limit, which the conversion discards when both are set.
+        """Carry the caller's `max_tokens` past a conversion that discards it when both limits are set.
 
-        The OpenAI client sends ``max_completion_tokens`` alone when a caller sets both limits, so
-        the body no longer names the lower one by the time the request hook reads it. The header
-        is set here, where the caller's own value is still known.
+        A lone `max_tokens` is renamed to `max_completion_tokens` and the body still names it, so
+        only the limit the conversion drops needs carrying to the request hook.
         """
         converted = BaseOpenAIProvider._convert_completion_params(params, **kwargs)
-        limits = [
-            value
-            for value in (params.max_tokens, params.max_completion_tokens)
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0
-        ]
-        if limits:
-            headers = dict(converted.get("extra_headers") or {})
-            headers.setdefault(MAX_OUTPUT_TOKENS_HEADER, str(min(limits)))
-            converted["extra_headers"] = headers
+        dropped = params.max_tokens if params.max_completion_tokens is not None else None
+        _CALLER_MAX_TOKENS.set(_as_limit(dropped))
         return converted
 
     def verification_document(self) -> VerificationDocument | None:
