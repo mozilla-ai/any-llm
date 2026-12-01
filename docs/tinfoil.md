@@ -71,8 +71,9 @@ The provider adds plaintext headers the gateway reads:
 - `X-Tinfoil-Enclave-Url`: the enclave the SDK verified, which the gateway sends
   the request to.
 
-A header you set yourself is kept. [Otari](https://docs.otari.ai) relays Tinfoil
-this way.
+A model or output-limit header you set yourself is kept. `X-Tinfoil-Enclave-Url` is
+SDK-managed: the SDK writes the enclave it verified, replacing one you supplied.
+[Otari](https://docs.otari.ai) relays Tinfoil this way.
 
 ## Keep a record of the verification
 
@@ -89,7 +90,8 @@ evidence = record.to_json()
 `to_json()` serializes it. Keep it as evidence of which code served your requests, or compare it with what
 a gateway recorded: one that verifies the enclave too names the same keys,
 measurement and release. The SDK verifies again when the enclave's key changes,
-so read the record again rather than keeping an old copy.
+so read the record again after a rotation. Keep the earlier records too: a later
+one does not describe requests served under an earlier key.
 
 ## Options
 

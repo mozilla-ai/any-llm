@@ -285,3 +285,38 @@ async def test_a_model_name_no_header_can_carry_is_left_to_the_body(model: str) 
     await _label_the_request(request)
 
     assert "X-Tinfoil-Model" not in request.headers
+
+
+@pytest.mark.asyncio
+async def test_the_output_limit_header_names_the_smallest_limit_a_caller_set() -> None:
+    """The conversion drops max_tokens when both limits are set, so the header is set before it."""
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+
+    await provider.acompletion(
+        model="gpt-oss-120b",
+        messages=[{"role": "user", "content": "Say hi"}],
+        max_tokens=60,
+        max_completion_tokens=200,
+    )
+
+    assert requests[0].headers["X-Tinfoil-Max-Output-Tokens"] == "60"
+
+
+@pytest.mark.asyncio
+async def test_an_output_limit_header_the_caller_passed_is_kept() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+
+    await provider.acompletion(
+        model="gpt-oss-120b",
+        messages=[{"role": "user", "content": "Say hi"}],
+        max_tokens=60,
+        extra_headers={"X-Tinfoil-Max-Output-Tokens": "50"},
+    )
+
+    assert requests[0].headers["X-Tinfoil-Max-Output-Tokens"] == "50"

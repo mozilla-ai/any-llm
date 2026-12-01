@@ -15,6 +15,8 @@ from any_llm.providers.openai.base import BaseOpenAIProvider
 if TYPE_CHECKING:
     from tinfoil.client import VerificationDocument
 
+    from any_llm.types.completion import CompletionParams
+
 MISSING_PACKAGES_ERROR = None
 try:
     from tinfoil import SecureClient
@@ -87,8 +89,10 @@ class TinfoilProvider(BaseOpenAIProvider):
     `api_base`, when given, is where requests are sent verbatim, as with the SDK's `base_url`; in
     `ehbp` mode it may be a proxy, while in `tls` mode it must be the verified enclave's origin.
     Every request names its model in the `X-Tinfoil-Model` header, and its output limit, when it
-    sets one, in `X-Tinfoil-Max-Output-Tokens`, so such a proxy can meter it without reading the
-    body and cannot override the limit by setting the header itself.
+    sets one, in `X-Tinfoil-Max-Output-Tokens`, so a proxy can meter it without reading the body.
+    The enclave enforces the limit header in place of the limit in the body, so an intermediary
+    that rewrites headers can change the effective limit; the header keeps the caller's own limit
+    visible to a proxy that honors it.
 
     `verification_document()` returns the record of that verification, to keep as evidence of
     which enclave and code served the requests, or to compare with what a proxy recorded.
@@ -131,6 +135,27 @@ class TinfoilProvider(BaseOpenAIProvider):
             http_client=http_client,
             **kwargs,
         )
+
+    @staticmethod
+    @override
+    def _convert_completion_params(params: CompletionParams, **kwargs: Any) -> dict[str, Any]:
+        """Name the caller's smallest output limit, which the conversion discards when both are set.
+
+        The OpenAI client sends ``max_completion_tokens`` alone when a caller sets both limits, so
+        the body no longer names the lower one by the time the request hook reads it. The header
+        is set here, where the caller's own value is still known.
+        """
+        converted = BaseOpenAIProvider._convert_completion_params(params, **kwargs)
+        limits = [
+            value
+            for value in (params.max_tokens, params.max_completion_tokens)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        ]
+        if limits:
+            headers = dict(converted.get("extra_headers") or {})
+            headers.setdefault(MAX_OUTPUT_TOKENS_HEADER, str(min(limits)))
+            converted["extra_headers"] = headers
+        return converted
 
     def verification_document(self) -> VerificationDocument | None:
         """The tinfoil SDK's record of its latest verification of the enclave, or `None` before one.
