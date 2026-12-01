@@ -82,8 +82,8 @@ async def test_bedrock_model_that_does_not_cache_still_answers_a_marked_prompt(
     llm = _bedrock(provider_client_config)
 
     result = await llm.amessages(
-        model="deepseek.v3-v1:0",
-        max_tokens=50,
+        model="openai.gpt-oss-20b-1:0",
+        max_tokens=200,
         system=[{"type": "text", "text": "Be terse.", "cache_control": {"type": "ephemeral"}}],
         messages=[{"role": "user", "content": "Say hello."}],
         cache_control={"type": "ephemeral"},
