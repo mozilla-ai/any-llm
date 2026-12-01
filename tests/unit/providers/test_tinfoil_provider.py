@@ -9,6 +9,7 @@ import pytest
 from any_llm import AnyLLM
 from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.providers.tinfoil import TinfoilProvider
+from any_llm.providers.tinfoil.tinfoil import _label_the_request
 
 ENCLAVE = "router-0.tinfoil.sh"
 
@@ -141,3 +142,146 @@ async def test_completion_is_sent_through_the_attested_http_client() -> None:
     assert str(requests[0].url) == f"https://{ENCLAVE}/v1/chat/completions"
     assert requests[0].headers["Authorization"] == "Bearer test-key"
     assert json.loads(requests[0].content)["model"] == "gpt-oss-120b"
+
+
+def _echo_client(requests: list[httpx.Request]) -> httpx.AsyncClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-oss-120b",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hi"}}],
+            },
+        )
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.asyncio
+async def test_completion_names_its_model_in_a_header_for_a_proxy() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+
+    await provider.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
+
+    assert requests[0].headers["X-Tinfoil-Model"] == "gpt-oss-120b"
+
+
+@pytest.mark.asyncio
+async def test_a_model_header_the_caller_set_is_kept() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key", default_headers={"X-Tinfoil-Model": "pinned"})
+
+    await provider.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
+
+    assert requests[0].headers["X-Tinfoil-Model"] == "pinned"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [b"", b"not json", b"[1, 2]", b'{"model": 3}', b'{"input": "x"}'])
+async def test_a_body_naming_no_model_gets_no_header(content: bytes) -> None:
+    request = httpx.Request("POST", "https://proxy.example.com/v1/files", content=content)
+
+    await _label_the_request(request)
+
+    assert "X-Tinfoil-Model" not in request.headers
+
+
+def test_the_verification_document_is_the_sdks_latest() -> None:
+    secure_client = _secure_client_mock()
+    first, second = MagicMock(name="first"), MagicMock(name="after a key rotation")
+    secure_client.get_verification_document.side_effect = [first, second]
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key")
+
+    assert provider.verification_document() is first
+    assert provider.verification_document() is second
+
+
+def test_the_verification_document_is_reachable_from_any_llm_create() -> None:
+    secure_client = _secure_client_mock()
+    secure_client.get_verification_document.return_value = None
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        llm = AnyLLM.create("tinfoil", api_key="test-key")
+
+    assert isinstance(llm, TinfoilProvider)
+    assert llm.verification_document() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"max_tokens": 60}, "60"),
+        ({"max_completion_tokens": 200}, "200"),
+        ({"max_output_tokens": 300}, "300"),
+        ({"max_tokens": 500, "max_completion_tokens": 80}, "80"),
+    ],
+)
+async def test_the_output_limit_is_named_in_a_header_for_a_proxy(fields: dict[str, Any], expected: str) -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+
+    await provider.client.post(
+        "chat/completions",
+        body={"model": "gpt-oss-120b", "messages": [], **fields},
+        cast_to=httpx.Response,
+    )
+
+    assert requests[0].headers["X-Tinfoil-Max-Output-Tokens"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [None, 0, -5, True, "60", 1.5])
+async def test_no_usable_output_limit_sends_no_header(limit: object) -> None:
+    body = {"model": "gpt-oss-120b"} if limit is None else {"model": "gpt-oss-120b", "max_tokens": limit}
+    request = httpx.Request("POST", "https://proxy.example.com/v1/chat/completions", json=body)
+
+    await _label_the_request(request)
+
+    assert "X-Tinfoil-Max-Output-Tokens" not in request.headers
+
+
+@pytest.mark.asyncio
+async def test_an_output_limit_header_the_caller_set_is_kept() -> None:
+    request = httpx.Request(
+        "POST",
+        "https://proxy.example.com/v1/chat/completions",
+        json={"model": "gpt-oss-120b", "max_tokens": 900},
+        headers={"X-Tinfoil-Max-Output-Tokens": "50"},
+    )
+
+    await _label_the_request(request)
+
+    assert request.headers["X-Tinfoil-Max-Output-Tokens"] == "50"
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_body_is_sent_unlabelled() -> None:
+    request = httpx.Request(
+        "POST", "https://proxy.example.com/v1/files", files={"file": ("a.jsonl", b"{}")}, data={"purpose": "batch"}
+    )
+
+    await _label_the_request(request)
+
+    assert "X-Tinfoil-Model" not in request.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["modèle", "line\nbreak", "a\r\nX-Evil: 1"])
+async def test_a_model_name_no_header_can_carry_is_left_to_the_body(model: str) -> None:
+    request = httpx.Request("POST", "https://proxy.example.com/v1/chat/completions", json={"model": model})
+
+    await _label_the_request(request)
+
+    assert "X-Tinfoil-Model" not in request.headers
