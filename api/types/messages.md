@@ -22,6 +22,7 @@ Full response from the Messages API.
 | `usage` | `MessageUsage` |  |
 | `context_management` | `BetaContextManagementResponse \| None` |  |
 | `diagnostics` | `BetaDiagnostics \| None` |  |
+| `safeguard_results` | `list[dict[str, Any]] \| None` | Server-side auto-mode verdicts for the tool calls in this response. |
 
 ### `MessageContentBlock`
 
@@ -79,6 +80,7 @@ Normalized parameters for the Anthropic Messages API, used internally to pass st
 | `tools` | `list[dict[str, Any]] \| None` | List of tools in Anthropic format ({name, description, input_schema}) |
 | `tool_choice` | `dict[str, Any] \| None` | Controls which tool the model uses |
 | `metadata` | `dict[str, Any] \| None` | Request metadata |
+| `safeguards` | `list[dict[str, Any]] \| None` |  |
 | `thinking` | `dict[str, Any] \| None` | Thinking/reasoning configuration |
 | `cache_control` | `dict[str, Any] \| None` | Cache control configuration for prompt caching |
 | `prompt_cache_key` | `str \| None` | A key to use when reading from or writing to a provider's prompt cache. |
