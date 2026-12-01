@@ -840,3 +840,18 @@ async def test_claude_stream_raises_a_real_bedrock_error_event() -> None:
         await _drain(stream, received)
 
     assert [event.type for event in received] == ["message_start"]
+
+
+@pytest.mark.asyncio
+async def test_claude_native_body_drops_safeguards() -> None:
+    """InvokeModel's beta list cannot request safeguards, so the field is not sent."""
+    provider, client = _custom_client_provider(_CLAUDE_MESSAGE)
+
+    await provider.amessages(
+        model=CLAUDE_MODEL,
+        messages=_THINKING_HISTORY,
+        max_tokens=64,
+        safeguards=[{"type": "dangerous_tool_use"}],
+    )
+
+    assert "safeguards" not in _sent_body(client.invoke_model)

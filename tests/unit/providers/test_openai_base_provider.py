@@ -2029,3 +2029,22 @@ def test_convert_list_models_response_keeps_stated_fields() -> None:
 
     assert model.owned_by == "openai"
     assert model.created == 1687882411
+
+
+@pytest.mark.asyncio
+async def test_amessages_tools_and_thinking_rejects_safeguards() -> None:
+    """The Responses bridge cannot carry safeguards, so it refuses rather than dropping them."""
+    with patch.object(OpenaiProvider, "_init_client"):
+        provider = OpenaiProvider(api_key="test-key")
+        mock_aresponses = AsyncMock()
+        with patch.object(OpenaiProvider, "_aresponses", mock_aresponses):
+            with pytest.raises(NotImplementedError, match="safeguards"):
+                await provider.amessages(
+                    model="gpt-5.6",
+                    max_tokens=128,
+                    thinking={"type": "enabled", "budget_tokens": 2048},
+                    tools=[_WEATHER_TOOL],
+                    messages=[{"role": "user", "content": "What's the weather in Paris?"}],
+                    safeguards=[{"type": "dangerous_tool_use"}],
+                )
+        mock_aresponses.assert_not_awaited()

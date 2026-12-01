@@ -392,8 +392,8 @@ class BaseOpenAIProvider(AnyLLM):
         if params.container is not None:
             msg = "container requires a provider with a native Anthropic Messages API"
             raise NotImplementedError(msg)
-        if params.context_management is not None or params.betas:
-            msg = "context_management and betas require a provider with a native Anthropic Messages API"
+        if params.safeguards is not None or params.context_management is not None or params.betas:
+            msg = "safeguards, context_management and betas require a provider with a native Anthropic Messages API"
             raise NotImplementedError(msg)
         if params.stop_sequences:
             # The Completions bridge maps these to ``stop``; Responses has no equivalent, and

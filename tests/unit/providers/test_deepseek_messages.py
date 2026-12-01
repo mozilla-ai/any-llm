@@ -374,3 +374,16 @@ def test_anthropic_client_drops_the_api_key_on_a_cross_origin_redirect() -> None
     provider = DeepseekProvider(api_key="test-key")
 
     assert async_request_hook("x-api-key") in provider._anthropic_client._client.event_hooks["request"]
+
+
+@pytest.mark.asyncio
+async def test_amessages_drops_safeguards(caplog: pytest.LogCaptureFixture) -> None:
+    provider = _build_provider()
+    provider._anthropic_client.messages.create = AsyncMock(return_value=_message())  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.DEBUG, logger="any_llm"):
+        await provider._amessages(_params(safeguards=[{"type": "dangerous_tool_use"}]))
+
+    call_kwargs = provider._anthropic_client.messages.create.call_args.kwargs
+    assert "safeguards" not in call_kwargs
+    assert "does not support safeguards" in caplog.text

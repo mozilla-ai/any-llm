@@ -2387,3 +2387,30 @@ async def test_amessages_streaming_keeps_safeguard_results() -> None:
     message_delta = collected[-2]
     assert isinstance(message_delta, MessageDeltaEvent)
     assert message_delta.delta.safeguard_results == _SAFEGUARD_VERDICTS
+
+
+@pytest.mark.asyncio
+async def test_amessages_safeguards_keeps_a_caller_extra_body_value() -> None:
+    """A caller's explicit extra_body value wins, as it does for inference_geo."""
+    seen: dict[str, Any] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx2.Response(200, json=_sdk_message_response())
+
+    caller = [{"type": "dangerous_tool_use", "classifier_context": {"v": 2}}]
+    http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    provider = AnthropicProvider(api_key="test-key", http_client=http_client)
+    params = MessagesParams(
+        model="claude-sonnet-4-6",
+        messages=[{"role": "user", "content": "Hello"}],
+        max_tokens=256,
+        safeguards=[{"type": "dangerous_tool_use"}],
+    )
+
+    try:
+        await provider._amessages(params, extra_body={"safeguards": caller})
+    finally:
+        await http_client.aclose()
+
+    assert seen["body"]["safeguards"] == caller
