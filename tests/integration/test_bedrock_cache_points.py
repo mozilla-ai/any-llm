@@ -18,6 +18,11 @@ pytestmark = pytest.mark.asyncio
 _CACHING_MODELS = ["amazon.nova-lite-v1:0", "us.anthropic.claude-haiku-4-5-20251001-v1:0", "global.amazon.ergo-1.0"]
 _BRIDGED_CACHING_MODELS = ["amazon.nova-lite-v1:0", "global.amazon.ergo-1.0"]
 
+# Bedrock does not promise a hit: a request can reach a server that has not seen the prefix and
+# write it again. The first call writes; any of the rest reading it passes.
+_ATTEMPTS = 4
+_QUESTIONS = [f"What is the value for item {i}?" for i in range(_ATTEMPTS)]
+
 
 def _bedrock(provider_client_config: dict[LLMProvider, dict[str, Any]]) -> AnyLLM:
     try:
@@ -46,7 +51,7 @@ async def test_bedrock_completion_reads_the_cache_a_marked_prefix_wrote(
     }
 
     cached = []
-    for question in ["What is the value for item 3?", "What is the value for item 5?"]:
+    for question in _QUESTIONS:
         result = await llm.acompletion(
             model=model, max_tokens=200, messages=[system, {"role": "user", "content": question}]
         )
@@ -54,8 +59,10 @@ async def test_bedrock_completion_reads_the_cache_a_marked_prefix_wrote(
         assert result.usage is not None
         details = result.usage.prompt_tokens_details
         cached.append(details.cached_tokens if details else 0)
+        if len(cached) > 1 and cached[-1]:
+            return
 
-    assert cached[1], f"second call read no cached tokens: {cached}"
+    pytest.fail(f"no call after the first read cached tokens: {cached}")
 
 
 @pytest.mark.parametrize("model", _BRIDGED_CACHING_MODELS)
@@ -66,14 +73,16 @@ async def test_bedrock_messages_bridge_reads_the_cache_a_marked_prefix_wrote(
     system = [{"type": "text", "text": _long_system_prompt(), "cache_control": {"type": "ephemeral"}}]
 
     cached = []
-    for question in ["What is the value for item 3?", "What is the value for item 5?"]:
+    for question in _QUESTIONS:
         result = await llm.amessages(
             model=model, max_tokens=200, system=system, messages=[{"role": "user", "content": question}]
         )
         assert isinstance(result, MessageResponse)
         cached.append(result.usage.cache_read_input_tokens or 0)
+        if len(cached) > 1 and cached[-1]:
+            return
 
-    assert cached[1], f"second call read no cached tokens: {cached}"
+    pytest.fail(f"no call after the first read cached tokens: {cached}")
 
 
 async def test_bedrock_model_that_does_not_cache_still_answers_a_marked_prompt(

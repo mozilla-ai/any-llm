@@ -571,7 +571,7 @@ async def test_non_claude_model_on_the_bridge_sends_cache_points_and_reads_cache
     )
 
     kwargs = client.converse.call_args.kwargs
-    assert kwargs["system"] == [{"text": "You are terse."}, {"cachePoint": {"type": "default", "ttl": "1h"}}]
+    assert kwargs["system"] == [{"text": "You are terse."}, {"cachePoint": {"type": "default"}}]
     assert kwargs["messages"] == [{"role": "user", "content": [{"text": "Hi"}, {"cachePoint": {"type": "default"}}]}]
     assert isinstance(result, MessageResponse)
     assert result.usage.cache_read_input_tokens == 100

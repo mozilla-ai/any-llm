@@ -104,11 +104,13 @@ def _supports_prompt_caching(model_id: str) -> bool:
     return any(family in model_id for family in _PROMPT_CACHING_MODEL_FAMILIES)
 
 
-def _cache_point(message: dict[str, Any]) -> dict[str, Any] | None:
+def _cache_point(message: dict[str, Any], *, ttl: bool) -> dict[str, Any] | None:
     """Return the cachePoint block for a message carrying a `cache_control` breakpoint, or None.
 
     A breakpoint sits on the message, in the `extra_content` side-channel the Messages bridge
-    fills, or on one of its content parts. The longest TTL any of them asks for wins.
+    fills, or on one of its content parts. With ``ttl``, the longest TTL any of them asks for is
+    carried; without it the checkpoint takes the model's own TTL (Nova documents only five
+    minutes, Ergo thirty), since a TTL the model does not support may be refused.
     """
     marks: list[Any] = [message.get("cache_control")]
     extra_content = message.get("extra_content")
@@ -121,9 +123,9 @@ def _cache_point(message: dict[str, Any]) -> dict[str, Any] | None:
     if not ttls:
         return None
     cache_point: dict[str, Any] = {"type": "default"}
-    if "1h" in ttls:
+    if ttl and "1h" in ttls:
         cache_point["ttl"] = "1h"
-    elif "5m" in ttls:
+    elif ttl and "5m" in ttls:
         cache_point["ttl"] = "5m"
     return {"cachePoint": cache_point}
 
@@ -401,7 +403,9 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         result_kwargs["additionalModelRequestFields"] = additional_fields
 
     system_message, formatted_messages = _convert_messages(
-        params.messages, cache_points=_supports_prompt_caching(params.model_id)
+        params.messages,
+        cache_points=_supports_prompt_caching(params.model_id),
+        cache_ttl=_is_anthropic_model(params.model_id),
     )
     result_kwargs["messages"] = formatted_messages
     if "toolConfig" not in result_kwargs:
@@ -582,7 +586,7 @@ def _convert_system_content(content: Any) -> list[dict[str, Any]]:
 
 
 def _convert_messages(
-    messages: list[dict[str, Any]], *, cache_points: bool = False
+    messages: list[dict[str, Any]], *, cache_points: bool = False, cache_ttl: bool = False
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Convert messages to AWS Bedrock format.
 
@@ -595,7 +599,8 @@ def _convert_messages(
     since Converse has no system role inside the conversation.
 
     With ``cache_points``, a message carrying a ``cache_control`` breakpoint is followed by a
-    cachePoint block, which caches the prompt up to the end of that message.
+    cachePoint block, which caches the prompt up to the end of that message. Only with
+    ``cache_ttl`` does that block carry the TTL the breakpoint asked for.
     """
     system_message: list[dict[str, Any]] = []
 
@@ -609,7 +614,7 @@ def _convert_messages(
             pending_tool_results.clear()
 
     for message in messages:
-        cache_point = _cache_point(message) if cache_points else None
+        cache_point = _cache_point(message, ttl=cache_ttl) if cache_points else None
         if message["role"] == "system":
             system_message.extend(_convert_system_content(message.get("content")))
             if cache_point:

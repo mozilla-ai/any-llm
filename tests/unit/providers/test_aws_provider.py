@@ -1148,7 +1148,7 @@ def test_convert_params_cache_point_keeps_the_longest_ttl(
     marks: list[dict[str, Any]], expected: dict[str, Any]
 ) -> None:
     params = CompletionParams(
-        model_id="global.amazon.ergo-1.0",
+        model_id="us.anthropic.claude-haiku-4-5-20251001-v1:0",
         messages=[
             {
                 "role": "user",
@@ -1162,6 +1162,20 @@ def test_convert_params_cache_point_keeps_the_longest_ttl(
 
     assert result["messages"][0]["content"][-1] == {"cachePoint": expected}
     _assert_valid_converse_request(result)
+
+
+@pytest.mark.parametrize("model_id", ["us.amazon.nova-pro-v1:0", "global.amazon.ergo-1.0"])
+def test_convert_params_cache_point_leaves_out_a_ttl_the_model_may_not_support(model_id: str) -> None:
+    params = CompletionParams(
+        model_id=model_id,
+        messages=[
+            {"role": "user", "content": "Hi", "extra_content": {"cache_control": {"type": "ephemeral", "ttl": "1h"}}}
+        ],
+    )
+
+    result = _convert_params(params, {})
+
+    assert result["messages"][0]["content"][-1] == {"cachePoint": {"type": "default"}}
 
 
 def test_convert_params_ignores_a_cache_control_that_is_not_ephemeral() -> None:
