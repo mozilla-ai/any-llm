@@ -237,18 +237,22 @@ class DeepseekProvider(BaseOpenAIProvider):
             msg = "container"
             raise UnsupportedParameterError(msg, self.PROVIDER_NAME)
 
+        # Both paths drop these, so report the drop before either is taken.
+        if params.context_management is not None:
+            logger.debug("DeepSeek does not support context_management; dropping it from the Messages request.")
+        if params.safeguards is not None:
+            logger.debug("DeepSeek does not support safeguards; dropping them from the Messages request.")
+
         output_config: dict[str, Any] | None = None
         if isinstance(params.output_format, dict):
             output_config = normalize_output_config(params.output_format)
         if params.output_format is not None and (output_config is None or "format" in output_config):
-            bridged = params.model_copy(update={"betas": None, "context_management": None})
+            bridged = params.model_copy(update={"betas": None, "context_management": None, "safeguards": None})
             return await super()._amessages(bridged, **kwargs)
 
-        if params.context_management is not None:
-            logger.debug("DeepSeek does not support context_management; dropping it from the Messages request.")
-
         api_kwargs = params.model_dump(
-            exclude_none=True, exclude={"stream", "betas", "context_management", "output_format"}
+            exclude_none=True,
+            exclude={"stream", "betas", "context_management", "safeguards", "output_format"},
         )
         api_kwargs["messages"] = prepare_blocks_for_native_messages(api_kwargs["messages"])
         if output_config is not None:

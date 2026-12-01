@@ -643,10 +643,19 @@ class BedrockProvider(AnyLLM):
             raise UnsupportedParameterError(parameter_name, self.PROVIDER_NAME, additional_message)
 
         # Anthropic's service_tier values mean nothing to Bedrock, whose own tiers are a separate
-        # InvokeModel parameter; the Converse bridge drops it too.
+        # InvokeModel parameter; the Converse bridge drops it too. `safeguards` goes with them:
+        # its beta is not in the betas Bedrock accepts, so InvokeModel cannot act on the field.
         body = params.model_dump(
             exclude_none=True,
-            exclude={"model", "stream", "betas", "output_format", "service_tier", "cache_control"},
+            exclude={
+                "model",
+                "stream",
+                "betas",
+                "output_format",
+                "safeguards",
+                "service_tier",
+                "cache_control",
+            },
         )
         if params.cache_control is not None:
             _place_cache_breakpoint(body, params.cache_control)

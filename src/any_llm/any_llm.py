@@ -1035,6 +1035,7 @@ class AnyLLM(FilesMixin, ABC):
         allow_running_loop: bool | None = None,
         prompt_cache_key: str | None = None,
         service_tier: str | None = None,
+        safeguards: list[dict[str, Any]] | None = None,
         context_management: dict[str, Any] | None = None,
         betas: list[str] | None = None,
         container: str | dict[str, Any] | None = None,
@@ -1063,6 +1064,7 @@ class AnyLLM(FilesMixin, ABC):
                     self.amessages(
                         prompt_cache_key=prompt_cache_key,
                         service_tier=service_tier,
+                        safeguards=safeguards,
                         context_management=context_management,
                         betas=betas,
                         container=container,
@@ -1078,6 +1080,7 @@ class AnyLLM(FilesMixin, ABC):
             self.amessages(
                 prompt_cache_key=prompt_cache_key,
                 service_tier=service_tier,
+                safeguards=safeguards,
                 context_management=context_management,
                 betas=betas,
                 container=container,
@@ -1111,6 +1114,7 @@ class AnyLLM(FilesMixin, ABC):
         cache_control: dict[str, Any] | None = None,
         prompt_cache_key: str | None = None,
         service_tier: str | None = None,
+        safeguards: list[dict[str, Any]] | None = None,
         context_management: dict[str, Any] | None = None,
         betas: list[str] | None = None,
         container: str | dict[str, Any] | None = None,
@@ -1141,6 +1145,10 @@ class AnyLLM(FilesMixin, ABC):
             cache_control: Cache control configuration for prompt caching.
             prompt_cache_key: A key to use when reading from or writing to a provider's prompt cache.
             service_tier: The service tier to use for this request.
+            safeguards: Server-side auto-mode safeguards, such as
+                `{"type": "dangerous_tool_use"}`. Anthropic judges the tool calls in the
+                response and reports its verdicts in `safeguard_results`. Requires a provider
+                with a native Anthropic Messages API.
             context_management: Anthropic context management configuration. The
                 `compact_20260112` strategy requires a supported model. Its `input_tokens`
                 trigger value must be at least 50,000 when provided; see
@@ -1212,6 +1220,7 @@ class AnyLLM(FilesMixin, ABC):
             cache_control=cache_control,
             prompt_cache_key=prompt_cache_key,
             service_tier=service_tier,
+            safeguards=safeguards,
             context_management=context_management,
             betas=betas,
             container=container,
@@ -1251,8 +1260,8 @@ class AnyLLM(FilesMixin, ABC):
         if params.container is not None:
             msg = "container requires a provider with a native Anthropic Messages API"
             raise NotImplementedError(msg)
-        if params.context_management is not None or params.betas:
-            msg = "context_management and betas require a provider with a native Anthropic Messages API"
+        if params.safeguards is not None or params.context_management is not None or params.betas:
+            msg = "safeguards, context_management and betas require a provider with a native Anthropic Messages API"
             raise NotImplementedError(msg)
 
         from any_llm.types.completion import CompletionParams
