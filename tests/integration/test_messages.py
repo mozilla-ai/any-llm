@@ -535,8 +535,16 @@ async def test_messages_output_config_effort(
     assert any(block.type == "text" for block in result.content)
 
 
+# Nebius removed DeepSeek-V4.1-Flash on 2026-11-09 in favor of DeepSeek-V4.1-Flash-1017
+# (https://docs.tokenfactory.nebius.com/november-2026-deprecation-notice).
+_DEEPSEEK_V41_MODEL = {
+    LLMProvider.TOGETHER: "deepseek-ai/DeepSeek-V4.1-Flash",
+    LLMProvider.NEBIUS: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("deepseek_host", [LLMProvider.TOGETHER, LLMProvider.NEBIUS])
+@pytest.mark.parametrize("deepseek_host", list(_DEEPSEEK_V41_MODEL))
 async def test_messages_medium_effort_on_deepseek_v41(
     deepseek_host: LLMProvider,
     provider_client_config: dict[LLMProvider, dict[str, Any]],
@@ -545,7 +553,7 @@ async def test_messages_medium_effort_on_deepseek_v41(
     try:
         llm = AnyLLM.create(deepseek_host, **provider_client_config.get(deepseek_host, {}))
         result = await llm.amessages(
-            model="deepseek-ai/DeepSeek-V4.1-Flash",
+            model=_DEEPSEEK_V41_MODEL[deepseek_host],
             messages=[{"role": "user", "content": "Say hello in exactly one word."}],
             max_tokens=4096,
             output_format={"effort": "medium"},
