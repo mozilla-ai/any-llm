@@ -8,6 +8,7 @@
 * [Video Generation](video.md)
 * [TypeSafe](typesafe.md)
 * [Prompt Caching](caching.md)
+* [Private Inference with Tinfoil](tinfoil.md)
 
 ## Cookbooks
 
