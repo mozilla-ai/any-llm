@@ -1178,6 +1178,37 @@ def test_convert_params_cache_point_leaves_out_a_ttl_the_model_may_not_support(m
     assert result["messages"][0]["content"][-1] == {"cachePoint": {"type": "default"}}
 
 
+def test_convert_params_shortens_a_1h_cache_point_a_hoisted_shorter_one_precedes() -> None:
+    params = CompletionParams(
+        model_id="us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        messages=[
+            {"role": "user", "content": "Hi", "extra_content": {"cache_control": {"type": "ephemeral", "ttl": "1h"}}},
+            {"role": "system", "content": "S", "extra_content": {"cache_control": {"type": "ephemeral", "ttl": "5m"}}},
+        ],
+    )
+
+    result = _convert_params(params, {})
+
+    assert result["system"] == [{"text": "S"}, {"cachePoint": {"type": "default", "ttl": "5m"}}]
+    assert result["messages"] == [{"role": "user", "content": [{"text": "Hi"}, {"cachePoint": {"type": "default"}}]}]
+    _assert_valid_converse_request(result)
+
+
+def test_convert_params_keeps_a_1h_cache_point_before_a_shorter_one() -> None:
+    params = CompletionParams(
+        model_id="us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        messages=[
+            {"role": "system", "content": "S", "extra_content": {"cache_control": {"type": "ephemeral", "ttl": "1h"}}},
+            {"role": "user", "content": "Hi", "extra_content": {"cache_control": {"type": "ephemeral"}}},
+        ],
+    )
+
+    result = _convert_params(params, {})
+
+    assert result["system"] == [{"text": "S"}, {"cachePoint": {"type": "default", "ttl": "1h"}}]
+    assert result["messages"] == [{"role": "user", "content": [{"text": "Hi"}, {"cachePoint": {"type": "default"}}]}]
+
+
 def test_convert_params_ignores_a_cache_control_that_is_not_ephemeral() -> None:
     params = CompletionParams(
         model_id="global.amazon.ergo-1.0",

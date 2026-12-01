@@ -130,18 +130,28 @@ def _cache_point(message: dict[str, Any], *, ttl: bool) -> dict[str, Any] | None
     return {"cachePoint": cache_point}
 
 
-def _keep_last_cache_points(system: list[dict[str, Any]], messages: list[dict[str, Any]]) -> None:
-    """Drop the earliest cachePoint blocks past Bedrock's limit; a later one caches a longer prefix."""
+def _settle_cache_points(system: list[dict[str, Any]], messages: list[dict[str, Any]]) -> None:
+    """Make the cachePoint blocks a request Bedrock accepts.
+
+    Past Bedrock's limit the earliest are dropped, since a later one caches a longer prefix. Bedrock
+    also refuses a 1h checkpoint after a shorter one, which hoisting a system message can produce,
+    so such a checkpoint falls back to the default TTL.
+    """
     contents = [system, *(message["content"] for message in messages)]
     excess = sum("cachePoint" in block for content in contents for block in content) - _MAX_CACHE_POINTS
-    if excess <= 0:
-        return
+    seen_shorter = False
     for content in contents:
         kept = []
         for block in content:
-            if excess > 0 and "cachePoint" in block:
+            if "cachePoint" not in block:
+                kept.append(block)
+            elif excess > 0:
                 excess -= 1
             else:
+                if block["cachePoint"].get("ttl") != "1h":
+                    seen_shorter = True
+                elif seen_shorter:
+                    del block["cachePoint"]["ttl"]
                 kept.append(block)
         content[:] = kept
 
@@ -661,7 +671,7 @@ def _convert_messages(
     flush_tool_results()
 
     if cache_points:
-        _keep_last_cache_points(system_message, formatted_messages)
+        _settle_cache_points(system_message, formatted_messages)
     return system_message, formatted_messages
 
 
