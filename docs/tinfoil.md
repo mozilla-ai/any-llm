@@ -83,11 +83,10 @@ outcome and when it ran.
 ```python
 record = llm.verification_document()
 print(record.enclave_host, record.release_digest, record.security_verified)
-with open("enclave-verification.json", "w") as f:
-    f.write(record.to_json())
+evidence = record.to_json()
 ```
 
-Keep it as evidence of which code served your requests, or compare it with what
+`to_json()` serializes it. Keep it as evidence of which code served your requests, or compare it with what
 a gateway recorded: one that verifies the enclave too names the same keys,
 measurement and release. The SDK verifies again when the enclave's key changes,
 so read the record again rather than keeping an old copy.
