@@ -91,6 +91,59 @@ def _is_llama_model(model_id: str) -> bool:
     return "meta.llama" in model_id
 
 
+# The model families Bedrock prices prompt-cache reads and writes for. A cachePoint is sent only to
+# these, since a Claude Code client marks every request and most Bedrock models do not cache.
+_PROMPT_CACHING_MODEL_FAMILIES = ("anthropic.", "amazon.nova", "amazon.ergo")
+
+# Bedrock refuses a request with more cache checkpoints than this.
+_MAX_CACHE_POINTS = 4
+
+
+def _supports_prompt_caching(model_id: str) -> bool:
+    """Return True if the Bedrock model id belongs to a family that takes Converse cachePoint blocks."""
+    return any(family in model_id for family in _PROMPT_CACHING_MODEL_FAMILIES)
+
+
+def _cache_point(message: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the cachePoint block for a message carrying a `cache_control` breakpoint, or None.
+
+    A breakpoint sits on the message, in the `extra_content` side-channel the Messages bridge
+    fills, or on one of its content parts. The longest TTL any of them asks for wins.
+    """
+    marks: list[Any] = [message.get("cache_control")]
+    extra_content = message.get("extra_content")
+    if isinstance(extra_content, dict):
+        marks.append(extra_content.get("cache_control"))
+    content = message.get("content")
+    if isinstance(content, list):
+        marks.extend(part.get("cache_control") for part in content if isinstance(part, dict))
+    ttls = {mark.get("ttl") for mark in marks if isinstance(mark, dict) and mark.get("type") == "ephemeral"}
+    if not ttls:
+        return None
+    cache_point: dict[str, Any] = {"type": "default"}
+    if "1h" in ttls:
+        cache_point["ttl"] = "1h"
+    elif "5m" in ttls:
+        cache_point["ttl"] = "5m"
+    return {"cachePoint": cache_point}
+
+
+def _keep_last_cache_points(system: list[dict[str, Any]], messages: list[dict[str, Any]]) -> None:
+    """Drop the earliest cachePoint blocks past Bedrock's limit; a later one caches a longer prefix."""
+    contents = [system, *(message["content"] for message in messages)]
+    excess = sum("cachePoint" in block for content in contents for block in content) - _MAX_CACHE_POINTS
+    for content in contents:
+        if excess <= 0:
+            return
+        kept = []
+        for block in content:
+            if excess > 0 and "cachePoint" in block:
+                excess -= 1
+            else:
+                kept.append(block)
+        content[:] = kept
+
+
 def _reject_json_constant(constant: str) -> Any:
     """Refuse ``NaN`` and ``Infinity``, which Python's decoder accepts and JSON does not."""
     msg = f"{constant} is not JSON"
@@ -347,7 +400,9 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         additional_fields["reasoning_config"] = reasoning_config
         result_kwargs["additionalModelRequestFields"] = additional_fields
 
-    system_message, formatted_messages = _convert_messages(params.messages)
+    system_message, formatted_messages = _convert_messages(
+        params.messages, cache_points=_supports_prompt_caching(params.model_id)
+    )
     result_kwargs["messages"] = formatted_messages
     if "toolConfig" not in result_kwargs:
         replayed_tool_config = _replayed_tool_config(formatted_messages)
@@ -526,7 +581,9 @@ def _convert_system_content(content: Any) -> list[dict[str, Any]]:
     return result
 
 
-def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _convert_messages(
+    messages: list[dict[str, Any]], *, cache_points: bool = False
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Convert messages to AWS Bedrock format.
 
     Bedrock requires that consecutive tool results are merged into a single user message.
@@ -536,6 +593,9 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
 
     Every system message, wherever it appears, is hoisted into the system prompt in order,
     since Converse has no system role inside the conversation.
+
+    With ``cache_points``, a message carrying a ``cache_control`` breakpoint is followed by a
+    cachePoint block, which caches the prompt up to the end of that message.
     """
     system_message: list[dict[str, Any]] = []
 
@@ -549,16 +609,23 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
             pending_tool_results.clear()
 
     for message in messages:
+        cache_point = _cache_point(message) if cache_points else None
         if message["role"] == "system":
             system_message.extend(_convert_system_content(message.get("content")))
+            if cache_point:
+                system_message.append(cache_point)
         elif message["role"] == "tool":
             tool_result_content = _convert_tool_result_content(message)
             if tool_result_content:
                 pending_tool_results.append(tool_result_content)
+                if cache_point:
+                    pending_tool_results.append(cache_point)
         elif message["role"] == "assistant":
             flush_tool_results()
             bedrock_message = _convert_assistant(message)
             if bedrock_message:
+                if cache_point:
+                    bedrock_message["content"].append(cache_point)
                 formatted_messages.append(bedrock_message)
         else:  # user messages
             flush_tool_results()
@@ -569,6 +636,8 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
             else:
                 # Simple text content
                 converted_content = [{"text": content}]
+            if cache_point:
+                converted_content.append(cache_point)
             # Bedrock requires alternating roles, so a user turn landing straight after another
             # one extends it instead of starting a second. Reachable whenever a user message
             # follows a tool-result flush, as it does for an attachment carried out of a tool
@@ -586,6 +655,8 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
     # Flush any remaining tool results at the end
     flush_tool_results()
 
+    if cache_points:
+        _keep_last_cache_points(system_message, formatted_messages)
     return system_message, formatted_messages
 
 
