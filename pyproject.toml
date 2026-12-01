@@ -287,7 +287,7 @@ docs = [
 
 lint = [
   "pre-commit==4.7.0",
-  "pre-commit-uv==4.4.1",
+  "pre-commit-uv==4.4.3",
   "mypy",
   "types-aiofiles",
   "types-pyyaml",
