@@ -2105,6 +2105,79 @@ def test_convert_params_gpt_oss_refuses_response_format(model_id: str, response_
         )
 
 
+ERGO_MODEL_IDS = ["amazon.ergo-1.0", "us.amazon.ergo-1.0", "global.amazon.ergo-1.0"]
+
+
+@pytest.mark.parametrize("model_id", ERGO_MODEL_IDS)
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+def test_convert_params_ergo_sends_reasoning_effort_as_its_own_field(model_id: str, effort: str) -> None:
+    result = _convert_params(
+        CompletionParams(model_id=model_id, messages=[{"role": "user", "content": "hi"}], reasoning_effort=effort),  # type: ignore[arg-type]
+        {},
+    )
+
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": effort}}
+    _validate_converse(result)
+
+
+@pytest.mark.parametrize("effort", ["none", "auto"])
+def test_convert_params_ergo_sends_nothing_for_an_effort_that_disables_reasoning(effort: str) -> None:
+    """Ergo rejects "none", so an effort that switches reasoning off is left out instead of sent."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort=effort,  # type: ignore[arg-type]
+        ),
+        {},
+    )
+
+    assert "additionalModelRequestFields" not in result
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_keeps_an_additional_field_the_caller_sent() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="medium",
+        ),
+        {"additionalModelRequestFields": {"top_k": 5}},
+    )
+
+    assert result["additionalModelRequestFields"] == {"top_k": 5, "reasoning": {"effort": "medium"}}
+
+
+def test_convert_params_ergo_keeps_a_forced_tool_with_reasoning_effort() -> None:
+    """The forced-tool refusal is Claude's extended thinking; Ergo takes both, checked live."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}}],
+            tool_choice="required",
+            reasoning_effort="low",
+        ),
+        {},
+    )
+
+    assert result["toolConfig"]["toolChoice"] == {"any": {}}
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": "low"}}
+
+
+def test_convert_params_ergo_refuses_an_effort_it_has_no_level_for() -> None:
+    with pytest.raises(UnsupportedParameterError, match="reasoning_effort 'minimal'"):
+        _convert_params(
+            CompletionParams(
+                model_id="global.amazon.ergo-1.0",
+                messages=[{"role": "user", "content": "hi"}],
+                reasoning_effort="minimal",
+            ),
+            {},
+        )
+
+
 def test_convert_params_response_format_non_anthropic_model_raises() -> None:
     """Non-Claude Bedrock model families keep raising, unaffected by the Claude-specific fix."""
     with pytest.raises(UnsupportedParameterError) as excinfo:
