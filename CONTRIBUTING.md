@@ -338,10 +338,15 @@ settings for a provider in that entry; `tests/conftest.py` derives the fixture m
 | `video_model` | Video generation model |
 | `client_config` | Extra kwargs for the provider factory, such as `api_base`. Do not include API keys. |
 
-Omit models that CI cannot exercise for that provider. Except for the image fallback,
-a missing model leaves the provider out of that capability's fixture map, so the
-existing integration-test skip checks apply. These are CI account settings, not
-runtime capability declarations.
+Except for the image fallback, a missing model leaves the provider out of that
+capability's fixture map; omission does not automatically skip its tests. Only omit
+a model when the consuming tests explicitly check map membership and skip when no
+model is configured. Tests that index a map after checking a runtime capability,
+such as the completion and Messages tests, require a configured model for every
+selected provider supporting that capability. If CI cannot exercise it, add an
+explicit skip with a concrete reason before indexing the map.
+
+These are CI account settings, not runtime capability declarations.
 
 
 **Documentation Requirements**:
