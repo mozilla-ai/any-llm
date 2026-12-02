@@ -8,7 +8,7 @@ import os
 import threading
 from collections.abc import AsyncIterator
 from time import time
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from typing_extensions import override
 
@@ -382,6 +382,9 @@ class BedrockProvider(AnyLLM):
     SUPPORTS_MESSAGES_NATIVE = True
     # Claude and Pegasus models only, see `supports_completion_response_format`.
     SUPPORTS_COMPLETION_RESPONSE_FORMAT = True
+
+    # The Converse conversion turns the bridge's breakpoints into cachePoint blocks, see `_convert_messages`.
+    _READS_CACHE_CONTROL_SIDE_CHANNEL: ClassVar[bool] = True
 
     # boto3's Converse API has no per-request timeout, so it is translated into a per-timeout
     # boto3 client in _completion via _client_for_timeout. A caller-supplied `client=` can't be
@@ -800,10 +803,19 @@ class BedrockProvider(AnyLLM):
             raise UnsupportedParameterError(parameter_name, self.PROVIDER_NAME, additional_message)
 
         # Anthropic's service_tier values mean nothing to Bedrock, whose own tiers are a separate
-        # InvokeModel parameter; the Converse bridge drops it too.
+        # InvokeModel parameter; the Converse bridge drops it too. `safeguards` goes with them:
+        # its beta is not in the betas Bedrock accepts, so InvokeModel cannot act on the field.
         body = params.model_dump(
             exclude_none=True,
-            exclude={"model", "stream", "betas", "output_format", "service_tier", "cache_control"},
+            exclude={
+                "model",
+                "stream",
+                "betas",
+                "output_format",
+                "safeguards",
+                "service_tier",
+                "cache_control",
+            },
         )
         if params.cache_control is not None:
             _place_cache_breakpoint(body, params.cache_control)

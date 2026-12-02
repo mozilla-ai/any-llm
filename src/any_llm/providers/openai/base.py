@@ -102,6 +102,7 @@ class OpenAIChunkStream(AsyncIterator[ChatCompletionChunk]):
         self._convert = convert
         self._closed = False
         self._open_choices: set[int] = set()
+        self._finished_choices: set[int] = set()
 
     @override
     def __aiter__(self) -> "OpenAIChunkStream":
@@ -126,10 +127,12 @@ class OpenAIChunkStream(AsyncIterator[ChatCompletionChunk]):
             await self.aclose()
             raise
         for choice in chunk.choices:
-            if choice.finish_reason is None:
-                self._open_choices.add(choice.index)
-            else:
+            # A finished choice stays finished: LiteLLM repeats it, finish_reason null, on its usage chunk.
+            if choice.finish_reason is not None:
                 self._open_choices.discard(choice.index)
+                self._finished_choices.add(choice.index)
+            elif choice.index not in self._finished_choices:
+                self._open_choices.add(choice.index)
         return chunk
 
     async def aclose(self) -> None:
@@ -389,8 +392,8 @@ class BaseOpenAIProvider(AnyLLM):
         if params.container is not None:
             msg = "container requires a provider with a native Anthropic Messages API"
             raise NotImplementedError(msg)
-        if params.context_management is not None or params.betas:
-            msg = "context_management and betas require a provider with a native Anthropic Messages API"
+        if params.safeguards is not None or params.context_management is not None or params.betas:
+            msg = "safeguards, context_management and betas require a provider with a native Anthropic Messages API"
             raise NotImplementedError(msg)
         if params.stop_sequences:
             # The Completions bridge maps these to ``stop``; Responses has no equivalent, and

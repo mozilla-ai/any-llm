@@ -111,8 +111,8 @@ class MetaProvider(BaseOpenAIProvider):
         (documented to 400 on Messages) are rejected client-side instead of being forwarded
         to the Anthropic SDK or the Meta endpoint.
         """
-        if params.context_management is not None or params.betas:
-            msg = "context_management and betas are not supported by the Meta Messages API"
+        if params.safeguards is not None or params.context_management is not None or params.betas:
+            msg = "safeguards, context_management and betas are not supported by the Meta Messages API"
             raise NotImplementedError(msg)
 
         for param_name in _MESSAGES_UNSUPPORTED_PARAMS:

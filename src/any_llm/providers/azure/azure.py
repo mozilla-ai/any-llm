@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
     from any_llm.types.model import Model
 
+_BLOCKED_REDIRECT_HEADERS = ["Authorization", "x-ms-authorization-auxiliary", "api-key"]
+
 
 class AzureProvider(AnyLLM):
     """Azure Provider using the official Azure AI Inference SDK.
@@ -101,6 +103,10 @@ class AzureProvider(AnyLLM):
                 "https://<model-deployment-name>.<region>.models.ai.azure.com"
             )
             raise ValueError(msg)
+
+        # azure-core removes only its default sensitive headers when a redirect changes domain, and
+        # the key travels in `api-key`.
+        kwargs.setdefault("blocked_redirect_headers", _BLOCKED_REDIRECT_HEADERS)
 
         self.chat_client = aio.ChatCompletionsClient(
             endpoint=api_base,
