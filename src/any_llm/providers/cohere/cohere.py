@@ -46,6 +46,9 @@ REASONING_EFFORT_TO_THINKING_BUDGETS = {
 
 # Cohere's documented per-request limit on `texts` for the v2 embed endpoint.
 _MAX_TEXTS_PER_EMBED = 96
+# Batches in flight at once. The v1 client batches through its default ThreadPoolExecutor(64), so
+# that is the concurrency its own callers get; AsyncClientV2.embed batches not at all.
+_MAX_CONCURRENT_EMBEDS = 64
 
 
 class CohereProvider(AnyLLM):
@@ -159,18 +162,23 @@ class CohereProvider(AnyLLM):
         encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         embedding_kwargs = self._convert_embedding_params(inputs, **kwargs)
         texts = embedding_kwargs.pop("texts")
-        # The v2 embed endpoint rejects more than 96 texts per request, and
-        # AsyncClientV2.embed does not split them the way the v1 client does. An
-        # image-only request has no texts to split, and one of 96 or fewer is one request.
-        if isinstance(texts, list) and len(texts) > _MAX_TEXTS_PER_EMBED:
+        # The v2 embed endpoint rejects more than 96 texts per request, and AsyncClientV2.embed does
+        # not split them the way the v1 client does. Like that client, a request carrying images is
+        # not split, since each image would otherwise be embedded once per batch, and an image-only
+        # request has no texts to split.
+        if isinstance(texts, list) and len(texts) > _MAX_TEXTS_PER_EMBED and not embedding_kwargs.get("images"):
             batches: list[Any] = [
                 texts[i : i + _MAX_TEXTS_PER_EMBED] for i in range(0, len(texts), _MAX_TEXTS_PER_EMBED)
             ]
         else:
             batches = [texts]
-        tasks = [
-            asyncio.ensure_future(self.client.embed(model=model, texts=batch, **embedding_kwargs)) for batch in batches
-        ]
+        semaphore = asyncio.Semaphore(_MAX_CONCURRENT_EMBEDS)
+
+        async def embed_batch(batch: Any) -> Any:
+            async with semaphore:
+                return await self.client.embed(model=model, texts=batch, **embedding_kwargs)
+
+        tasks = [asyncio.ensure_future(embed_batch(batch)) for batch in batches]
         try:
             results = await asyncio.gather(*tasks)
         except BaseException:
