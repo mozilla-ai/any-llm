@@ -3,7 +3,6 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from openai import BadRequestError
 
 from any_llm.constants import LLMProvider
 from any_llm.exceptions import MissingApiKeyError
@@ -36,6 +35,10 @@ _TOOLS = [
 _MESSAGES: list[dict[str, Any] | ChatCompletionMessage] = [
     {"role": "user", "content": "Use get_weather to look up the current weather in Paris."}
 ]
+# Does not ask for the tool, so a tool call proves that the tool choice forced it.
+_NEUTRAL_MESSAGES: list[dict[str, Any] | ChatCompletionMessage] = [
+    {"role": "user", "content": "Reply with the single word hello."}
+]
 
 
 @pytest_asyncio.fixture
@@ -67,12 +70,14 @@ async def test_deepseek_raw_thinking_tool_choice_contract(
 ) -> None:
     """Check the live contract without any-llm's local validation.
 
-    Only required and named choices are prohibited in thinking mode by the API reference.
+    The API reference still documents an HTTP 400 for required and named choices in thinking mode,
+    but the live API accepts them since 2026-11-30. Forced choices must make the model call the tool.
     https://api-docs.deepseek.com/api/create-chat-completion
     """
+    forced = tool_choice == "required" or isinstance(tool_choice, dict)
     kwargs: dict[str, Any] = {
         "model": model,
-        "messages": _MESSAGES,
+        "messages": _NEUTRAL_MESSAGES if forced else _MESSAGES,
         "tools": _TOOLS,
         "max_tokens": 4096,
         "reasoning_effort": "low",
@@ -80,17 +85,16 @@ async def test_deepseek_raw_thinking_tool_choice_contract(
     }
     if tool_choice is not None:
         kwargs["tool_choice"] = tool_choice
-    if tool_choice in (None, "auto", "none"):
-        response = await deepseek_tool_choice_client.client.chat.completions.create(**kwargs)
-        assert response.choices
-        if tool_choice == "none":
-            assert not response.choices[0].message.tool_calls
-        return
 
-    with pytest.raises(BadRequestError) as exc_info:
-        await deepseek_tool_choice_client.client.chat.completions.create(**kwargs)
-    assert exc_info.value.status_code == 400
-    assert "tool_choice" in str(exc_info.value), "Expected a tool_choice rejection, not an unrelated HTTP 400"
+    response = await deepseek_tool_choice_client.client.chat.completions.create(**kwargs)
+
+    assert response.choices
+    tool_calls = response.choices[0].message.tool_calls
+    if tool_choice == "none":
+        assert not tool_calls
+    if forced:
+        assert tool_calls, f"Expected tool_choice={tool_choice!r} to force a tool call"
+        assert all(call.type == "function" and call.function.name == "get_weather" for call in tool_calls)
 
 
 @pytest.mark.parametrize(
