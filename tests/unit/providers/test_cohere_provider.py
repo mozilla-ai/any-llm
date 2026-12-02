@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -1579,3 +1580,57 @@ async def test_aembedding_splits_inputs_over_cohere_limit() -> None:
     assert [item.index for item in result.data] == list(range(200))
     assert [item.embedding[0] for item in result.data] == [float(i) for i in range(200)]
     assert result.usage.prompt_tokens == 200
+
+
+@pytest.mark.asyncio
+async def test_aembedding_sends_an_image_only_request_once() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]], input_tokens=0))
+
+        provider = CohereProvider(api_key="test-key")
+        await provider._aembedding(
+            "embed-v4.0", [], texts=None, input_type="image", images=["data:image/png;base64,AAAA"]
+        )
+
+    assert mock_client.embed.call_count == 1
+    sent = mock_client.embed.call_args.kwargs
+    assert sent["texts"] is None
+    assert sent["images"] == ["data:image/png;base64,AAAA"]
+
+
+@pytest.mark.asyncio
+async def test_aembedding_cancels_pending_batches_when_one_fails() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    cancelled: list[str] = []
+
+    async def fake_embed(**kwargs: Any) -> Any:
+        first = kwargs["texts"][0]
+        if first == "0":
+            # Let the other batches start before failing, so there is something to cancel.
+            await asyncio.sleep(0.01)
+            msg = "upstream failed"
+            raise RuntimeError(msg)
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.append(first)
+            raise
+        return _mock_embed_by_type_response([[float(first)]])
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(side_effect=fake_embed)
+
+        provider = CohereProvider(api_key="test-key")
+        with pytest.raises(RuntimeError, match="upstream failed"):
+            await provider._aembedding("embed-v4.0", [str(i) for i in range(200)], input_type="search_query")
+
+    assert cancelled == ["96", "192"]
