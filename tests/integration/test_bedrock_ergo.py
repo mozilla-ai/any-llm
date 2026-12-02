@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 import pytest
@@ -12,6 +13,15 @@ from tests.constants import EXPECTED_PROVIDERS
 pytestmark = [pytest.mark.asyncio, pytest.mark.parametrize("provider", [LLMProvider.BEDROCK])]
 
 ERGO_MODEL = "global.amazon.ergo-1.0"
+
+ERGO_SCHEMA = {
+    "type": "object",
+    "properties": {"city": {"type": "string"}, "temp_c": {"type": "number"}},
+    "required": ["city", "temp_c"],
+    "additionalProperties": False,
+}
+WEATHER_FORMAT = {"type": "json_schema", "json_schema": {"name": "weather", "schema": ERGO_SCHEMA}}
+WEATHER_PROMPT = "Seattle is 12C and cloudy today."
 
 
 def _client(provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]) -> AnyLLM:
@@ -66,6 +76,53 @@ async def test_ergo_takes_output_config_effort_through_the_messages_api(
     assert isinstance(response, MessageResponse)
     answer = "".join(block.text for block in response.content if isinstance(block, TextBlock))
     assert "4" in answer
+
+
+async def test_ergo_answers_a_json_schema(
+    provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]
+) -> None:
+    result = await _client(provider, provider_client_config).acompletion(
+        model=ERGO_MODEL,
+        messages=[{"role": "user", "content": WEATHER_PROMPT}],
+        response_format=WEATHER_FORMAT,
+        max_tokens=8192,
+    )
+
+    parsed = json.loads(result.choices[0].message.content or "")
+    assert parsed["city"] == "Seattle"
+    assert parsed["temp_c"] == 12
+
+
+async def test_ergo_streams_a_json_schema(
+    provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]
+) -> None:
+    """The format is native, so the JSON arrives as text rather than as forced-tool deltas."""
+    stream = await _client(provider, provider_client_config).acompletion(
+        model=ERGO_MODEL,
+        messages=[{"role": "user", "content": WEATHER_PROMPT}],
+        response_format=WEATHER_FORMAT,
+        max_tokens=8192,
+        stream=True,
+    )
+
+    content = "".join([chunk.choices[0].delta.content or "" async for chunk in stream if chunk.choices])
+    assert json.loads(content)["temp_c"] == 12
+
+
+async def test_ergo_answers_a_json_schema_with_reasoning(
+    provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]
+) -> None:
+    """Structured output and reasoning are independent knobs, and Ergo takes both at once."""
+    result = await _client(provider, provider_client_config).acompletion(
+        model=ERGO_MODEL,
+        messages=[{"role": "user", "content": WEATHER_PROMPT}],
+        response_format=WEATHER_FORMAT,
+        reasoning_effort="low",
+        max_tokens=8192,
+    )
+
+    parsed = json.loads(result.choices[0].message.content or "")
+    assert parsed["city"] == "Seattle"
 
 
 async def test_ergo_refuses_an_effort_it_has_no_level_for(

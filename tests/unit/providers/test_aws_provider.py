@@ -2178,6 +2178,107 @@ def test_convert_params_ergo_refuses_an_effort_it_has_no_level_for() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "response_format",
+    [
+        _City,
+        {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "city",
+                "description": "A city",
+                "schema": {"type": "object", "properties": {"name": {"type": "string"}}},
+            },
+        },
+    ],
+)
+def test_convert_params_ergo_sends_response_format_as_output_config(response_format: Any) -> None:
+    """Ergo validates the schema itself, so the format goes in `outputConfig` rather than a forced tool."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=response_format,
+        ),
+        {},
+    )
+
+    text_format = result["outputConfig"]["textFormat"]
+    assert text_format["type"] == "json_schema"
+    json_schema = text_format["structure"]["jsonSchema"]
+    assert json.loads(json_schema["schema"])["type"] == "object"
+    assert "toolConfig" not in result
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_names_the_schema_a_json_schema_dict_names() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "city",
+                    "description": "A city",
+                    "schema": {"type": "object", "properties": {"name": {"type": "string"}}},
+                },
+            },
+        ),
+        {},
+    )
+
+    json_schema = result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]
+    assert json_schema["name"] == "city"
+    assert json_schema["description"] == "A city"
+
+
+def test_convert_params_ergo_keeps_the_callers_tools_beside_a_response_format() -> None:
+    """The format is native, so no reserved structured-output tool is forced and the caller's tools stay."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}}],
+            response_format=_City,
+        ),
+        {},
+    )
+
+    assert [tool["toolSpec"]["name"] for tool in result["toolConfig"]["tools"]] == ["get_weather"]
+    assert "outputConfig" in result
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_streams_with_a_response_format() -> None:
+    """Ergo emits the JSON as text, so unlike Claude's forced-tool emulation a stream is allowed."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_City,
+            stream=True,
+        ),
+        {},
+    )
+
+    assert "outputConfig" in result
+    _validate_converse(result, stream=True)
+
+
+def test_convert_params_ergo_refuses_a_json_object_format() -> None:
+    """Converse has no "any JSON" mode, so a caller asking for one is told to name a schema."""
+    with pytest.raises(UnsupportedParameterError, match="json_object"):
+        _convert_params(
+            CompletionParams(
+                model_id="global.amazon.ergo-1.0",
+                messages=[{"role": "user", "content": "hi"}],
+                response_format={"type": "json_object"},
+            ),
+            {},
+        )
+
+
 def test_convert_params_response_format_non_anthropic_model_raises() -> None:
     """Non-Claude Bedrock model families keep raising, unaffected by the Claude-specific fix."""
     with pytest.raises(UnsupportedParameterError) as excinfo:

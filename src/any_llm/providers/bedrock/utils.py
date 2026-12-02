@@ -219,6 +219,30 @@ _GPT_OSS_REASONING_EFFORTS = ("low", "medium", "high")
 _ERGO_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
+def _response_format_schema(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
+    """Return the JSON schema ``response_format`` names, refusing the shapes Bedrock cannot carry."""
+    if is_structured_output_type(response_format):
+        return get_json_schema(response_format)
+    if not isinstance(response_format, dict):
+        msg = f"Unsupported response_format: {response_format}"
+        raise ValueError(msg)
+    if response_format.get("type") == "json_schema":
+        json_schema = response_format.get("json_schema")
+        if not isinstance(json_schema, dict) or not isinstance(json_schema.get("schema"), dict):
+            msg = "response_format with type 'json_schema' must include a dict-valued 'json_schema.schema'"
+            raise ValueError(msg)
+        return cast("dict[str, Any]", json_schema["schema"])
+    if response_format.get("type") == "json_object":
+        msg = "response_format with type 'json_object'"
+        raise UnsupportedParameterError(
+            msg,
+            provider_name,
+            "Use a Pydantic model or json_schema format instead.",
+        )
+    msg = f"Unsupported response_format type: {response_format.get('type')}"
+    raise ValueError(msg)
+
+
 def _convert_response_format_to_tool_spec(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
     """Convert an any-llm response_format into a synthetic Bedrock toolSpec.
 
@@ -226,36 +250,34 @@ def _convert_response_format_to_tool_spec(response_format: dict[str, Any] | type
     support forcing a single tool call. Wrapping the requested JSON schema as a
     tool's input schema lets us emulate `response_format` via `toolChoice`.
     """
-    if is_structured_output_type(response_format):
-        schema = get_json_schema(response_format)
-    elif isinstance(response_format, dict):
-        if response_format.get("type") == "json_schema":
-            json_schema = response_format.get("json_schema")
-            if not isinstance(json_schema, dict) or not isinstance(json_schema.get("schema"), dict):
-                msg = "response_format with type 'json_schema' must include a dict-valued 'json_schema.schema'"
-                raise ValueError(msg)
-            schema = json_schema["schema"]
-        elif response_format.get("type") == "json_object":
-            msg = "response_format with type 'json_object'"
-            raise UnsupportedParameterError(
-                msg,
-                provider_name,
-                "Use a Pydantic model or json_schema format instead.",
-            )
-        else:
-            msg = f"Unsupported response_format type: {response_format.get('type')}"
-            raise ValueError(msg)
-    else:
-        msg = f"Unsupported response_format: {response_format}"
-        raise ValueError(msg)
-
     return {
         "toolSpec": {
             "name": _STRUCTURED_OUTPUT_TOOL_NAME,
             "description": "Provide the response matching the required schema.",
-            "inputSchema": {"json": schema},
+            "inputSchema": {"json": _response_format_schema(response_format, provider_name)},
         }
     }
+
+
+def _convert_response_format_to_output_config(
+    response_format: dict[str, Any] | type, provider_name: str
+) -> dict[str, Any]:
+    """Convert an any-llm response_format into Converse's native structured-output `outputConfig`.
+
+    Ergo validates the schema itself, so the format travels here rather than as a forced
+    tool call, and Converse takes the schema as a JSON string.
+    https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
+    """
+    json_schema: dict[str, Any] = {
+        "schema": json.dumps(_response_format_schema(response_format, provider_name)),
+        "name": "structured_output",
+    }
+    if isinstance(response_format, dict) and isinstance(response_format.get("json_schema"), dict):
+        named = response_format["json_schema"]
+        json_schema["name"] = named.get("name") or json_schema["name"]
+        if named.get("description"):
+            json_schema["description"] = named["description"]
+    return {"textFormat": {"type": "json_schema", "structure": {"jsonSchema": json_schema}}}
 
 
 def _check_no_reserved_tool_name_collision(tools: list[dict[str, Any]] | None) -> None:
@@ -285,7 +307,9 @@ def _build_tool_config(params: CompletionParams) -> dict[str, Any] | None:
     """
     _check_no_reserved_tool_name_collision(params.tools)
 
-    if params.response_format is None:
+    if params.response_format is None or _is_ergo_model(params.model_id):
+        # Ergo carries a format in `outputConfig` (see `_convert_response_format_to_output_config`),
+        # so it keeps its own tools instead of forcing the structured-output one.
         if params.tool_choice == "none":
             # Converse has no "none" choice, so the tools are withheld; `_replayed_tool_config`
             # still declares the ones the history called, which Converse requires.
@@ -415,6 +439,9 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
 
     if inference_config:
         result_kwargs["inferenceConfig"] = inference_config
+
+    if params.response_format is not None and ergo:
+        result_kwargs["outputConfig"] = _convert_response_format_to_output_config(params.response_format, "bedrock")
 
     if reasoning_enabled and gpt_oss:
         result_kwargs["additionalModelRequestFields"] = {
