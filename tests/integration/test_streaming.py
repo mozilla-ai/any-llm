@@ -117,6 +117,7 @@ async def test_streaming_tool_call_keeps_one_id(
     provider_model_map: dict[LLMProvider, str],
     provider_client_config: dict[LLMProvider, dict[str, Any]],
     tools: list[dict[str, Any]],
+    request: pytest.FixtureRequest,
 ) -> None:
     """A streamed tool call's deltas share one id and name its function once.
 
@@ -125,6 +126,14 @@ async def test_streaming_tool_call_keeps_one_id(
     """
     if provider in (*LOCAL_PROVIDERS, LLMProvider.PERPLEXITY):
         pytest.skip(f"{provider} does not support tools, skipping")
+    if provider == LLMProvider.NEBIUS:
+        request.applymarker(
+            pytest.mark.xfail(
+                raises=json.JSONDecodeError,
+                strict=False,
+                reason="Nebius cuts off streamed gpt-oss-120b tool-call arguments before the closing quote and brace",
+            )
+        )
 
     try:
         llm = AnyLLM.create(provider, **provider_client_config.get(provider, {}))
