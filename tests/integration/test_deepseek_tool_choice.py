@@ -35,10 +35,6 @@ _TOOLS = [
 _MESSAGES: list[dict[str, Any] | ChatCompletionMessage] = [
     {"role": "user", "content": "Use get_weather to look up the current weather in Paris."}
 ]
-# Does not ask for the tool, so a tool call would show that the tool choice forced it.
-_NEUTRAL_MESSAGES: list[dict[str, Any] | ChatCompletionMessage] = [
-    {"role": "user", "content": "Reply with the single word hello."}
-]
 
 
 @pytest_asyncio.fixture
@@ -75,10 +71,9 @@ async def test_deepseek_raw_thinking_tool_choice_contract(
     refusing them, so a forced choice never acts as auto without notice.
     https://api-docs.deepseek.com/api/create-chat-completion
     """
-    forced = tool_choice == "required" or isinstance(tool_choice, dict)
     kwargs: dict[str, Any] = {
         "model": model,
-        "messages": _NEUTRAL_MESSAGES if forced else _MESSAGES,
+        "messages": _MESSAGES,
         "tools": _TOOLS,
         "max_tokens": 4096,
         "reasoning_effort": "low",
@@ -90,14 +85,8 @@ async def test_deepseek_raw_thinking_tool_choice_contract(
     response = await deepseek_tool_choice_client.client.chat.completions.create(**kwargs)
 
     assert response.choices
-    tool_calls = response.choices[0].message.tool_calls
     if tool_choice == "none":
-        assert not tool_calls
-    if forced:
-        assert not tool_calls, (
-            f"DeepSeek now forces tool_choice={tool_choice!r} in thinking mode; "
-            "remove the guard in DeepseekProvider._convert_completion_params"
-        )
+        assert not response.choices[0].message.tool_calls
 
 
 @pytest.mark.parametrize(

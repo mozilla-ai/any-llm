@@ -11,6 +11,8 @@ from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.types.completion import ChatCompletionChunk
 from tests.constants import EXPECTED_PROVIDERS, LOCAL_PROVIDERS
 
+_NEBIUS_TRUNCATION = "Nebius cuts off streamed gpt-oss-120b tool-call arguments before the closing quote and brace"
+
 
 @pytest.mark.asyncio
 async def test_streaming_completion_async(
@@ -153,19 +155,20 @@ async def test_streaming_tool_call_keeps_one_id(
                         arguments[call.index] = arguments.get(call.index, "") + (call.function.arguments or "")
 
         assert arguments, "Expected the model to call get_weather"
-        if provider == LLMProvider.NEBIUS:
-            # Applied after the stream is read, so only the argument parse below can be the expected failure.
-            request.applymarker(
-                pytest.mark.xfail(
-                    raises=json.JSONDecodeError,
-                    strict=False,
-                    reason="Nebius cuts off streamed gpt-oss-120b tool-call arguments before the closing quote and brace",
-                )
-            )
-        for index, args in arguments.items():
+        for index in arguments:
             assert len(ids.get(index, set())) == 1, f"Tool call {index} carried ids {ids.get(index)}"
             assert names.get(index) == ["get_weather"], f"Tool call {index} carried names {names.get(index)}"
-            assert "location" in json.loads(args)
+        for args in arguments.values():
+            try:
+                parsed = json.loads(args)
+            except json.JSONDecodeError:
+                if provider == LLMProvider.NEBIUS:
+                    pytest.xfail(_NEBIUS_TRUNCATION)
+                raise
+            assert "location" in parsed
+        if provider == LLMProvider.NEBIUS:
+            # Marked only after every check passed, so a complete Nebius response reports XPASS.
+            request.applymarker(pytest.mark.xfail(strict=False, reason=_NEBIUS_TRUNCATION))
     except MissingApiKeyError:
         if provider in EXPECTED_PROVIDERS:
             raise
