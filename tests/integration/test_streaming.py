@@ -126,14 +126,6 @@ async def test_streaming_tool_call_keeps_one_id(
     """
     if provider in (*LOCAL_PROVIDERS, LLMProvider.PERPLEXITY):
         pytest.skip(f"{provider} does not support tools, skipping")
-    if provider == LLMProvider.NEBIUS:
-        request.applymarker(
-            pytest.mark.xfail(
-                raises=json.JSONDecodeError,
-                strict=False,
-                reason="Nebius cuts off streamed gpt-oss-120b tool-call arguments before the closing quote and brace",
-            )
-        )
 
     try:
         llm = AnyLLM.create(provider, **provider_client_config.get(provider, {}))
@@ -161,6 +153,15 @@ async def test_streaming_tool_call_keeps_one_id(
                         arguments[call.index] = arguments.get(call.index, "") + (call.function.arguments or "")
 
         assert arguments, "Expected the model to call get_weather"
+        if provider == LLMProvider.NEBIUS:
+            # Applied after the stream is read, so only the argument parse below can be the expected failure.
+            request.applymarker(
+                pytest.mark.xfail(
+                    raises=json.JSONDecodeError,
+                    strict=False,
+                    reason="Nebius cuts off streamed gpt-oss-120b tool-call arguments before the closing quote and brace",
+                )
+            )
         for index, args in arguments.items():
             assert len(ids.get(index, set())) == 1, f"Tool call {index} carried ids {ids.get(index)}"
             assert names.get(index) == ["get_weather"], f"Tool call {index} carried names {names.get(index)}"
