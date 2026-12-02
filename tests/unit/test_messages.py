@@ -1073,6 +1073,7 @@ async def test_default_amessages_non_streaming() -> None:
     [
         {"context_management": {"edits": [{"type": "compact_20260112"}]}},
         {"betas": ["compact-2026-01-12"]},
+        {"safeguards": [{"type": "dangerous_tool_use"}]},
     ],
 )
 async def test_default_amessages_rejects_anthropic_beta_params(unsupported_params: dict[str, Any]) -> None:

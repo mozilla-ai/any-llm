@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any
 
+import httpx
 from openai import AsyncOpenAI
 from typing_extensions import override
 
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.openai.base import BaseOpenAIProvider
+
+if TYPE_CHECKING:
+    from tinfoil.client import VerificationDocument
+
+    from any_llm.types.completion import CompletionParams
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -18,6 +26,68 @@ except ImportError as e:
 
 SECURE_CLIENT_OPTIONS = ("enclave", "repo", "measurement", "transport", "attestation_bundle_url", "user_cache_secret")
 """Client options that configure Tinfoil's enclave verification rather than the OpenAI client."""
+
+MODEL_HEADER = "X-Tinfoil-Model"
+"""Names the request's model in plaintext beside its encrypted body.
+
+A proxy between the client and the enclave reads it to allow-list, price or meter the request,
+which it otherwise could not, and the enclave refuses a request whose header names another model
+than its body, so the proxy can rely on it.
+"""
+
+
+MAX_OUTPUT_TOKENS_HEADER = "X-Tinfoil-Max-Output-Tokens"
+"""Caps the request's output in plaintext beside its encrypted body.
+
+The enclave enforces it in place of the limit inside the body, so a proxy that sets it to bound a
+request would otherwise override the caller's own, lower limit. Sending the caller's limit here
+keeps it in force and lets the proxy size its hold on it.
+"""
+
+_OUTPUT_LIMIT_FIELDS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+
+_CALLER_MAX_TOKENS: ContextVar[int | None] = ContextVar("tinfoil_caller_max_tokens", default=None)
+"""The caller's `max_tokens`, which the conversion discards when a request sets both limits.
+
+The request hook reads the body, where only `max_completion_tokens` survives. Every completion
+sets this, including to `None`, so a request cannot inherit the previous one's limit.
+"""
+
+
+def _as_limit(value: object) -> int | None:
+    """`value` if a header can carry it as a limit, which only a positive integer can."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+async def _label_the_request(request: httpx.Request) -> None:
+    """Copy the model and the output limit from the JSON body into headers, which a hook sees before encryption."""
+    try:
+        content = request.content
+    except httpx.RequestNotRead:
+        # A streamed body, such as a multipart upload, is not JSON and names neither.
+        return
+    if not content:
+        return
+    try:
+        body = json.loads(content)
+    except ValueError:
+        return
+    if not isinstance(body, dict):
+        return
+    model = body.get("model")
+    # A header value must be printable ASCII; a model named otherwise is left for the body alone.
+    if MODEL_HEADER not in request.headers and isinstance(model, str) and model.isascii() and model.isprintable():
+        request.headers[MODEL_HEADER] = model
+    limits = [limit for field in _OUTPUT_LIMIT_FIELDS if (limit := _as_limit(body.get(field))) is not None]
+    # The conversion drops `max_tokens` from a request that sets both limits, and the value it
+    # carried belongs to that request: a body naming `max_completion_tokens` is such a request.
+    caller_limit = _CALLER_MAX_TOKENS.get()
+    if caller_limit is not None and "max_completion_tokens" in body:
+        limits.append(caller_limit)
+    # A header the caller set wins. `request.headers` holds the ones the client merged in, from
+    # its defaults as well as the request, and membership in it ignores case.
+    if MAX_OUTPUT_TOKENS_HEADER not in request.headers and limits:
+        request.headers[MAX_OUTPUT_TOKENS_HEADER] = str(min(limits))
 
 
 class TinfoilProvider(BaseOpenAIProvider):
@@ -34,6 +104,14 @@ class TinfoilProvider(BaseOpenAIProvider):
 
     `api_base`, when given, is where requests are sent verbatim, as with the SDK's `base_url`; in
     `ehbp` mode it may be a proxy, while in `tls` mode it must be the verified enclave's origin.
+    Every request names its model in the `X-Tinfoil-Model` header, and its output limit, when it
+    sets one, in `X-Tinfoil-Max-Output-Tokens`, so a proxy can meter it without reading the body.
+    The enclave enforces the limit header in place of the limit in the body, so an intermediary
+    that rewrites headers can change the effective limit; the header keeps the caller's own limit
+    visible to a proxy that honors it.
+
+    `verification_document()` returns the record of that verification, to keep as evidence of
+    which enclave and code served the requests, or to compare with what a proxy recorded.
     """
 
     API_BASE = None
@@ -62,12 +140,37 @@ class TinfoilProvider(BaseOpenAIProvider):
             raise UnsupportedParameterError(param, self.PROVIDER_NAME, msg)
         secure_options = {name: kwargs.pop(name) for name in SECURE_CLIENT_OPTIONS if name in kwargs}
         secure_client = SecureClient(base_url=api_base, **secure_options)
+        self._secure_client = secure_client
         # The tinfoil SDK builds an httpx client. Newer openai releases annotate `http_client` as an
         # httpx2 client but still accept httpx ones, which is what the SDK's own AsyncTinfoilAI relies on.
         http_client: Any = secure_client.make_secure_async_http_client()
+        http_client.event_hooks["request"].append(_label_the_request)
         self.client = AsyncOpenAI(
             base_url=api_base or f"https://{secure_client.enclave}/v1/",
             api_key=api_key,
             http_client=http_client,
             **kwargs,
         )
+
+    @staticmethod
+    @override
+    def _convert_completion_params(params: CompletionParams, **kwargs: Any) -> dict[str, Any]:
+        """Carry the caller's `max_tokens` past a conversion that discards it when both limits are set.
+
+        A lone `max_tokens` is renamed to `max_completion_tokens` and the body still names it, so
+        only the limit the conversion drops needs carrying to the request hook.
+        """
+        converted = BaseOpenAIProvider._convert_completion_params(params, **kwargs)
+        dropped = params.max_tokens if params.max_completion_tokens is not None else None
+        _CALLER_MAX_TOKENS.set(_as_limit(dropped))
+        return converted
+
+    def verification_document(self) -> VerificationDocument | None:
+        """The tinfoil SDK's record of its latest verification of the enclave, or `None` before one.
+
+        It names the enclave host, the code release and measurement, the hardware measurement, the
+        enclave's TLS and HPKE keys, each verification step's outcome, and when it ran;
+        `to_dict()` and `to_json()` serialize it. The SDK verifies again when the enclave's key
+        rotates, so a later call can return a newer record than an earlier one.
+        """
+        return self._secure_client.get_verification_document()
