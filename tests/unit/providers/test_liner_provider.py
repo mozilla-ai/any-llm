@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -240,6 +240,35 @@ async def test_stream_converts_events_to_chunks() -> None:
     assert [chunk.choices[0].finish_reason for chunk in chunks] == [None, None, None, "stop"]
     assert {chunk.id for chunk in chunks} == {"req-2"}
     assert {chunk.model for chunk in chunks} == {"quick-answer"}
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_it_ends_before_the_finish_event() -> None:
+    body = 'data:{"type":"text-delta","delta":"Fire"}\ndata:{"type":"text-delta","delta":"fox"}\n'
+    provider = _provider(lambda _request: httpx.Response(200, text=body))
+
+    stream = await provider.acompletion(model="quick-answer", messages=MESSAGES, stream=True)
+    assert isinstance(stream, AsyncIterator)
+    assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Fire", "fox"]
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await anext(stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "expected_chunks"),
+    [
+        ('data:{"type":"text-delta","delta":"Fire"}\ndata:{"type":"finish"}\ndata:[DONE]\n', 2),
+        ('data:{"type":"start"}\ndata:{"type":"finish-step"}\ndata:[DONE]\n', 0),
+    ],
+    ids=["finished", "no-chunks"],
+)
+async def test_stream_ends_normally(body: str, expected_chunks: int) -> None:
+    provider = _provider(lambda _request: httpx.Response(200, text=body))
+
+    stream = await provider.acompletion(model="quick-answer", messages=MESSAGES, stream=True)
+    assert isinstance(stream, AsyncIterator)
+    assert len([chunk async for chunk in stream]) == expected_chunks
 
 
 @pytest.mark.asyncio
