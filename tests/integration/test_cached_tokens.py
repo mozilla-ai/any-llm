@@ -36,7 +36,8 @@ def gemini_client() -> genai.Client:
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
         pytest.skip("GEMINI_API_KEY or GOOGLE_API_KEY not set")
-    return genai.Client(api_key=api_key)
+    # google-genai 3.0 defaults to the v1 API, which has no context caching; GeminiProvider pins v1beta too.
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version="v1beta"))
 
 
 @pytest.fixture
