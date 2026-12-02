@@ -86,6 +86,11 @@ def _is_gpt_oss_model(model_id: str) -> bool:
     return "openai.gpt-oss" in model_id
 
 
+def _is_ergo_model(model_id: str) -> bool:
+    """Return True if the Bedrock model id refers to Amazon's Ergo models."""
+    return "amazon.ergo" in model_id
+
+
 def _is_llama_model(model_id: str) -> bool:
     """Return True if the Bedrock model id refers to one of Meta's Llama models."""
     return "meta.llama" in model_id
@@ -208,6 +213,11 @@ def _recover_text_tool_call(completion: ChatCompletion, tool_names: set[str]) ->
 # `additionalModelRequestFields`. https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-openai.html
 _GPT_OSS_REASONING_EFFORTS = ("low", "medium", "high")
 
+# Ergo takes `reasoning.effort` in the same place. It refuses "none", so an effort that
+# disables reasoning is left out rather than sent.
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+_ERGO_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
 
 def _convert_response_format_to_tool_spec(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
     """Convert an any-llm response_format into a synthetic Bedrock toolSpec.
@@ -286,6 +296,7 @@ def _build_tool_config(params: CompletionParams) -> dict[str, Any] | None:
             and params.reasoning_effort is not None
             and params.reasoning_effort not in ("auto", "none")
             and not _is_gpt_oss_model(params.model_id)
+            and not _is_ergo_model(params.model_id)
         ):
             msg = "tool_choice with reasoning_effort"
             raise UnsupportedParameterError(
@@ -369,12 +380,18 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
     # may front a Claude model without naming it, so it keeps the Claude shape rather than being refused.
     opaque_arn = params.model_id.startswith("arn:")
     gpt_oss = _is_gpt_oss_model(params.model_id)
+    ergo = _is_ergo_model(params.model_id)
     if reasoning_enabled and gpt_oss and params.reasoning_effort not in _GPT_OSS_REASONING_EFFORTS:
         msg = f"reasoning_effort '{params.reasoning_effort}'"
         raise UnsupportedParameterError(
             msg, "bedrock", f"gpt-oss on Bedrock takes one of: {', '.join(_GPT_OSS_REASONING_EFFORTS)}."
         )
-    if reasoning_enabled and not gpt_oss and not _is_anthropic_model(params.model_id) and not opaque_arn:
+    if reasoning_enabled and ergo and params.reasoning_effort not in _ERGO_REASONING_EFFORTS:
+        msg = f"reasoning_effort '{params.reasoning_effort}'"
+        raise UnsupportedParameterError(
+            msg, "bedrock", f"Amazon Ergo on Bedrock takes one of: {', '.join(_ERGO_REASONING_EFFORTS)}."
+        )
+    if reasoning_enabled and not (gpt_oss or ergo) and not _is_anthropic_model(params.model_id) and not opaque_arn:
         # `reasoning_config` with `budget_tokens` is Claude's extended thinking; other model
         # families on Bedrock each take their own reasoning field, and reject this object.
         msg = "reasoning_effort"
@@ -403,6 +420,11 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         result_kwargs["additionalModelRequestFields"] = {
             **result_kwargs.get("additionalModelRequestFields", {}),
             "reasoning_effort": params.reasoning_effort,
+        }
+    elif reasoning_enabled and ergo:
+        result_kwargs["additionalModelRequestFields"] = {
+            **result_kwargs.get("additionalModelRequestFields", {}),
+            "reasoning": {"effort": params.reasoning_effort},
         }
     elif reasoning_enabled:
         additional_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
