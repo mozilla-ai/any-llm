@@ -35,7 +35,7 @@ _TOOLS = [
 _MESSAGES: list[dict[str, Any] | ChatCompletionMessage] = [
     {"role": "user", "content": "Use get_weather to look up the current weather in Paris."}
 ]
-# Does not ask for the tool, so a tool call proves that the tool choice forced it.
+# Does not ask for the tool, so a tool call would show that the tool choice forced it.
 _NEUTRAL_MESSAGES: list[dict[str, Any] | ChatCompletionMessage] = [
     {"role": "user", "content": "Reply with the single word hello."}
 ]
@@ -70,8 +70,9 @@ async def test_deepseek_raw_thinking_tool_choice_contract(
 ) -> None:
     """Check the live contract without any-llm's local validation.
 
-    The API reference still documents an HTTP 400 for required and named choices in thinking mode,
-    but the live API accepts them since 2026-11-30. Forced choices must make the model call the tool.
+    The API reference documents an HTTP 400 for required and named choices in thinking mode, but since
+    2026-11-30 the live API accepts them and does not force the tool call. DeepseekProvider keeps
+    refusing them, so a forced choice never acts as auto without notice.
     https://api-docs.deepseek.com/api/create-chat-completion
     """
     forced = tool_choice == "required" or isinstance(tool_choice, dict)
@@ -93,8 +94,10 @@ async def test_deepseek_raw_thinking_tool_choice_contract(
     if tool_choice == "none":
         assert not tool_calls
     if forced:
-        assert tool_calls, f"Expected tool_choice={tool_choice!r} to force a tool call"
-        assert all(call.type == "function" and call.function.name == "get_weather" for call in tool_calls)
+        assert not tool_calls, (
+            f"DeepSeek now forces tool_choice={tool_choice!r} in thinking mode; "
+            "remove the guard in DeepseekProvider._convert_completion_params"
+        )
 
 
 @pytest.mark.parametrize(

@@ -600,14 +600,12 @@ def test_deepseek_treats_explicit_none_extra_body_as_absent(
 
 
 @pytest.mark.parametrize("reasoning_effort", [None, "auto", "low", "medium", "high", "xhigh", "max"])
-@pytest.mark.parametrize(
-    "tool_choice", ["auto", "none", "required", {"type": "function", "function": {"name": "get_weather"}}]
-)
+@pytest.mark.parametrize("tool_choice", ["auto", "none"])
 def test_deepseek_forwards_supported_tool_choice_when_thinking_effectively_enabled(
     reasoning_effort: ReasoningEffort | None,
-    tool_choice: str | dict[str, Any],
+    tool_choice: str,
 ) -> None:
-    """Thinking mode forwards every tool choice unchanged, including required and named-function choices."""
+    """Thinking supports both automatic tool selection and disabling tool calls."""
     params = CompletionParams(
         model_id="deepseek-v4-flash",
         messages=[{"role": "user", "content": "hi"}],
@@ -620,13 +618,36 @@ def test_deepseek_forwards_supported_tool_choice_when_thinking_effectively_enabl
     assert result["tool_choice"] == tool_choice
 
 
+@pytest.mark.parametrize("reasoning_effort", [None, "auto", "low", "medium", "high", "xhigh", "max"])
+@pytest.mark.parametrize(
+    "tool_choice",
+    [
+        "required",
+        {"type": "function", "function": {"name": "get_weather"}},
+    ],
+)
+def test_deepseek_rejects_forced_tool_choice_when_thinking_effectively_enabled(
+    reasoning_effort: ReasoningEffort | None, tool_choice: str | dict[str, Any]
+) -> None:
+    """DeepSeek thinking does not force required or named-function choices; refuse before sending."""
+    params = CompletionParams(
+        model_id="deepseek-v4-flash",
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort=reasoning_effort,
+        tool_choice=tool_choice,
+    )
+
+    with pytest.raises(InvalidRequestError, match="tool_choice"):
+        DeepseekProvider._convert_completion_params(params)
+
+
 @pytest.mark.parametrize(
     "tool_choice", ["auto", "none", "required", {"type": "function", "function": {"name": "get_weather"}}]
 )
 def test_deepseek_forwards_tool_choice_unchanged_when_thinking_explicitly_disabled(
     tool_choice: str | dict[str, Any],
 ) -> None:
-    """Disabled thinking forwards every tool choice unchanged."""
+    """DeepSeek's tool_choice restriction is specific to thinking mode; disabled thinking forwards it as-is."""
     params = CompletionParams(
         model_id="deepseek-v4-flash",
         messages=[{"role": "user", "content": "hi"}],
@@ -654,13 +675,9 @@ def test_deepseek_tool_choice_absent_is_unaffected_regardless_of_thinking() -> N
         assert "tool_choice" not in result
 
 
-@pytest.mark.parametrize(
-    "tool_choice", ["auto", "none", "required", {"type": "function", "function": {"name": "get_weather"}}]
-)
-def test_deepseek_supported_tool_choice_forwarded_when_caller_extra_body_enables_thinking(
-    tool_choice: str | dict[str, Any],
-) -> None:
-    """A caller extra_body.thinking override that turns thinking on keeps every tool choice unchanged."""
+@pytest.mark.parametrize("tool_choice", ["auto", "none"])
+def test_deepseek_supported_tool_choice_forwarded_when_caller_extra_body_enables_thinking(tool_choice: str) -> None:
+    """Effective mode is resolved after the caller's extra_body.thinking override, not just reasoning_effort."""
     params = CompletionParams(
         model_id="deepseek-v4-flash",
         messages=[{"role": "user", "content": "hi"}],
@@ -675,6 +692,19 @@ def test_deepseek_supported_tool_choice_forwarded_when_caller_extra_body_enables
 
     assert result["tool_choice"] == tool_choice
     assert result["extra_body"]["thinking"] == {"type": "enabled"}
+
+
+def test_deepseek_tool_choice_rejected_when_caller_extra_body_enables_thinking() -> None:
+    """A caller override that turns thinking on must still gate tool_choice, even though reasoning_effort says none."""
+    params = CompletionParams(
+        model_id="deepseek-v4-flash",
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort="none",
+        tool_choice="required",
+    )
+
+    with pytest.raises(InvalidRequestError, match="tool_choice"):
+        DeepseekProvider._convert_completion_params(params, extra_body={"thinking": {"type": "enabled"}})
 
 
 def test_deepseek_tool_choice_forwarded_when_caller_extra_body_disables_thinking() -> None:
@@ -696,7 +726,7 @@ def test_deepseek_tool_choice_forwarded_when_caller_extra_body_disables_thinking
 
 
 def test_deepseek_tool_choice_does_not_mutate_caller_dict() -> None:
-    """Converting a tool_choice request must not mutate the caller's params or extra_body dicts."""
+    """The tool_choice gate must not mutate the caller's params or extra_body dicts."""
     extra_body = {"thinking": {"type": "enabled"}}
     params = CompletionParams(
         model_id="deepseek-v4-flash",
