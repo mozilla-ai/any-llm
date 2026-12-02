@@ -1,3 +1,5 @@
+import json
+from collections.abc import AsyncIterator
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -8,7 +10,7 @@ import pytest
 from together.types.chat import ChatCompletionChunk as TogetherChatCompletionChunk
 from together.types.chat.chat_completion_usage import ChatCompletionUsage as TogetherChatCompletionUsage
 
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import ProviderError, UnsupportedParameterError
 from any_llm.providers.together.utils import (
     _convert_together_response_to_chat_completion,
     _create_openai_chunk_from_together_chunk,
@@ -975,3 +977,53 @@ async def test_together_api_base_does_not_repeat_the_api_version(api_base: str, 
     await provider.alist_models()
 
     assert requests[0].url == expected_url
+
+
+def _together_sse_chunk(finish_reason: str | None, *, choices: bool = True) -> str:
+    choice = {"index": 0, "delta": {"role": "assistant", "content": "Hi"}, "finish_reason": finish_reason}
+    chunk = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "model",
+        "choices": [choice] if choices else [],
+    }
+    return f"data: {json.dumps(chunk)}\n\n"
+
+
+async def _together_completion_stream(*events: str) -> AsyncIterator[ChatCompletionChunk]:
+    from any_llm.providers.together.together import TogetherProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(events))
+
+    provider = TogetherProvider(
+        api_key="test-api-key", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    result = await provider.acompletion(model="model", messages=[{"role": "user", "content": "Hi"}], stream=True)
+    async for chunk in result:
+        yield chunk
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
+    stream = _together_completion_stream(_together_sse_chunk(None), _together_sse_chunk(None))
+
+    assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await anext(stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "events",
+    [
+        [_together_sse_chunk(None), _together_sse_chunk("stop")],
+        [_together_sse_chunk("stop"), _together_sse_chunk(None)],
+        [_together_sse_chunk("stop"), _together_sse_chunk(None, choices=False)],
+        [],
+    ],
+    ids=["finished", "choice-repeated-after-finish", "trailing-usage-only", "empty"],
+)
+async def test_stream_ends_normally(events: list[str]) -> None:
+    assert len([chunk async for chunk in _together_completion_stream(*events)]) == len(events)
