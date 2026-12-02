@@ -1657,6 +1657,28 @@ async def test_aembedding_caps_batches_in_flight(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
+async def test_aembedding_batching_false_sends_one_request() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]], input_tokens=200))
+
+        provider = CohereProvider(api_key="test-key")
+        await provider._aembedding(
+            "embed-v4.0", [str(i) for i in range(200)], input_type="search_query", batching=False
+        )
+
+    assert mock_client.embed.call_count == 1
+    sent = mock_client.embed.call_args.kwargs
+    assert len(sent["texts"]) == 200
+    # `batching` is the v1 client's parameter, not the v2 endpoint's.
+    assert "batching" not in sent
+
+
+@pytest.mark.asyncio
 async def test_aembedding_sends_an_image_only_request_once() -> None:
     pytest.importorskip("cohere")
     from any_llm.providers.cohere.cohere import CohereProvider

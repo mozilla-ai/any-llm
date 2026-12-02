@@ -162,11 +162,19 @@ class CohereProvider(AnyLLM):
         encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         embedding_kwargs = self._convert_embedding_params(inputs, **kwargs)
         texts = embedding_kwargs.pop("texts")
+        # The v1 client exposes `batching=False` to send one request, so keep that escape hatch; the
+        # v2 client would reject the kwarg.
+        batching = embedding_kwargs.pop("batching", True)
         # The v2 embed endpoint rejects more than 96 texts per request, and AsyncClientV2.embed does
         # not split them the way the v1 client does. Like that client, a request carrying images is
         # not split, since each image would otherwise be embedded once per batch, and an image-only
         # request has no texts to split.
-        if isinstance(texts, list) and len(texts) > _MAX_TEXTS_PER_EMBED and not embedding_kwargs.get("images"):
+        if (
+            batching is not False
+            and isinstance(texts, list)
+            and len(texts) > _MAX_TEXTS_PER_EMBED
+            and not embedding_kwargs.get("images")
+        ):
             batches: list[Any] = [
                 texts[i : i + _MAX_TEXTS_PER_EMBED] for i in range(0, len(texts), _MAX_TEXTS_PER_EMBED)
             ]
@@ -191,11 +199,16 @@ class CohereProvider(AnyLLM):
         response = responses[0]
         if len(responses) > 1:
             vectors = [item.embedding for part in responses for item in part.data]
-            response.data = [
-                Embedding(embedding=vector, index=i, object="embedding") for i, vector in enumerate(vectors)
-            ]
             prompt_tokens = sum(part.usage.prompt_tokens for part in responses)
-            response.usage = Usage(prompt_tokens=prompt_tokens, total_tokens=prompt_tokens)
+            response = response.model_copy(
+                update={
+                    "data": [
+                        Embedding(embedding=vector, index=index, object="embedding")
+                        for index, vector in enumerate(vectors)
+                    ],
+                    "usage": Usage(prompt_tokens=prompt_tokens, total_tokens=prompt_tokens),
+                }
+            )
         return apply_encoding_format(response, encoding_format)
 
     @staticmethod
