@@ -7,7 +7,7 @@ import json
 import os
 import threading
 from time import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from typing_extensions import override
 
@@ -214,6 +214,9 @@ class BedrockProvider(AnyLLM):
     SUPPORTS_MESSAGES_NATIVE = True
     # Claude and Pegasus models only, see `supports_completion_response_format`.
     SUPPORTS_COMPLETION_RESPONSE_FORMAT = True
+
+    # The Converse conversion turns the bridge's breakpoints into cachePoint blocks, see `_convert_messages`.
+    _READS_CACHE_CONTROL_SIDE_CHANNEL: ClassVar[bool] = True
 
     # boto3's Converse API has no per-request timeout, so it is translated into a per-timeout
     # boto3 client in _completion via _client_for_timeout. A caller-supplied `client=` can't be

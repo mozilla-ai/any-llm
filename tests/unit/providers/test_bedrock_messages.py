@@ -553,6 +553,31 @@ async def test_non_claude_model_keeps_the_converse_bridge() -> None:
 
 
 @pytest.mark.asyncio
+async def test_non_claude_model_on_the_bridge_sends_cache_points_and_reads_cache_usage() -> None:
+    client = Mock()
+    client.converse.return_value = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "hello"}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 3, "outputTokens": 1, "totalTokens": 104, "cacheReadInputTokens": 100},
+    }
+    provider = BedrockProvider(client=client)
+
+    result = await provider.amessages(
+        model="global.amazon.ergo-1.0",
+        system=_CACHED_SYSTEM,
+        messages=[{"role": "user", "content": "Hi"}],
+        max_tokens=64,
+        cache_control={"type": "ephemeral"},
+    )
+
+    kwargs = client.converse.call_args.kwargs
+    assert kwargs["system"] == [{"text": "You are terse."}, {"cachePoint": {"type": "default"}}]
+    assert kwargs["messages"] == [{"role": "user", "content": [{"text": "Hi"}, {"cachePoint": {"type": "default"}}]}]
+    assert isinstance(result, MessageResponse)
+    assert result.usage.cache_read_input_tokens == 100
+
+
+@pytest.mark.asyncio
 async def test_non_claude_model_still_refuses_betas() -> None:
     provider = BedrockProvider(client=Mock())
 
