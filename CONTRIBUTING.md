@@ -256,7 +256,7 @@ Two things you may notice in the tree that do *not* apply to a new row. The regi
 - an `EXPECTED_PROVIDERS` entry in `.github/workflows/tests-integration.yaml`, which forces the integration tests to run rather than skip
 - the name in `VERIFIED_PROVIDERS` in `src/any_llm/constants.py`, which is what labels it verified in the generated table; `tests/unit/test_provider_tiers.py` asserts these two lists match
 - an `LLMProvider` member, so the enum-driven test matrix picks the provider up, which in turn requires a `pyproject.toml` extra plus an `all` group entry and a package directory under `src/any_llm/providers/`, because `tests/unit/test_provider.py` and `tests/unit/test_provider_pyproject_options.py` assert both
-- `tests/conftest.py` entries for the capabilities the provider supports
+- a `tests/provider_config.py` entry for the capabilities the CI account supports
 
 **Live verification.** Run the following against the real endpoint with your own key and paste the output into the PR, with the key redacted:
 
@@ -321,17 +321,27 @@ Providers must inherit from the `AnyLLM` class found in `any_llm.any_llm`. All a
 - [ ] Test suite in `tests/unit/providers`
 - [ ] Minimum 85% coverage for provider code
 
-Unit tests are required in both tiers. Integration tests depend on the tier. A **verified**-tier provider needs entries in the relevant `tests/conftest.py` maps below, so that it exercises the CI matrix, and only for the capabilities the provider actually supports. A **community**-tier provider has no CI key, so it skips those maps and pastes live verification output in the PR instead; use the commands in [2a](#2a-config-only-gateways-add-a-registry-row), substituting your provider name and dropping any operation the provider does not support.
+Unit tests are required in both tiers. Integration tests depend on the tier. A **verified**-tier provider needs an entry in `tests/provider_config.py` (see below), so that it exercises the CI matrix, and only for the capabilities the provider actually supports. A **community**-tier provider has no CI key, so it skips those maps and pastes live verification output in the PR instead; use the commands in [2a](#2a-config-only-gateways-add-a-registry-row), substituting your provider name and dropping any operation the provider does not support.
 
-For verified providers, add your test config to the following in `tests/conftest.py`:
+For verified providers, add one `ProviderTestConfig` entry in
+[`tests/provider_config.py`](tests/provider_config.py). Keep all test models and client
+settings for a provider in that entry; `tests/conftest.py` derives the fixture maps.
 
-| Variable                                                                                                                                           | Notes                                                                                                    |
-| -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [provider_reasoning_model_map](https://github.com/mozilla-ai/any-llm/blob/2aa7401a857c65efe94f9af7d2d7503330b63ab9/tests/conftest.py#L9)           | Default reasoning model                                                                                  |
-| [provider_model_map](https://github.com/mozilla-ai/any-llm/blob/2aa7401a857c65efe94f9af7d2d7503330b63ab9/tests/conftest.py#L26)                    | Default model                                                                                            |
-| [embedding_provider_model_map](https://github.com/mozilla-ai/any-llm/blob/2aa7401a857c65efe94f9af7d2d7503330b63ab9/tests/conftest.py#L60C5-L60C33) | Default embedding model                                                                                  |
-| [rerank_provider_model_map](https://github.com/mozilla-ai/any-llm/blob/main/tests/conftest.py)                                                   | Default rerank model                                                                                     |
-| [provider_client_config](https://github.com/mozilla-ai/any-llm/blob/2aa7401a857c65efe94f9af7d2d7503330b63ab9/tests/conftest.py#L79)             | Extra kwargs to pass to provider factory. Include things like `base_url` here. DO NOT include `api_key`. |
+| Field | Purpose |
+| --- | --- |
+| `completion_model` | Default completion model |
+| `reasoning_model` | Reasoning model |
+| `image_model` | Image-capable model, defaults to `completion_model` when omitted |
+| `embedding_model` | Embedding model |
+| `rerank_model` | Rerank model |
+| `decide_model` | Decision model |
+| `video_model` | Video generation model |
+| `client_config` | Extra kwargs for the provider factory, such as `api_base`. Do not include API keys. |
+
+Omit models that CI cannot exercise for that provider. Except for the image fallback,
+a missing model leaves the provider out of that capability's fixture map, so the
+existing integration-test skip checks apply. These are CI account settings, not
+runtime capability declarations.
 
 
 **Documentation Requirements**:
