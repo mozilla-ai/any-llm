@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx2
 import pytest
-from anthropic import transform_schema
+from anthropic import APIStatusError, transform_schema
 from anthropic.lib.streaming import MessageStopEvent as StreamMessageStopEvent
 from anthropic.types import (
     CacheCreation,
@@ -59,7 +59,7 @@ def mock_anthropic_provider():  # type: ignore[no-untyped-def]
         patch("any_llm.providers.anthropic.anthropic.AsyncAnthropic") as mock_anthropic,
         patch("any_llm.providers.anthropic.base._convert_response"),
     ):
-        mock_client = Mock()
+        mock_client = MagicMock()
         mock_anthropic.return_value = mock_client
         mock_client.messages.create = AsyncMock()
         yield mock_anthropic
@@ -2846,3 +2846,32 @@ async def test_n_greater_than_one_raises_before_calling_anthropic() -> None:
             await provider.acompletion(model="model-id", messages=[{"role": "user", "content": "Hello"}], n=2)
 
     mock_anthropic.return_value.messages.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_api_key_is_not_sent_to_the_host_a_redirect_names() -> None:
+    seen: dict[str, tuple[str | None, bool]] = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        leaked = any("secret" in value for value in request.headers.values())
+        seen[request.url.host] = (request.headers.get("x-api-key"), leaked)
+        if request.url.host == "api.example.com":
+            return httpx2.Response(307, headers={"location": "https://other.example.net/v1/messages"})
+        return httpx2.Response(400, json={})
+
+    http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True)
+    provider = AnthropicProvider(
+        api_key="secret", api_base="https://api.example.com", http_client=http_client, max_retries=0
+    )
+
+    with pytest.raises(APIStatusError):
+        await provider.client.messages.create(
+            model="model-id",
+            max_tokens=1,
+            messages=[{"role": "user", "content": "hi"}],
+            # Anthropic SDK 2.x sends the key as a bearer token, which httpx2 removes by itself.
+            # The explicit header makes every SDK version depend on the provider's hook.
+            extra_headers={"x-api-key": "secret"},
+        )
+
+    assert seen == {"api.example.com": ("secret", True), "other.example.net": (None, False)}

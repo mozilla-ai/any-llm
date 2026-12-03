@@ -168,10 +168,14 @@ class MessageResponse(AnthropicMessage):
     usage: MessageUsage
     context_management: BetaContextManagementResponse | None = None
     diagnostics: BetaDiagnostics | None = None  # type: ignore[assignment]
+    safeguard_results: list[dict[str, Any]] | None = None
+    """Server-side auto-mode verdicts for the tool calls in this response."""
 
 
 class MessageDelta(AnthropicMessageDelta):
     stop_reason: StopReason | None = None  # type: ignore[assignment]
+    safeguard_results: list[dict[str, Any]] | None = None
+    """Server-side auto-mode verdicts, which arrive with the final delta."""
 
 
 class MessageDeltaUsage(AnthropicMessageDeltaUsage):
@@ -256,6 +260,11 @@ class MessagesParams(BaseModel):
 
     metadata: dict[str, Any] | None = None
     """Request metadata"""
+
+    safeguards: list[dict[str, Any]] | None = None
+    """Server-side auto-mode safeguards, such as ``{"type": "dangerous_tool_use"}``.
+    Anthropic judges the tool calls in the response and reports the verdicts in
+    ``safeguard_results``."""
 
     thinking: dict[str, Any] | None = None
     """Thinking/reasoning configuration"""

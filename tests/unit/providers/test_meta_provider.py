@@ -468,3 +468,16 @@ async def test_amessages_renders_foreign_code_execution_blocks_as_text() -> None
 
     sent = provider._stream_messages_async.call_args.kwargs["messages"]
     assert sent[1]["content"] == [{"type": "text", "text": "Code execution (python):\n```python\n1+1\n```\nOutput:\n2"}]
+
+
+@pytest.mark.asyncio
+async def test_amessages_rejects_safeguards() -> None:
+    provider = _build_provider()
+    params = MessagesParams(
+        model="muse-spark-1.2",
+        messages=[{"role": "user", "content": "Hello"}],
+        max_tokens=64,
+        safeguards=[{"type": "dangerous_tool_use"}],
+    )
+    with pytest.raises(NotImplementedError, match="safeguards"):
+        await provider._amessages(params)

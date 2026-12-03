@@ -112,3 +112,7 @@ def test_files_guide_is_in_navigation() -> None:
 
 def test_prompt_caching_guide_is_in_navigation() -> None:
     assert "* [Prompt Caching](caching.md)" in convert_to_gitbook.build_summary()
+
+
+def test_tinfoil_guide_is_in_navigation() -> None:
+    assert "* [Private Inference with Tinfoil](tinfoil.md)" in convert_to_gitbook.build_summary()

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from typing_extensions import override
 
 from any_llm.types.files import AsyncFileDownload, FileDeleted, FileInput, FileMetadata, FileOperation, FilePage
+from any_llm.utils.redirects import strip_headers_on_redirect
 
 from .base import BaseAnthropicProvider
 from .files import convert_metadata, list_files, reject_unsupported, request_options, upload_file, validate_file_id
@@ -52,6 +53,9 @@ class AnthropicProvider(BaseAnthropicProvider):
             base_url=api_base,
             **kwargs,
         )
+        # The SDK has no public accessor for its HTTP client, and replacing the client would lose
+        # the SDK's own connection defaults and cleanup.
+        strip_headers_on_redirect(self.client._client, "x-api-key")
 
     @override
     async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:

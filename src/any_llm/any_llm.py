@@ -350,7 +350,15 @@ class AnyLLM(FilesMixin, ABC):
         )
 
     @classmethod
-    def create_openai_compatible(cls, name: str, api_base: str, api_key: str | None = None, **kwargs: Any) -> AnyLLM:
+    def create_openai_compatible(
+        cls,
+        name: str,
+        api_base: str,
+        api_key: str | None = None,
+        *,
+        allow_env_api_key: bool = True,
+        **kwargs: Any,
+    ) -> AnyLLM:
         """Create a provider for an arbitrary OpenAI-compatible endpoint.
 
         This is the supported way to use any-llm with a gateway that does not have a
@@ -362,6 +370,10 @@ class AnyLLM(FilesMixin, ABC):
             name: Identifier for the endpoint (e.g. ``"mygateway"``). Reported as the provider name.
             api_base: Base URL of the OpenAI-compatible endpoint (e.g. ``"https://mygateway.example/v1"``).
             api_key: API key, if the endpoint requires one. Optional for keyless local servers.
+            allow_env_api_key: Whether a call carrying no ``api_key`` may fall back to the
+                ``OPENAI_COMPATIBLE_API_KEY`` environment variable. Set ``False`` when the
+                endpoint is not the caller's own choice, so that the deployment's key is
+                never sent to it.
             **kwargs: Additional provider arguments. ``unified_exceptions`` is consumed by the
                 provider; everything else is forwarded to the underlying OpenAI client.
 
@@ -369,7 +381,7 @@ class AnyLLM(FilesMixin, ABC):
             A provider instance bound to the given endpoint.
 
         """
-        from any_llm.providers.openai.custom import OpenAICompatibleProvider
+        from any_llm.providers.openai.custom import OpenAICompatibleProvider, _NoEnvApiKeyProvider
 
         if not name.strip():
             msg = "name must be a non-empty identifier for the endpoint."
@@ -380,7 +392,11 @@ class AnyLLM(FilesMixin, ABC):
         # reads cls.PROVIDER_NAME. The class __name__ stays stable for metadata.class_name.
         provider_cls = cast(
             "type[OpenAICompatibleProvider]",
-            type("OpenAICompatibleProvider", (OpenAICompatibleProvider,), {"PROVIDER_NAME": name}),
+            type(
+                "OpenAICompatibleProvider",
+                (OpenAICompatibleProvider if allow_env_api_key else _NoEnvApiKeyProvider,),
+                {"PROVIDER_NAME": name},
+            ),
         )
         return provider_cls(api_base=api_base, api_key=api_key, **kwargs)
 
@@ -1035,6 +1051,7 @@ class AnyLLM(FilesMixin, ABC):
         allow_running_loop: bool | None = None,
         prompt_cache_key: str | None = None,
         service_tier: str | None = None,
+        safeguards: list[dict[str, Any]] | None = None,
         context_management: dict[str, Any] | None = None,
         betas: list[str] | None = None,
         container: str | dict[str, Any] | None = None,
@@ -1063,6 +1080,7 @@ class AnyLLM(FilesMixin, ABC):
                     self.amessages(
                         prompt_cache_key=prompt_cache_key,
                         service_tier=service_tier,
+                        safeguards=safeguards,
                         context_management=context_management,
                         betas=betas,
                         container=container,
@@ -1078,6 +1096,7 @@ class AnyLLM(FilesMixin, ABC):
             self.amessages(
                 prompt_cache_key=prompt_cache_key,
                 service_tier=service_tier,
+                safeguards=safeguards,
                 context_management=context_management,
                 betas=betas,
                 container=container,
@@ -1111,6 +1130,7 @@ class AnyLLM(FilesMixin, ABC):
         cache_control: dict[str, Any] | None = None,
         prompt_cache_key: str | None = None,
         service_tier: str | None = None,
+        safeguards: list[dict[str, Any]] | None = None,
         context_management: dict[str, Any] | None = None,
         betas: list[str] | None = None,
         container: str | dict[str, Any] | None = None,
@@ -1141,6 +1161,10 @@ class AnyLLM(FilesMixin, ABC):
             cache_control: Cache control configuration for prompt caching.
             prompt_cache_key: A key to use when reading from or writing to a provider's prompt cache.
             service_tier: The service tier to use for this request.
+            safeguards: Server-side auto-mode safeguards, such as
+                `{"type": "dangerous_tool_use"}`. Anthropic judges the tool calls in the
+                response and reports its verdicts in `safeguard_results`. Requires a provider
+                with a native Anthropic Messages API.
             context_management: Anthropic context management configuration. The
                 `compact_20260112` strategy requires a supported model. Its `input_tokens`
                 trigger value must be at least 50,000 when provided; see
@@ -1212,6 +1236,7 @@ class AnyLLM(FilesMixin, ABC):
             cache_control=cache_control,
             prompt_cache_key=prompt_cache_key,
             service_tier=service_tier,
+            safeguards=safeguards,
             context_management=context_management,
             betas=betas,
             container=container,
@@ -1251,8 +1276,8 @@ class AnyLLM(FilesMixin, ABC):
         if params.container is not None:
             msg = "container requires a provider with a native Anthropic Messages API"
             raise NotImplementedError(msg)
-        if params.context_management is not None or params.betas:
-            msg = "context_management and betas require a provider with a native Anthropic Messages API"
+        if params.safeguards is not None or params.context_management is not None or params.betas:
+            msg = "safeguards, context_management and betas require a provider with a native Anthropic Messages API"
             raise NotImplementedError(msg)
 
         from any_llm.types.completion import CompletionParams

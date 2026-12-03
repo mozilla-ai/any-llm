@@ -86,9 +86,79 @@ def _is_gpt_oss_model(model_id: str) -> bool:
     return "openai.gpt-oss" in model_id
 
 
+def _is_ergo_model(model_id: str) -> bool:
+    """Return True if the Bedrock model id refers to Amazon's Ergo models."""
+    return "amazon.ergo" in model_id
+
+
 def _is_llama_model(model_id: str) -> bool:
     """Return True if the Bedrock model id refers to one of Meta's Llama models."""
     return "meta.llama" in model_id
+
+
+# The model families Bedrock prices prompt-cache reads and writes for. A cachePoint is sent only to
+# these, since a Claude Code client marks every request and most Bedrock models do not cache.
+_PROMPT_CACHING_MODEL_FAMILIES = ("anthropic.", "amazon.nova", "amazon.ergo")
+
+# Bedrock refuses a request with more cache checkpoints than this.
+_MAX_CACHE_POINTS = 4
+
+
+def _supports_prompt_caching(model_id: str) -> bool:
+    """Return True if the Bedrock model id belongs to a family that takes Converse cachePoint blocks."""
+    return any(family in model_id for family in _PROMPT_CACHING_MODEL_FAMILIES)
+
+
+def _cache_point(message: dict[str, Any], *, ttl: bool) -> dict[str, Any] | None:
+    """Return the cachePoint block for a message carrying a `cache_control` breakpoint, or None.
+
+    A breakpoint sits on the message, in the `extra_content` side-channel the Messages bridge
+    fills, or on one of its content parts. With ``ttl``, the longest TTL any of them asks for is
+    carried; without it the checkpoint takes the model's own TTL (Nova documents only five
+    minutes, Ergo thirty), since a TTL the model does not support may be refused.
+    """
+    marks: list[Any] = [message.get("cache_control")]
+    extra_content = message.get("extra_content")
+    if isinstance(extra_content, dict):
+        marks.append(extra_content.get("cache_control"))
+    content = message.get("content")
+    if isinstance(content, list):
+        marks.extend(part.get("cache_control") for part in content if isinstance(part, dict))
+    ttls = {mark.get("ttl") for mark in marks if isinstance(mark, dict) and mark.get("type") == "ephemeral"}
+    if not ttls:
+        return None
+    cache_point: dict[str, Any] = {"type": "default"}
+    if ttl and "1h" in ttls:
+        cache_point["ttl"] = "1h"
+    elif ttl and "5m" in ttls:
+        cache_point["ttl"] = "5m"
+    return {"cachePoint": cache_point}
+
+
+def _settle_cache_points(system: list[dict[str, Any]], messages: list[dict[str, Any]]) -> None:
+    """Make the cachePoint blocks a request Bedrock accepts.
+
+    Past Bedrock's limit the earliest are dropped, since a later one caches a longer prefix. Bedrock
+    also refuses a 1h checkpoint after a shorter one, which hoisting a system message can produce,
+    so such a checkpoint falls back to the default TTL.
+    """
+    contents = [system, *(message["content"] for message in messages)]
+    excess = sum("cachePoint" in block for content in contents for block in content) - _MAX_CACHE_POINTS
+    seen_shorter = False
+    for content in contents:
+        kept = []
+        for block in content:
+            if "cachePoint" not in block:
+                kept.append(block)
+            elif excess > 0:
+                excess -= 1
+            else:
+                if block["cachePoint"].get("ttl") != "1h":
+                    seen_shorter = True
+                elif seen_shorter:
+                    del block["cachePoint"]["ttl"]
+                kept.append(block)
+        content[:] = kept
 
 
 def _reject_json_constant(constant: str) -> Any:
@@ -142,6 +212,11 @@ def _recover_text_tool_call(completion: ChatCompletion, tool_names: set[str]) ->
 # gpt-oss takes OpenAI's own `reasoning_effort` field, which Converse forwards from
 # `additionalModelRequestFields`. https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-openai.html
 _GPT_OSS_REASONING_EFFORTS = ("low", "medium", "high")
+
+# Ergo takes `reasoning.effort` in the same place. It refuses "none", so an effort that
+# disables reasoning is left out rather than sent.
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+_ERGO_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 def _convert_response_format_to_tool_spec(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
@@ -221,6 +296,7 @@ def _build_tool_config(params: CompletionParams) -> dict[str, Any] | None:
             and params.reasoning_effort is not None
             and params.reasoning_effort not in ("auto", "none")
             and not _is_gpt_oss_model(params.model_id)
+            and not _is_ergo_model(params.model_id)
         ):
             msg = "tool_choice with reasoning_effort"
             raise UnsupportedParameterError(
@@ -304,12 +380,18 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
     # may front a Claude model without naming it, so it keeps the Claude shape rather than being refused.
     opaque_arn = params.model_id.startswith("arn:")
     gpt_oss = _is_gpt_oss_model(params.model_id)
+    ergo = _is_ergo_model(params.model_id)
     if reasoning_enabled and gpt_oss and params.reasoning_effort not in _GPT_OSS_REASONING_EFFORTS:
         msg = f"reasoning_effort '{params.reasoning_effort}'"
         raise UnsupportedParameterError(
             msg, "bedrock", f"gpt-oss on Bedrock takes one of: {', '.join(_GPT_OSS_REASONING_EFFORTS)}."
         )
-    if reasoning_enabled and not gpt_oss and not _is_anthropic_model(params.model_id) and not opaque_arn:
+    if reasoning_enabled and ergo and params.reasoning_effort not in _ERGO_REASONING_EFFORTS:
+        msg = f"reasoning_effort '{params.reasoning_effort}'"
+        raise UnsupportedParameterError(
+            msg, "bedrock", f"Amazon Ergo on Bedrock takes one of: {', '.join(_ERGO_REASONING_EFFORTS)}."
+        )
+    if reasoning_enabled and not (gpt_oss or ergo) and not _is_anthropic_model(params.model_id) and not opaque_arn:
         # `reasoning_config` with `budget_tokens` is Claude's extended thinking; other model
         # families on Bedrock each take their own reasoning field, and reject this object.
         msg = "reasoning_effort"
@@ -339,6 +421,11 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
             **result_kwargs.get("additionalModelRequestFields", {}),
             "reasoning_effort": params.reasoning_effort,
         }
+    elif reasoning_enabled and ergo:
+        result_kwargs["additionalModelRequestFields"] = {
+            **result_kwargs.get("additionalModelRequestFields", {}),
+            "reasoning": {"effort": params.reasoning_effort},
+        }
     elif reasoning_enabled:
         additional_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
         reasoning_config: dict[str, Any] = {"type": "enabled"}
@@ -347,7 +434,11 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         additional_fields["reasoning_config"] = reasoning_config
         result_kwargs["additionalModelRequestFields"] = additional_fields
 
-    system_message, formatted_messages = _convert_messages(params.messages)
+    system_message, formatted_messages = _convert_messages(
+        params.messages,
+        cache_points=_supports_prompt_caching(params.model_id),
+        cache_ttl=_is_anthropic_model(params.model_id),
+    )
     result_kwargs["messages"] = formatted_messages
     if "toolConfig" not in result_kwargs:
         replayed_tool_config = _replayed_tool_config(formatted_messages)
@@ -526,7 +617,9 @@ def _convert_system_content(content: Any) -> list[dict[str, Any]]:
     return result
 
 
-def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _convert_messages(
+    messages: list[dict[str, Any]], *, cache_points: bool = False, cache_ttl: bool = False
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Convert messages to AWS Bedrock format.
 
     Bedrock requires that consecutive tool results are merged into a single user message.
@@ -536,6 +629,10 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
 
     Every system message, wherever it appears, is hoisted into the system prompt in order,
     since Converse has no system role inside the conversation.
+
+    With ``cache_points``, a message carrying a ``cache_control`` breakpoint is followed by a
+    cachePoint block, which caches the prompt up to the end of that message. Only with
+    ``cache_ttl`` does that block carry the TTL the breakpoint asked for.
     """
     system_message: list[dict[str, Any]] = []
 
@@ -549,16 +646,23 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
             pending_tool_results.clear()
 
     for message in messages:
+        cache_point = _cache_point(message, ttl=cache_ttl) if cache_points else None
         if message["role"] == "system":
             system_message.extend(_convert_system_content(message.get("content")))
+            if cache_point:
+                system_message.append(cache_point)
         elif message["role"] == "tool":
             tool_result_content = _convert_tool_result_content(message)
             if tool_result_content:
                 pending_tool_results.append(tool_result_content)
+                if cache_point:
+                    pending_tool_results.append(cache_point)
         elif message["role"] == "assistant":
             flush_tool_results()
             bedrock_message = _convert_assistant(message)
             if bedrock_message:
+                if cache_point:
+                    bedrock_message["content"].append(cache_point)
                 formatted_messages.append(bedrock_message)
         else:  # user messages
             flush_tool_results()
@@ -569,6 +673,8 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
             else:
                 # Simple text content
                 converted_content = [{"text": content}]
+            if cache_point:
+                converted_content.append(cache_point)
             # Bedrock requires alternating roles, so a user turn landing straight after another
             # one extends it instead of starting a second. Reachable whenever a user message
             # follows a tool-result flush, as it does for an attachment carried out of a tool
@@ -586,6 +692,8 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
     # Flush any remaining tool results at the end
     flush_tool_results()
 
+    if cache_points:
+        _settle_cache_points(system_message, formatted_messages)
     return system_message, formatted_messages
 
 

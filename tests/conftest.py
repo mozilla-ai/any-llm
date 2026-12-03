@@ -48,7 +48,9 @@ def provider_reasoning_model_map() -> dict[LLMProvider, str]:
         LLMProvider.VERTEXAI: "gemini-2.5-flash",
         LLMProvider.GITHUB: "openai/gpt-4.1-nano",
         LLMProvider.GROQ: "openai/gpt-oss-20b",
-        LLMProvider.FIREWORKS: "accounts/fireworks/models/gpt-oss-120b",
+        # Fireworks removed gpt-oss-120b from serverless on 2026-11-07
+        # (https://docs.fireworks.ai/updates/changelog); kimi-k3 returns reasoning_content.
+        LLMProvider.FIREWORKS: "accounts/fireworks/models/kimi-k3",
         LLMProvider.OPENAI: "gpt-5-nano",
         # magistral-medium-latest / magistral-small-latest (native reasoning models) are
         # deprecated; mistral-medium-3-5 supports adjustable reasoning via reasoning_effort
@@ -85,7 +87,9 @@ def provider_reasoning_model_map() -> dict[LLMProvider, str]:
         # non-serverless model"); the 120b sibling stays serverless and reports reasoning in the
         # `reasoning` field TogetherProvider reads, including while streaming.
         LLMProvider.TOGETHER: "openai/gpt-oss-120b",
-        LLMProvider.PORTKEY: "@nebius-any-llm/Qwen/Qwen3.5-397B-A17B",
+        # Nebius removed Qwen3.5-397B-A17B on 2026-11-09
+        # (https://docs.tokenfactory.nebius.com/november-2026-deprecation-notice).
+        LLMProvider.PORTKEY: "@nebius-any-llm/openai/gpt-oss-120b",
         LLMProvider.MINIMAX: "MiniMax-M3.1-Flash",
         LLMProvider.ZAI: "glm-4.5-flash",
         LLMProvider.DEEPINFRA: "deepseek-ai/DeepSeek-R1",
@@ -131,7 +135,9 @@ def provider_model_map() -> dict[LLMProvider, str]:
         LLMProvider.BEDROCK: "amazon.nova-lite-v1:0",
         LLMProvider.SAGEMAKER: "<sagemaker_endpoint_name>",
         LLMProvider.WATSONX: "ibm/granite-3-8b-instruct",
-        LLMProvider.FIREWORKS: "accounts/fireworks/models/gpt-oss-120b",
+        # Fireworks removed gpt-oss-120b from serverless on 2026-11-07
+        # (https://docs.fireworks.ai/updates/changelog).
+        LLMProvider.FIREWORKS: "accounts/fireworks/models/kimi-k3",
         LLMProvider.GROQ: "openai/gpt-oss-20b",
         LLMProvider.PORTKEY: "@any-llm-test/gpt-4.1-mini",
         LLMProvider.LLAMA: "Llama-4-Maverick-17B-128E-Instruct-FP8",

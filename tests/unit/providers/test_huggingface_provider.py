@@ -9,6 +9,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 from openai.types.model import Model as OpenAIModel
 
+from any_llm.exceptions import ProviderError
 from any_llm.providers.huggingface.huggingface import HuggingfaceProvider
 from any_llm.providers.huggingface.utils import _create_openai_chunk_from_huggingface_chunk
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
@@ -420,6 +421,69 @@ async def test_stream_preserves_choice_indexes(indexes: list[int]) -> None:
     assert [(choice.index, choice.delta.content) for chunk in chunks for choice in chunk.choices] == [
         (index, f"choice {index}") for index in indexes
     ]
+
+
+def _hf_stream_chunk(finish_reason: str | None, *, choices: bool = True) -> Any:
+    from huggingface_hub.inference._generated.types.chat_completion import (
+        ChatCompletionStreamOutput,
+        ChatCompletionStreamOutputChoice,
+        ChatCompletionStreamOutputDelta,
+    )
+
+    return ChatCompletionStreamOutput(
+        id="hf-chunk",
+        created=0,
+        model="test-model",
+        system_fingerprint="",
+        choices=[
+            ChatCompletionStreamOutputChoice(
+                index=0,
+                delta=ChatCompletionStreamOutputDelta(role="assistant", content="Hi"),
+                finish_reason=finish_reason,
+            )
+        ]
+        if choices
+        else [],
+    )
+
+
+async def _hf_completion_stream(chunks: list[Any]) -> AsyncGenerator[ChatCompletionChunk]:
+    async def stream() -> AsyncGenerator[Any]:
+        for chunk in chunks:
+            yield chunk
+
+    with mock_huggingface_provider() as mock_huggingface:
+        mock_huggingface.return_value.chat_completion.return_value = stream()
+        provider = HuggingfaceProvider(api_key="test-api-key")
+        result = await provider.acompletion(
+            model="test-model", messages=[{"role": "user", "content": "Hello"}], stream=True
+        )
+        async for chunk in result:
+            yield chunk
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
+    stream = _hf_completion_stream([_hf_stream_chunk(None), _hf_stream_chunk(None)])
+
+    assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await anext(stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [_hf_stream_chunk(None), _hf_stream_chunk("stop")],
+        [_hf_stream_chunk("stop"), _hf_stream_chunk(None)],
+        [_hf_stream_chunk("stop"), _hf_stream_chunk(None, choices=False)],
+        [],
+    ],
+    ids=["finished", "choice-repeated-after-finish", "trailing-usage-only", "empty"],
+)
+async def test_stream_ends_normally(chunks: list[Any]) -> None:
+    assert len([chunk async for chunk in _hf_completion_stream(chunks)]) == len(chunks)
 
 
 def _make_openai_response(text: str):  # type: ignore[no-untyped-def]

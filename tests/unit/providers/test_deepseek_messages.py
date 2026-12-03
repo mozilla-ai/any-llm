@@ -43,6 +43,7 @@ from any_llm.types.messages import (
     MessageStartEvent,
     MessageStopEvent,
 )
+from any_llm.utils.redirects import async_request_hook
 
 
 def _build_provider(api_base: str | None = None) -> DeepseekProvider:
@@ -196,7 +197,9 @@ async def test_amessages_refuses_container() -> None:
 
 
 @pytest.mark.asyncio
-async def test_amessages_output_format_goes_through_bridge_without_anthropic_only_fields() -> None:
+async def test_amessages_output_format_goes_through_bridge_without_anthropic_only_fields(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     class _Answer(BaseModel):
         city: str
 
@@ -204,9 +207,14 @@ async def test_amessages_output_format_goes_through_bridge_without_anthropic_onl
     provider._anthropic_client.messages.create = AsyncMock()  # type: ignore[method-assign]
     bridged = AsyncMock(return_value=_message('{"city": "Paris"}'))
 
-    with patch.object(AnyLLM, "_amessages", bridged):
+    with caplog.at_level(logging.DEBUG, logger="any_llm"), patch.object(AnyLLM, "_amessages", bridged):
         result = await provider._amessages(
-            _params(output_format=_Answer, betas=["x"], context_management={"edits": []}),
+            _params(
+                output_format=_Answer,
+                betas=["x"],
+                context_management={"edits": []},
+                safeguards=[{"type": "dangerous_tool_use"}],
+            ),
         )
 
     assert isinstance(result, Message)
@@ -215,6 +223,9 @@ async def test_amessages_output_format_goes_through_bridge_without_anthropic_onl
     assert sent.output_format is _Answer
     assert sent.betas is None
     assert sent.context_management is None
+    assert sent.safeguards is None
+    assert "does not support context_management" in caplog.text
+    assert "does not support safeguards" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -367,3 +378,22 @@ async def test_stream_messages_async_emits_typed_events() -> None:
         MessageStopEvent,
     ]
     assert collected[2].delta.text == "Hello!"  # type: ignore[union-attr]
+
+
+def test_anthropic_client_drops_the_api_key_on_a_cross_origin_redirect() -> None:
+    provider = DeepseekProvider(api_key="test-key")
+
+    assert async_request_hook("x-api-key") in provider._anthropic_client._client.event_hooks["request"]
+
+
+@pytest.mark.asyncio
+async def test_amessages_drops_safeguards(caplog: pytest.LogCaptureFixture) -> None:
+    provider = _build_provider()
+    provider._anthropic_client.messages.create = AsyncMock(return_value=_message())  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.DEBUG, logger="any_llm"):
+        await provider._amessages(_params(safeguards=[{"type": "dangerous_tool_use"}]))
+
+    call_kwargs = provider._anthropic_client.messages.create.call_args.kwargs
+    assert "safeguards" not in call_kwargs
+    assert "does not support safeguards" in caplog.text
