@@ -94,6 +94,8 @@ def provider_reasoning_model_map() -> dict[LLMProvider, str]:
         LLMProvider.ZAI: "glm-4.5-flash",
         LLMProvider.DEEPINFRA: "deepseek-ai/DeepSeek-R1",
         LLMProvider.TELNYX: "moonshotai/Kimi-K2.6",
+        # Always reasons, so the suite's reasoning_effort="auto" still yields reasoning content.
+        LLMProvider.VERDA: "glm-5-4",
     }
 
 
@@ -151,6 +153,7 @@ def provider_model_map() -> dict[LLMProvider, str]:
         LLMProvider.DEEPINFRA: "meta-llama/Meta-Llama-3.1-8B-Instruct",
         LLMProvider.EDENAI: "openai/gpt-4o-mini",
         LLMProvider.TELNYX: "meta-llama/Meta-Llama-3.1-8B-Instruct",
+        LLMProvider.VERDA: "deepseek-4-1-flash-1017",
     }
 
 

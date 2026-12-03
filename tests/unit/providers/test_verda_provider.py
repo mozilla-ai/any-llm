@@ -3,9 +3,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from any_llm.any_llm import AnyLLM
-from any_llm.constants import LLMProvider
+from any_llm.constants import LLMProvider, ProviderTier, get_provider_tier
 from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.providers.registry import get_registry_config, get_registry_provider_class
+from any_llm.providers.verda import VerdaProvider as ShimVerdaProvider
 
 VerdaProvider = get_registry_provider_class("verda")
 
@@ -91,5 +92,14 @@ def test_registered_in_registry_and_loader() -> None:
     assert get_registry_config("verda") is not None
     assert AnyLLM.get_provider_class("verda") is VerdaProvider
     assert "verda" in AnyLLM.get_supported_providers()
-    assert "verda" in AnyLLM.get_registry_provider_names()
-    assert LLMProvider("verda") == "verda"
+    # The enum member (for the integration matrix) takes it out of the registry-only names.
+    assert "verda" not in AnyLLM.get_registry_provider_names()
+    assert LLMProvider("verda") is LLMProvider.VERDA
+
+
+def test_import_shim_returns_registry_class() -> None:
+    assert ShimVerdaProvider is VerdaProvider
+
+
+def test_verified_tier() -> None:
+    assert get_provider_tier("verda") is ProviderTier.VERIFIED
