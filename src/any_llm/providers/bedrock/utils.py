@@ -252,21 +252,35 @@ def _is_object_schema(node: dict[str, Any]) -> bool:
     return "properties" in node or "additionalProperties" in node
 
 
-def _require_closed_objects(node: Any, provider_name: str) -> None:
-    """Set ``additionalProperties: false`` on every object schema under ``node``, in place.
+# The keywords whose value is a schema, grouped by the shape of that value. The walk follows
+# these rather than every dictionary, since the maps that hold subschemas are not schemas
+# themselves: a field named ``properties`` or ``additionalProperties`` would otherwise be read
+# as the keyword it is named after, and a ``default`` or ``examples`` value would be rewritten.
+_SCHEMA_MAP_KEYWORDS = ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas")
+_SCHEMA_KEYWORDS = (
+    "items",
+    "additionalItems",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+)
+_SCHEMA_LIST_KEYWORDS = ("allOf", "anyOf", "oneOf", "prefixItems")
+
+
+def _require_closed_objects(schema: dict[str, Any], provider_name: str) -> None:
+    """Set ``additionalProperties: false`` on every object schema in ``schema``, in place.
 
     Converse answers a native structured-output schema with a 400 when any object omits the
     keyword, and it accepts no other value, so a schema that maps keys to a value schema (a
     ``dict`` field, or ``extra="allow"``) has no native form to send and is refused here.
     """
-    if isinstance(node, list):
-        for item in node:
-            _require_closed_objects(item, provider_name)
-        return
-    if not isinstance(node, dict):
-        return
-    if _is_object_schema(node):
-        additional = node.get("additionalProperties", False)
+    if _is_object_schema(schema):
+        additional = schema.get("additionalProperties", False)
         if additional is not False:
             msg = "response_format schema with additionalProperties other than false"
             raise UnsupportedParameterError(
@@ -275,9 +289,29 @@ def _require_closed_objects(node: Any, provider_name: str) -> None:
                 "Bedrock structured output requires additionalProperties: false on every object, so a "
                 "map-shaped schema cannot be sent. Name the fields instead of mapping keys to a schema.",
             )
-        node["additionalProperties"] = False
-    for value in node.values():
-        _require_closed_objects(value, provider_name)
+        schema["additionalProperties"] = False
+
+    for keyword in _SCHEMA_MAP_KEYWORDS:
+        subschemas = schema.get(keyword)
+        if isinstance(subschemas, dict):
+            for subschema in subschemas.values():
+                if isinstance(subschema, dict):
+                    _require_closed_objects(subschema, provider_name)
+    for keyword in _SCHEMA_KEYWORDS:
+        subschema = schema.get(keyword)
+        if isinstance(subschema, dict):
+            _require_closed_objects(subschema, provider_name)
+        elif isinstance(subschema, list):
+            # Draft-07 spells tuple validation as a list under `items`.
+            for item in subschema:
+                if isinstance(item, dict):
+                    _require_closed_objects(item, provider_name)
+    for keyword in _SCHEMA_LIST_KEYWORDS:
+        subschemas = schema.get(keyword)
+        if isinstance(subschemas, list):
+            for subschema in subschemas:
+                if isinstance(subschema, dict):
+                    _require_closed_objects(subschema, provider_name)
 
 
 def _native_structured_output_schema(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:

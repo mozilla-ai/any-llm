@@ -1787,6 +1787,11 @@ class _Inventory(BaseModel):
     counts: dict[str, int]
 
 
+class _KeywordNames(BaseModel):
+    additionalProperties: str  # noqa: N815 - the point of the test is a field named like a keyword
+    properties: str
+
+
 @dataclasses.dataclass
 class _CityDataclass:
     name: str
@@ -2429,6 +2434,54 @@ def test_convert_params_ergo_refuses_a_pydantic_dict_field() -> None:
             ),
             {},
         )
+
+
+def test_convert_params_ergo_reads_no_field_name_as_a_keyword() -> None:
+    """A field can be named ``properties`` or ``additionalProperties``; the walk must not treat it as one."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_KeywordNames,
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert sent["properties"] == {
+        "additionalProperties": {"title": "Additionalproperties", "type": "string"},
+        "properties": {"title": "Properties", "type": "string"},
+    }
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_keeps_the_maps_that_hold_schemas_intact() -> None:
+    """``$defs`` and ``properties`` hold subschemas; the walk closes what they hold, not them."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "nested",
+                    "schema": {
+                        "type": "object",
+                        "$defs": {"properties": {"type": "object", "properties": {"x": {"type": "string"}}}},
+                        "properties": {"p": {"$ref": "#/$defs/properties"}, "d": {"type": "string", "default": "a"}},
+                    },
+                },
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert sent["$defs"]["properties"]["additionalProperties"] is False
+    assert set(sent["properties"]) == {"p", "d"}
+    assert sent["properties"]["d"] == {"type": "string", "default": "a"}
 
 
 def test_convert_params_claude_tool_spec_leaves_the_schema_open() -> None:
