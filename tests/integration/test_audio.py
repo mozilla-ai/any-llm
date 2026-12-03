@@ -180,6 +180,12 @@ async def _speak(llm: AnyLLM, provider: LLMProvider, model_id: str, voice: str, 
         pytest.skip(f"{provider.value} connection failed, skipping")
     except ModelNotFoundError as exc:
         pytest.skip(f"{provider.value} speech model not available: {exc}")
+    except Exception as exc:
+        # Groq gates its Orpheus voices until an org admin accepts their terms in the console, which
+        # is account setup rather than an SDK fault.
+        if "model_terms_required" in str(exc):
+            pytest.skip(f"{provider.value} speech model needs its terms accepted: {exc}")
+        raise
 
 
 @pytest.mark.asyncio
