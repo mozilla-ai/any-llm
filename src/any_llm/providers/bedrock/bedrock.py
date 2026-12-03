@@ -16,6 +16,7 @@ from any_llm.exceptions import (
     BatchNotCompleteError,
     InvalidRequestError,
     MissingApiKeyError,
+    ProviderError,
     UnsupportedParameterError,
 )
 from any_llm.logging import logger
@@ -436,11 +437,25 @@ class BedrockProvider(AnyLLM):
         events = iter(event_stream)
         tool_index_map: dict[int, int] = {}
         created = int(time())
+        # A choice that started must get a finish_reason. One that has it stays finished, even if a
+        # later usage chunk repeats it without one; a stream that sent no choices ends normally.
+        started: set[int] = set()
+        finished: set[int] = set()
         try:
             while (item := await asyncio.to_thread(next, events, None)) is not None:
                 chunk = _create_openai_chunk_from_aws_chunk(item, model_id, tool_index_map, response_id, created)
                 if chunk is not None:
+                    for choice in chunk.choices:
+                        started.add(choice.index)
+                        if choice.finish_reason is not None:
+                            finished.add(choice.index)
                     yield chunk
+            if unfinished := started - finished:
+                msg = (
+                    "The stream ended before the provider sent a finish_reason for choice(s) "
+                    f"{sorted(unfinished)}; the response is incomplete."
+                )
+                raise ProviderError(msg, provider_name=BedrockProvider.PROVIDER_NAME)
         finally:
             event_stream.close()
 

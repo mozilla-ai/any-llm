@@ -181,6 +181,7 @@ def test_row_defaults_are_conservative(community_row: OpenAICompatibleProviderCo
     assert cls.SUPPORTS_COMPLETION
     assert cls.SUPPORTS_COMPLETION_STREAMING
     assert cls.SUPPORTS_LIST_MODELS
+    assert not cls.SUPPORTS_COMPLETION_N
     assert not cls.SUPPORTS_COMPLETION_REASONING
     assert not cls.SUPPORTS_COMPLETION_IMAGE
     assert not cls.SUPPORTS_COMPLETION_PDF
@@ -193,6 +194,16 @@ def test_row_defaults_are_conservative(community_row: OpenAICompatibleProviderCo
     assert not cls.SUPPORTS_DECIDE
     assert cls.DECIDE_PATH is None
     assert not community_row.api_key_optional
+
+
+@pytest.mark.asyncio
+async def test_row_that_opts_in_forwards_n() -> None:
+    provider = get_registry_provider_class("nebius")(api_key="test-api-key")
+    assert provider.SUPPORTS_COMPLETION_N
+    with patch.object(provider.client.chat.completions, "create", new=AsyncMock()) as mock_create:
+        await provider.acompletion(model="any-model", messages=[{"role": "user", "content": "Hi"}], n=2)
+
+    assert mock_create.call_args.kwargs["n"] == 2
 
 
 def test_row_api_key_required_by_default(

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import MissingApiKeyError
+from any_llm.exceptions import MissingApiKeyError, ProviderError
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -136,8 +136,23 @@ class AzureProvider(AnyLLM):
         )
 
         indexer = _ToolCallIndexer()
+        # A choice that started must get a finish_reason. One that has it stays finished, even if a
+        # later usage chunk repeats it without one; a stream that sent no choices ends normally.
+        started: set[int] = set()
+        finished: set[int] = set()
         async for chunk in azure_stream:
-            yield _create_openai_chunk_from_azure_chunk(chunk, indexer)
+            converted = _create_openai_chunk_from_azure_chunk(chunk, indexer)
+            for choice in converted.choices:
+                started.add(choice.index)
+                if choice.finish_reason is not None:
+                    finished.add(choice.index)
+            yield converted
+        if unfinished := started - finished:
+            msg = (
+                "The stream ended before the provider sent a finish_reason for choice(s) "
+                f"{sorted(unfinished)}; the response is incomplete."
+            )
+            raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
 
     @override
     async def _acompletion(
