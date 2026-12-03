@@ -29,7 +29,6 @@ class OpenAICompatibleProviderConfig:
 
     Capability flags default to the conservative gateway baseline (completion,
     streaming and model listing only); rows opt in to anything beyond that.
-    ``supports_completion_n`` is the exception: it is on, and a row opts out.
     A gateway that needs behavior (request/response translation, param remaps,
     or an auth scheme beyond ``api_key_optional``) does not belong in the registry
     and keeps a code folder.
@@ -44,9 +43,9 @@ class OpenAICompatibleProviderConfig:
     env_api_base_name: str | None = None
     supports_completion: bool = True
     supports_completion_streaming: bool = True
-    supports_completion_n: bool = True
-    """Whether ``n`` above 1 is forwarded. True, as on ``BaseOpenAIProvider``; a gateway
-    that returns one choice per request sets False so ``n > 1`` is refused locally."""
+    supports_completion_n: bool = False
+    """Whether an ``n`` other than 1 is forwarded. Off, so a row refuses it locally unless its
+    gateway is known to return several choices."""
     supports_completion_reasoning: bool = False
     supports_completion_image: bool = False
     supports_completion_pdf: bool = False
@@ -78,6 +77,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="ATLASCLOUD_API_KEY",
         env_api_base_name="ATLASCLOUD_API_BASE",
         provider_documentation_url="https://www.atlascloud.ai/docs",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
     ),
     "cascadia": OpenAICompatibleProviderConfig(
@@ -86,6 +86,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="CASCADIA_API_KEY",
         env_api_base_name="CASCADIA_API_BASE",
         provider_documentation_url="https://cascadia.to",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         api_key_optional=True,
     ),
@@ -95,6 +96,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="DASHSCOPE_API_KEY",
         env_api_base_name="DASHSCOPE_API_BASE",
         provider_documentation_url="https://bailian.console.aliyun.com/cn-beijing/?tab=api#/api",
+        supports_completion_n=True,
         supports_completion_image=True,
         supports_completion_pdf=True,
         supports_embedding=True,
@@ -105,6 +107,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="DATABRICKS_TOKEN",
         env_api_base_name="DATABRICKS_HOST",
         provider_documentation_url="https://docs.databricks.com/",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_embedding=True,
         supports_moderation=True,
@@ -116,6 +119,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="KENARI_API_KEY",
         env_api_base_name="KENARI_API_BASE",
         provider_documentation_url="https://kenari.id/docs",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
     ),
     "llamacpp": OpenAICompatibleProviderConfig(
@@ -124,6 +128,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="LLAMACPP_API_KEY",
         env_api_base_name="LLAMACPP_API_BASE",
         provider_documentation_url="https://github.com/ggml-org/llama.cpp",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_embedding=True,
@@ -138,6 +143,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="MOONSHOT_API_KEY",
         env_api_base_name="MOONSHOT_API_BASE",
         provider_documentation_url="https://platform.moonshot.ai/",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_moderation=True,
     ),
@@ -147,6 +153,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="ANY_LLM_KEY",
         env_api_base_name="ANY_LLM_PLATFORM_URL",
         provider_documentation_url="https://any-llm.ai",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_embedding=True,
@@ -158,6 +165,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="NEBIUS_API_KEY",
         env_api_base_name="NEBIUS_API_BASE",
         provider_documentation_url="https://studio.nebius.ai/",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_embedding=True,
@@ -170,6 +178,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="NEOSANTARA_API_KEY",
         env_api_base_name="NEOSANTARA_API_BASE",
         provider_documentation_url="https://docs.neosantara.xyz",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_completion_pdf=True,
@@ -185,6 +194,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="OVHCLOUD_API_KEY",
         env_api_base_name="OVHCLOUD_API_BASE",
         provider_documentation_url="https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started",
+        supports_completion_n=True,
         supports_embedding=True,
     ),
     "perplexity": OpenAICompatibleProviderConfig(
@@ -193,6 +203,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="PERPLEXITY_API_KEY",
         env_api_base_name="PERPLEXITY_BASE_URL",
         provider_documentation_url="https://docs.perplexity.ai/",
+        supports_completion_n=True,
         supports_completion_image=True,
         supports_moderation=True,
         supports_list_models=False,
@@ -203,6 +214,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="QINIU_API_KEY",
         env_api_base_name="QINIU_API_BASE",
         provider_documentation_url="https://developer.qiniu.com/aitokenapi",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_embedding=True,
@@ -214,6 +226,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="TELNYX_API_KEY",
         env_api_base_name="TELNYX_API_BASE",
         provider_documentation_url="https://developers.telnyx.com/docs/inference/getting-started",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_moderation=True,
@@ -224,6 +237,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="TOKENHUB_API_KEY",
         env_api_base_name="TOKENHUB_API_BASE",
         provider_documentation_url="https://tokenhub.com/docs",
+        supports_completion_n=True,
     ),
     "verda": OpenAICompatibleProviderConfig(
         name="verda",
@@ -231,7 +245,6 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="VERDA_API_KEY",
         env_api_base_name="VERDA_API_BASE",
         provider_documentation_url="https://docs.verda.com/inference/",
-        supports_completion_n=False,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_responses=True,
@@ -242,6 +255,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="VLLM_API_KEY",
         env_api_base_name="VLLM_API_BASE",
         provider_documentation_url="https://docs.vllm.ai/",
+        supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_embedding=True,
