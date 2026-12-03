@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import pytest
 
 from any_llm import AnyLLM
-from any_llm.api import aembedding
+from any_llm.api import aembedding, embedding
 from any_llm.constants import LLMProvider
 from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
 from any_llm.providers.openai.openai import OpenaiProvider
@@ -250,6 +250,31 @@ def test_check_embedding_inputs_rejects_malformed_elements() -> None:
         check_embedding_inputs(provider, [[unknown_part]])
     with pytest.raises(InvalidRequestError, match="unknown type None"):
         check_embedding_inputs(provider, [["not a dict"]])
+
+
+def test_check_embedding_inputs_rejects_bare_part_as_the_whole_input() -> None:
+    bare: Any = {"type": "text", "text": "hi"}
+    with pytest.raises(InvalidRequestError, match="inputs must be a string or a list"):
+        check_embedding_inputs(_stub_provider(SUPPORTS_EMBEDDING_IMAGE=True), bare)
+
+
+def test_check_embedding_inputs_unknown_part_type_wins_over_missing_capability() -> None:
+    unknown_part: Any = {"type": "video_url"}
+    with pytest.raises(InvalidRequestError, match="unknown type 'video_url'"):
+        check_embedding_inputs(_stub_provider(), [[unknown_part]])
+
+
+def test_embedding_forwards_valid_inputs_to_the_provider() -> None:
+    with patch.object(OpenaiProvider, "_embedding", return_value="sent") as sent:
+        assert embedding("openai/text-embedding-3-small", ["a", "b"], api_key="test_key") == "sent"
+    sent.assert_called_once_with("text-embedding-3-small", ["a", "b"])
+
+
+def test_embedding_rejects_image_for_text_only_provider_before_any_request() -> None:
+    with patch.object(OpenaiProvider, "_embedding") as sent:
+        with pytest.raises(UnsupportedParameterError, match="plain text only"):
+            embedding("openai/text-embedding-3-small", [[_IMAGE]], api_key="test_key")
+    sent.assert_not_called()
 
 
 @pytest.mark.asyncio
