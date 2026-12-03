@@ -2917,6 +2917,64 @@ def test_convert_messages_refuses_assistant_part_that_is_not_text() -> None:
 
 
 @pytest.mark.parametrize(
+    ("content", "refusal", "expected"),
+    [
+        (None, "I can't share that.", [{"text": "I can't share that."}]),
+        ("Here you go.", "I can't share the rest.", [{"text": "Here you go."}, {"text": "I can't share the rest."}]),
+        (None, "", []),
+        (None, None, []),
+    ],
+)
+def test_convert_params_sends_an_assistant_refusal_as_text(
+    content: str | None, refusal: str | None, expected: list[dict[str, Any]]
+) -> None:
+    """Chat Completions carries a refusal in its own field, beside the refusal parts a content list holds."""
+    assistant: dict[str, Any] = {"role": "assistant", "content": content}
+    if refusal is not None:
+        assistant["refusal"] = refusal
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "hi"}, assistant, {"role": "user", "content": "ok"}]
+
+    result = _convert_params(CompletionParams(model_id="anthropic.claude-sonnet-4", messages=messages), {})
+
+    if expected:
+        assert result["messages"][1] == {"role": "assistant", "content": expected}
+    else:
+        # Nothing said and nothing called, so the turn is left out rather than sent empty.
+        assert result["messages"] == [{"role": "user", "content": [{"text": "hi"}, {"text": "ok"}]}]
+    _validate_converse(result)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"type": "text", "text": "Hello!"},
+        5,
+        ["Hello!"],
+        [{"type": "text", "text": None}],
+        [{"type": "refusal", "refusal": None}],
+    ],
+)
+def test_convert_messages_refuses_assistant_content_it_cannot_convert(content: Any) -> None:
+    """A shape that cannot be replayed is refused, instead of dropping the turn from the prompt."""
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": content},
+        {"role": "user", "content": "ok"},
+    ]
+    with pytest.raises(InvalidRequestError, match="Assistant message"):
+        _convert_messages(messages)
+
+
+def test_convert_messages_refuses_an_assistant_refusal_that_is_not_a_string() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": None, "refusal": 5},
+    ]
+    with pytest.raises(InvalidRequestError, match="refusal"):
+        _convert_messages(messages)
+
+
+@pytest.mark.parametrize(
     ("content", "expected"),
     [
         ('{"temp": 18}', [{"json": {"temp": 18}}]),
