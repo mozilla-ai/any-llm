@@ -1,5 +1,5 @@
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -10,10 +10,10 @@ from sarvamai.types.chat_completion_chunk import ChatCompletionChunk as SarvamCh
 
 from any_llm import AnyLLM
 from any_llm.constants import LLMProvider
-from any_llm.exceptions import AuthenticationError, MissingApiKeyError, RateLimitError
+from any_llm.exceptions import AuthenticationError, MissingApiKeyError, ProviderError, RateLimitError
 from any_llm.providers.sarvam import SarvamProvider
 from any_llm.providers.sarvam.utils import _convert_chunk, _convert_models_list, _convert_response
-from any_llm.types.completion import ChatCompletion, CompletionParams
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
 
 MESSAGES: list[dict[str, Any]] = [{"role": "user", "content": "Hi"}]
 
@@ -402,3 +402,47 @@ def test_embedding_is_not_supported() -> None:
         SarvamProvider._convert_embedding_params(None)
     with pytest.raises(NotImplementedError):
         SarvamProvider._convert_embedding_response(None)
+
+
+def _stream_event(finish_reason: str | None, *, choices: bool = True) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-1",
+        "object": "chat.completion.chunk",
+        "created": 1700000000,
+        "model": "sarvam-105b",
+        "choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": finish_reason}] if choices else [],
+    }
+
+
+async def _sarvam_completion_stream(events: list[dict[str, Any]]) -> AsyncGenerator[ChatCompletionChunk]:
+    provider, _ = _provider(
+        lambda _: httpx.Response(200, content=_sse(events), headers={"content-type": "text/event-stream"})
+    )
+    stream = await provider.acompletion(model="sarvam-105b", messages=[{"role": "user", "content": "Hi"}], stream=True)
+    assert isinstance(stream, AsyncIterator)
+    async for chunk in stream:
+        yield chunk
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
+    stream = _sarvam_completion_stream([_stream_event(None), _stream_event(None)])
+
+    assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await anext(stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "events",
+    [
+        [_stream_event(None), _stream_event("stop")],
+        [_stream_event("stop"), _stream_event(None)],
+        [_stream_event("stop"), _stream_event(None, choices=False)],
+        [],
+    ],
+    ids=["finished", "choice-repeated-after-finish", "trailing-usage-only", "empty"],
+)
+async def test_stream_ends_normally(events: list[dict[str, Any]]) -> None:
+    assert len([chunk async for chunk in _sarvam_completion_stream(events)]) == len(events)

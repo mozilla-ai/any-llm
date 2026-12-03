@@ -81,6 +81,37 @@ async def test_completion_converts_output_token_limits_to_num_predict(
     assert "max_completion_tokens" not in options
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("keep_alive", [0, "10m", None])
+async def test_keep_alive_is_passed_top_level(stream: bool, keep_alive: int | str | None) -> None:
+    """keep_alive is a request field in Ollama; inside options it is ignored."""
+    provider_kwargs = {} if keep_alive is None else {"keep_alive": keep_alive}
+    params = CompletionParams(
+        model_id="llama3.1",
+        messages=[{"role": "user", "content": "Hello"}],
+        stream=stream,
+    )
+
+    with patch.object(OllamaProvider, "_init_client"):
+        provider = OllamaProvider(api_key=None)
+        provider.client = Mock()
+        provider.client.chat = AsyncMock(return_value=_completed_stream() if stream else Mock())
+
+        if stream:
+            result = await provider._acompletion(params, **provider_kwargs)
+            async for _ in result:  # type: ignore[union-attr]
+                pass
+        else:
+            with patch.object(OllamaProvider, "_convert_completion_response", return_value=Mock()):
+                await provider._acompletion(params, **provider_kwargs)
+
+        call_kwargs = provider.client.chat.call_args.kwargs
+
+    assert call_kwargs["keep_alive"] == keep_alive
+    assert "keep_alive" not in call_kwargs["options"]
+
+
 @pytest.mark.parametrize(
     ("max_tokens", "max_completion_tokens", "num_predict", "expected_num_predict", "expected_warning"),
     [

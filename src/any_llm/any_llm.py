@@ -1219,9 +1219,11 @@ class AnyLLM(FilesMixin, ABC):
             msg = "stream is not supported for output_format"
             raise ValueError(msg)
 
+        from any_llm.utils.messages_compat import without_bridged_thinking_signatures
+
         params = MessagesParams(
             model=model,
-            messages=messages,
+            messages=without_bridged_thinking_signatures(messages),
             max_tokens=max_tokens,
             system=system,
             temperature=temperature,

@@ -1,7 +1,7 @@
 from typing import Annotated, Any, Literal
 
 from anthropic.types import ContentBlock as AnthropicContentBlock
-from anthropic.types import InputJSONDelta, RawContentBlockDelta, TextDelta, ThinkingDelta
+from anthropic.types import InputJSONDelta, RawContentBlockDelta, SignatureDelta, TextDelta, ThinkingDelta
 from anthropic.types import Message as AnthropicMessage
 from anthropic.types import MessageDeltaUsage as AnthropicMessageDeltaUsage
 from anthropic.types import RawContentBlockDeltaEvent as AnthropicContentBlockDeltaEvent
@@ -59,6 +59,7 @@ __all__ = [
     "ParsedBetaTextBlock",
     "ParsedMessage",
     "ParsedTextBlock",
+    "SignatureDelta",
     "StopReason",
     "TextBlock",
     "TextDelta",

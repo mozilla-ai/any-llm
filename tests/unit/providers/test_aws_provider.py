@@ -1778,6 +1778,20 @@ class _City(BaseModel):
     name: str
 
 
+class _Forecast(BaseModel):
+    city: _City
+    days: list[_City]
+
+
+class _Inventory(BaseModel):
+    counts: dict[str, int]
+
+
+class _KeywordNames(BaseModel):
+    additionalProperties: str  # noqa: N815 - the point of the test is a field named like a keyword
+    properties: str
+
+
 @dataclasses.dataclass
 class _CityDataclass:
     name: str
@@ -2116,7 +2130,7 @@ def test_convert_params_ergo_sends_reasoning_effort_as_its_own_field(model_id: s
         {},
     )
 
-    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": effort}}
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": effort, "summary": "auto"}}
     _validate_converse(result)
 
 
@@ -2146,7 +2160,56 @@ def test_convert_params_ergo_keeps_an_additional_field_the_caller_sent() -> None
         {"additionalModelRequestFields": {"top_k": 5}},
     )
 
-    assert result["additionalModelRequestFields"] == {"top_k": 5, "reasoning": {"effort": "medium"}}
+    assert result["additionalModelRequestFields"] == {
+        "top_k": 5,
+        "reasoning": {"effort": "medium", "summary": "auto"},
+    }
+
+
+def test_convert_params_ergo_asks_for_a_reasoning_summary_beside_an_effort() -> None:
+    """Ergo returns its reasoning encrypted unless a summary is asked for, so an effort asks for one."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="medium",
+        ),
+        {},
+    )
+
+    assert result["additionalModelRequestFields"]["reasoning"] == {"effort": "medium", "summary": "auto"}
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_keeps_the_summary_a_caller_asked_for() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="low",
+        ),
+        {"additionalModelRequestFields": {"reasoning": {"summary": "detailed"}}},
+    )
+
+    assert result["additionalModelRequestFields"]["reasoning"] == {"effort": "low", "summary": "detailed"}
+
+
+def test_convert_params_ergo_merges_the_reasoning_a_caller_sent() -> None:
+    """A caller's own reasoning keys survive, and the parameter wins on effort, the documented knob."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="low",
+        ),
+        {"additionalModelRequestFields": {"reasoning": {"effort": "high", "verbosity": "terse"}}},
+    )
+
+    assert result["additionalModelRequestFields"]["reasoning"] == {
+        "effort": "low",
+        "verbosity": "terse",
+        "summary": "auto",
+    }
 
 
 def test_convert_params_ergo_keeps_a_forced_tool_with_reasoning_effort() -> None:
@@ -2163,7 +2226,7 @@ def test_convert_params_ergo_keeps_a_forced_tool_with_reasoning_effort() -> None
     )
 
     assert result["toolConfig"]["toolChoice"] == {"any": {}}
-    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": "low"}}
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": "low", "summary": "auto"}}
 
 
 def test_convert_params_ergo_refuses_an_effort_it_has_no_level_for() -> None:
@@ -2176,6 +2239,313 @@ def test_convert_params_ergo_refuses_an_effort_it_has_no_level_for() -> None:
             ),
             {},
         )
+
+
+@pytest.mark.parametrize(
+    "response_format",
+    [
+        _City,
+        {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "city",
+                "description": "A city",
+                "schema": {"type": "object", "properties": {"name": {"type": "string"}}},
+            },
+        },
+    ],
+)
+def test_convert_params_ergo_sends_response_format_as_output_config(response_format: Any) -> None:
+    """Ergo validates the schema itself, so the format goes in `outputConfig` rather than a forced tool."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=response_format,
+        ),
+        {},
+    )
+
+    text_format = result["outputConfig"]["textFormat"]
+    assert text_format["type"] == "json_schema"
+    json_schema = text_format["structure"]["jsonSchema"]
+    sent = json.loads(json_schema["schema"])
+    assert sent["type"] == "object"
+    assert sent["additionalProperties"] is False
+    assert "toolConfig" not in result
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_names_the_schema_a_json_schema_dict_names() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "city",
+                    "description": "A city",
+                    "schema": {"type": "object", "properties": {"name": {"type": "string"}}},
+                },
+            },
+        ),
+        {},
+    )
+
+    json_schema = result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]
+    assert json_schema["name"] == "city"
+    assert json_schema["description"] == "A city"
+
+
+def test_convert_params_ergo_keeps_the_callers_tools_beside_a_response_format() -> None:
+    """The format is native, so no reserved structured-output tool is forced and the caller's tools stay."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}}],
+            response_format=_City,
+        ),
+        {},
+    )
+
+    assert [tool["toolSpec"]["name"] for tool in result["toolConfig"]["tools"]] == ["get_weather"]
+    assert "outputConfig" in result
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_streams_with_a_response_format() -> None:
+    """Ergo emits the JSON as text, so unlike Claude's forced-tool emulation a stream is allowed."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_City,
+            stream=True,
+        ),
+        {},
+    )
+
+    assert "outputConfig" in result
+    _validate_converse(result, stream=True)
+
+
+def test_convert_params_ergo_refuses_a_json_object_format() -> None:
+    """Converse has no "any JSON" mode, so a caller asking for one is told to name a schema."""
+    with pytest.raises(UnsupportedParameterError, match="json_object"):
+        _convert_params(
+            CompletionParams(
+                model_id="global.amazon.ergo-1.0",
+                messages=[{"role": "user", "content": "hi"}],
+                response_format={"type": "json_object"},
+            ),
+            {},
+        )
+
+
+def test_convert_params_ergo_closes_every_object_in_a_pydantic_schema() -> None:
+    """Pydantic closes no object, and Converse refuses a schema in which any object stays open."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_Forecast,
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert sent["$defs"]["_City"]["additionalProperties"] is False
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_closes_an_object_that_names_no_properties() -> None:
+    """A bare ``{"type": "object"}`` is still an object schema, and still has to be closed."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": "blob", "schema": {"type": "object"}},
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent == {"type": "object", "additionalProperties": False}
+
+
+def test_convert_params_ergo_closes_an_object_typed_by_a_list() -> None:
+    """A hand-written schema can spell the type as a list, as OpenAI's own examples do."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "blob",
+                    "schema": {"type": ["object", "null"], "properties": {"name": {"type": "string"}}},
+                },
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+
+
+def test_convert_params_ergo_leaves_the_callers_schema_alone() -> None:
+    """The closing happens on a copy, so the caller's dict is unchanged and reusable."""
+    caller_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+    }
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": "city", "schema": caller_schema},
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert caller_schema == {"type": "object", "properties": {"name": {"type": "string"}}}
+
+
+def test_convert_params_ergo_keeps_a_schema_that_is_already_closed() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "city",
+                    "schema": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}},
+                        "required": ["name"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert sent["required"] == ["name"]
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_refuses_a_map_shaped_schema() -> None:
+    """Bedrock accepts no ``additionalProperties`` but ``false``, so a map has no native form."""
+    with pytest.raises(UnsupportedParameterError, match="additionalProperties"):
+        _convert_params(
+            CompletionParams(
+                model_id="global.amazon.ergo-1.0",
+                messages=[{"role": "user", "content": "hi"}],
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "inventory",
+                        "schema": {
+                            "type": "object",
+                            "properties": {"counts": {"type": "object", "additionalProperties": {"type": "integer"}}},
+                        },
+                    },
+                },
+            ),
+            {},
+        )
+
+
+def test_convert_params_ergo_refuses_a_pydantic_dict_field() -> None:
+    """A ``dict`` field reaches the same refusal, so a model that maps keys is not silently narrowed."""
+    with pytest.raises(UnsupportedParameterError, match="additionalProperties"):
+        _convert_params(
+            CompletionParams(
+                model_id="global.amazon.ergo-1.0",
+                messages=[{"role": "user", "content": "hi"}],
+                response_format=_Inventory,
+            ),
+            {},
+        )
+
+
+def test_convert_params_ergo_reads_no_field_name_as_a_keyword() -> None:
+    """A field can be named ``properties`` or ``additionalProperties``; the walk must not treat it as one."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_KeywordNames,
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert sent["properties"] == {
+        "additionalProperties": {"title": "Additionalproperties", "type": "string"},
+        "properties": {"title": "Properties", "type": "string"},
+    }
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_keeps_the_maps_that_hold_schemas_intact() -> None:
+    """``$defs`` and ``properties`` hold subschemas; the walk closes what they hold, not them."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "nested",
+                    "schema": {
+                        "type": "object",
+                        "$defs": {"properties": {"type": "object", "properties": {"x": {"type": "string"}}}},
+                        "properties": {"p": {"$ref": "#/$defs/properties"}, "d": {"type": "string", "default": "a"}},
+                    },
+                },
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert sent["$defs"]["properties"]["additionalProperties"] is False
+    assert set(sent["properties"]) == {"p", "d"}
+    assert sent["properties"]["d"] == {"type": "string", "default": "a"}
+
+
+def test_convert_params_claude_tool_spec_leaves_the_schema_open() -> None:
+    """The forced-tool emulation sends the schema unchanged: Converse only closes native formats."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="anthropic.claude-3-haiku-20240307-v1:0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_City,
+        ),
+        {},
+    )
+
+    schema = result["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
+    assert "additionalProperties" not in schema
 
 
 def test_convert_params_response_format_non_anthropic_model_raises() -> None:
@@ -2543,6 +2913,114 @@ def test_convert_messages_sends_tool_result_text_parts_as_text_blocks() -> None:
             {"toolResult": {"toolUseId": "t1", "content": [{"text": "18 degrees"}, {"text": "sunny"}]}},
         ],
     }
+
+
+@pytest.mark.parametrize(
+    "tool_calls", [None, [{"id": "t1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]]
+)
+def test_convert_params_sends_assistant_text_parts_as_text_blocks(tool_calls: list[dict[str, Any]] | None) -> None:
+    """OpenAI lets an assistant message carry a list of text parts instead of a string."""
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": [
+            {"type": "text", "text": "Let me check."},
+            {"type": "text", "text": ""},
+            {"type": "refusal", "refusal": "I can't share that part."},
+        ],
+    }
+    if tool_calls:
+        assistant["tool_calls"] = tool_calls
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "hi"}, assistant, {"role": "user", "content": "ok"}]
+    if tool_calls:
+        messages.insert(2, {"role": "tool", "tool_call_id": "t1", "content": "done"})
+
+    result = _convert_params(CompletionParams(model_id="anthropic.claude-sonnet-4", messages=messages), {})
+
+    expected: list[dict[str, Any]] = [{"text": "Let me check."}, {"text": "I can't share that part."}]
+    if tool_calls:
+        expected.append({"toolUse": {"toolUseId": "t1", "name": "f", "input": {}}})
+    assert result["messages"][1] == {"role": "assistant", "content": expected}
+    _validate_converse(result)
+
+
+def test_convert_params_sends_cache_point_after_assistant_text_parts() -> None:
+    """docs/caching.md puts a breakpoint on a content part, which an assistant turn can carry too."""
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [{"type": "text", "text": "Hello!", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "and now?"},
+    ]
+    result = _convert_params(CompletionParams(model_id="anthropic.claude-sonnet-4", messages=messages), {})
+
+    assert result["messages"][1]["content"] == [{"text": "Hello!"}, {"cachePoint": {"type": "default"}}]
+    _validate_converse(result)
+
+
+def test_convert_messages_refuses_assistant_part_that_is_not_text() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]},
+    ]
+    with pytest.raises(UnsupportedParameterError, match="assistant content"):
+        _convert_messages(messages)
+
+
+@pytest.mark.parametrize(
+    ("content", "refusal", "expected"),
+    [
+        (None, "I can't share that.", [{"text": "I can't share that."}]),
+        ("Here you go.", "I can't share the rest.", [{"text": "Here you go."}, {"text": "I can't share the rest."}]),
+        (None, "", []),
+        (None, None, []),
+    ],
+)
+def test_convert_params_sends_an_assistant_refusal_as_text(
+    content: str | None, refusal: str | None, expected: list[dict[str, Any]]
+) -> None:
+    """Chat Completions carries a refusal in its own field, beside the refusal parts a content list holds."""
+    assistant: dict[str, Any] = {"role": "assistant", "content": content}
+    if refusal is not None:
+        assistant["refusal"] = refusal
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "hi"}, assistant, {"role": "user", "content": "ok"}]
+
+    result = _convert_params(CompletionParams(model_id="anthropic.claude-sonnet-4", messages=messages), {})
+
+    if expected:
+        assert result["messages"][1] == {"role": "assistant", "content": expected}
+    else:
+        # Nothing said and nothing called, so the turn is left out rather than sent empty.
+        assert result["messages"] == [{"role": "user", "content": [{"text": "hi"}, {"text": "ok"}]}]
+    _validate_converse(result)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"type": "text", "text": "Hello!"},
+        5,
+        ["Hello!"],
+        [{"type": "text", "text": None}],
+        [{"type": "refusal", "refusal": None}],
+    ],
+)
+def test_convert_messages_refuses_assistant_content_it_cannot_convert(content: Any) -> None:
+    """A shape that cannot be replayed is refused, instead of dropping the turn from the prompt."""
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": content},
+        {"role": "user", "content": "ok"},
+    ]
+    with pytest.raises(InvalidRequestError, match="Assistant message"):
+        _convert_messages(messages)
+
+
+def test_convert_messages_refuses_an_assistant_refusal_that_is_not_a_string() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": None, "refusal": 5},
+    ]
+    with pytest.raises(InvalidRequestError, match="refusal"):
+        _convert_messages(messages)
 
 
 @pytest.mark.parametrize(

@@ -24,12 +24,12 @@ from any_llm.exceptions import (
 )
 from any_llm.types.audio import AudioSpeechParams, AudioTranscriptionParams
 from any_llm.types.batch import BatchResult
-from any_llm.types.completion import ChatCompletion, CompletionParams
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
 from any_llm.types.image import ImageGenerationParams
 from any_llm.types.model import Model
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
 
 pytest.importorskip("otari")
 
@@ -410,7 +410,7 @@ async def test_otari_acompletion_streams_with_response_format() -> None:
         "object": "chat.completion.chunk",
         "created": 1700000000,
         "model": "anthropic:claude-haiku-4-5",
-        "choices": [{"index": 0, "delta": {"content": '{"city":'}, "finish_reason": None}],
+        "choices": [{"index": 0, "delta": {"content": '{"city": "Paris"}'}, "finish_reason": "stop"}],
     }
 
     async def _stream() -> Any:
@@ -429,7 +429,7 @@ async def test_otari_acompletion_streams_with_response_format() -> None:
     result = await provider._acompletion(params)
     collected = [item async for item in result]  # type: ignore[union-attr]
 
-    assert collected[0].choices[0].delta.content == '{"city":'
+    assert collected[0].choices[0].delta.content == '{"city": "Paris"}'
     call_kwargs = mocked_client.completion.call_args.kwargs
     assert call_kwargs["stream"] is True
     assert call_kwargs["response_format"]["type"] == "json_schema"
@@ -747,7 +747,7 @@ async def test_otari_completion_streams_and_converts_chunks() -> None:
         "object": "chat.completion.chunk",
         "created": 1700000000,
         "model": "gpt-4",
-        "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": None}],
+        "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": "stop"}],
     }
 
     async def _stream() -> Any:
@@ -768,6 +768,55 @@ async def test_otari_completion_streams_and_converts_chunks() -> None:
 
     assert len(collected) == 1
     assert collected[0].choices[0].delta.content == "hi"
+
+
+def _otari_stream_chunk(finish_reason: str | None, *, choices: bool = True) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-1",
+        "object": "chat.completion.chunk",
+        "created": 1700000000,
+        "model": "gpt-4",
+        "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": finish_reason}] if choices else [],
+    }
+
+
+async def _otari_completion_stream(chunks: list[dict[str, Any]]) -> AsyncGenerator[ChatCompletionChunk]:
+    async def _stream() -> Any:
+        for chunk in chunks:
+            yield chunk
+
+    mocked_client = _mock_otari_client()
+    mocked_client.completion = AsyncMock(return_value=_stream())
+    provider = _build_provider(mocked_client)
+    result = await provider._acompletion(
+        CompletionParams(model_id="gpt-4", messages=[{"role": "user", "content": "Hello"}], stream=True)
+    )
+    async for chunk in result:  # type: ignore[union-attr]
+        yield chunk
+
+
+@pytest.mark.asyncio
+async def test_otari_stream_raises_when_it_ends_before_finish_reason() -> None:
+    stream = _otari_completion_stream([_otari_stream_chunk(None), _otari_stream_chunk(None)])
+
+    assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["hi", "hi"]
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await anext(stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [_otari_stream_chunk(None), _otari_stream_chunk("stop")],
+        [_otari_stream_chunk("stop"), _otari_stream_chunk(None)],
+        [_otari_stream_chunk("stop"), _otari_stream_chunk(None, choices=False)],
+        [],
+    ],
+    ids=["finished", "choice-repeated-after-finish", "trailing-usage-only", "empty"],
+)
+async def test_otari_stream_ends_normally(chunks: list[dict[str, Any]]) -> None:
+    assert len([chunk async for chunk in _otari_completion_stream(chunks)]) == len(chunks)
 
 
 def _make_openai_response(text: str):  # type: ignore[no-untyped-def]

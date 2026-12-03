@@ -85,6 +85,29 @@ async def test_bedrock_messages_bridge_reads_the_cache_a_marked_prefix_wrote(
     pytest.fail(f"no call after the first read cached tokens: {cached}")
 
 
+async def test_bedrock_completion_answers_a_marked_assistant_turn_given_as_text_parts(
+    provider_client_config: dict[LLMProvider, dict[str, Any]],
+) -> None:
+    """docs/caching.md puts a breakpoint on a content part, which an assistant turn can carry too."""
+    llm = _bedrock(provider_client_config)
+
+    result = await llm.acompletion(
+        model="amazon.nova-lite-v1:0",
+        max_tokens=200,
+        messages=[
+            {"role": "user", "content": "Say hello in one word."},
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Hello.", "cache_control": {"type": "ephemeral"}}],
+            },
+            {"role": "user", "content": "Now say goodbye in one word."},
+        ],
+    )
+
+    assert isinstance(result, ChatCompletion)
+    assert result.choices[0].message.content
+
+
 async def test_bedrock_model_that_does_not_cache_still_answers_a_marked_prompt(
     provider_client_config: dict[LLMProvider, dict[str, Any]],
 ) -> None:
