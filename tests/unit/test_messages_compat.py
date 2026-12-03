@@ -36,11 +36,13 @@ from any_llm.types.messages import (
     InputJSONDelta,
     MessagesParams,
     MessageStartEvent,
+    SignatureDelta,
     TextDelta,
     ThinkingBlock,
     ToolUseBlock,
 )
 from any_llm.utils.messages_compat import (
+    BRIDGED_THINKING_SIGNATURE,
     StreamingState,
     _cached_tokens_from_usage,
     _convert_assistant_blocks_to_openai,
@@ -53,6 +55,7 @@ from any_llm.utils.messages_compat import (
     messages_params_to_completion_params,
     prepare_blocks_for_native_messages,
     split_cached_input_tokens,
+    without_bridged_thinking_signatures,
 )
 from any_llm.utils.structured_output import normalize_output_config
 
@@ -693,6 +696,7 @@ def test_chat_completion_reasoning_response_to_message() -> None:
     assert isinstance(result.content[0], ThinkingBlock)
     assert result.content[0].type == "thinking"
     assert result.content[0].thinking == "Let me think about this..."
+    assert result.content[0].signature == BRIDGED_THINKING_SIGNATURE
     assert result.content[1].type == "text"
     assert result.content[1].text == "The answer is 42."
 
@@ -996,6 +1000,7 @@ def test_streaming_empty_content_beside_tool_call_keeps_arguments_on_the_tool_bl
 
     assert _block_event_indexes(events) == [
         ("content_block_start", 0),
+        ("content_block_delta", 0),
         ("content_block_delta", 0),
         ("content_block_stop", 0),
         ("content_block_start", 1),
@@ -3954,3 +3959,43 @@ def test_streaming_tool_use_stop_reason(
     chunk.choices[0].finish_reason = finish_reason
     chat_completion_chunk_to_message_stream_events(chunk, state)
     assert state.stop_reason == stop_reason
+
+
+def test_streamed_thinking_is_signed_as_its_last_delta() -> None:
+    """Anthropic clients replay an unsigned thinking block as text, so the bridge signs its own."""
+    state = StreamingState()
+    chunks = [
+        _delta_chunk(ChoiceDelta(reasoning=Reasoning(content="Look it up first."))),
+        _delta_chunk(ChoiceDelta(content="Paris is sunny.")),
+    ]
+    events = [e for chunk in chunks for e in chat_completion_chunk_to_message_stream_events(chunk, state)]
+    events.extend(close_open_blocks(state))
+
+    thinking = [e for e in events if getattr(e, "index", None) == 0]
+    assert [e.type for e in thinking] == [
+        "content_block_start",
+        "content_block_delta",
+        "content_block_delta",
+        "content_block_stop",
+    ]
+    signature = thinking[2]
+    assert isinstance(signature, ContentBlockDeltaEvent)
+    assert signature.delta == SignatureDelta(type="signature_delta", signature=BRIDGED_THINKING_SIGNATURE)
+    assert not any(isinstance(e, ContentBlockDeltaEvent) and e.delta.type == "signature_delta" for e in events[4:])
+
+
+def test_bridged_thinking_signatures_become_empty_signatures() -> None:
+    signed = {"type": "thinking", "thinking": "Anthropic's own.", "signature": "EqQBCkgIARAB"}
+    bridged = {"type": "thinking", "thinking": "Look it up first.", "signature": BRIDGED_THINKING_SIGNATURE}
+    tool_use = {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"city": "Paris"}}
+    message = {"role": "assistant", "content": [bridged, tool_use]}
+    untouched = {"role": "assistant", "content": [signed]}
+    user = {"role": "user", "content": "Hi"}
+
+    prepared = without_bridged_thinking_signatures([user, message, untouched])
+
+    assert prepared[0] is user
+    assert prepared[2] is untouched
+    assert prepared[1]["content"][0] == {"type": "thinking", "thinking": "Look it up first.", "signature": ""}
+    assert prepared[1]["content"][1] is tool_use
+    assert bridged["signature"] == BRIDGED_THINKING_SIGNATURE

@@ -21,6 +21,7 @@ from any_llm.types.messages import (
     MessageStartEvent,
     MessageStopEvent,
     MessageUsage,
+    SignatureDelta,
     StopReason,
     TextBlock,
     TextDelta,
@@ -35,6 +36,40 @@ if TYPE_CHECKING:
 
     from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionUsage
     from any_llm.types.messages import MessageContentBlock, MessagesParams, MessageStreamEvent
+
+BRIDGED_THINKING_SIGNATURE = "any-llm:bridged-thinking"
+"""The signature on a thinking block the bridge made from another provider's reasoning.
+
+Anthropic clients replay a thinking block only when it carries a signature, and replay an
+unsigned one as plain text, so a model would read its own earlier reasoning back as something
+it said. Nothing signs another provider's reasoning, so the bridge marks it with this value, and
+`without_bridged_thinking_signatures` turns it back into the empty signature it stands for
+before any provider sees the request.
+"""
+
+
+def without_bridged_thinking_signatures(messages: list[Any]) -> list[Any]:
+    """Return ``messages`` with each `BRIDGED_THINKING_SIGNATURE` replaced by an empty signature.
+
+    Messages and blocks that need no change are returned as the same objects; the others are
+    copied, so the caller's dicts are never mutated.
+    """
+    prepared: list[Any] = []
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and any(_is_bridged_thinking(block) for block in content):
+            blocks = [{**block, "signature": ""} if _is_bridged_thinking(block) else block for block in content]
+            message = {**message, "content": blocks}
+        prepared.append(message)
+    return prepared
+
+
+def _is_bridged_thinking(block: Any) -> bool:
+    return (
+        isinstance(block, dict)
+        and block.get("type") == "thinking"
+        and block.get("signature") == BRIDGED_THINKING_SIGNATURE
+    )
 
 
 def _output_config_to_response_format(output_config: dict[str, Any]) -> dict[str, Any] | None:
@@ -804,7 +839,9 @@ def chat_completion_to_message_response(completion: ChatCompletion) -> MessageRe
         text_signature = _google_extra_content(msg.extra_content).get("thought_signature")
 
         if msg.reasoning:
-            content_blocks.append(ThinkingBlock(type="thinking", thinking=msg.reasoning.content))
+            content_blocks.append(
+                ThinkingBlock(type="thinking", thinking=msg.reasoning.content, signature=BRIDGED_THINKING_SIGNATURE)
+            )
 
         content_blocks.extend(_code_execution_blocks(msg.extra_content))
 
@@ -1153,6 +1190,15 @@ def close_open_blocks(
     a start and a stop, since nothing can be added to either any more.
     """
     events: list[ContentBlockStartEvent | ContentBlockDeltaEvent | ContentBlockStopEvent] = []
+    if state.current_block_type == "thinking":
+        # Anthropic streams a thinking block's signature as its last delta.
+        events.append(
+            ContentBlockDeltaEvent(
+                type="content_block_delta",
+                index=state.current_block_index,
+                delta=SignatureDelta(type="signature_delta", signature=BRIDGED_THINKING_SIGNATURE),
+            )
+        )
     if state.current_block_type is not None:
         open_indexes = sorted(state.tool_block_indexes.values()) or [state.current_block_index]
         state.tool_block_indexes.clear()

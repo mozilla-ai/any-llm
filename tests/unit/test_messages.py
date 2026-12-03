@@ -316,6 +316,29 @@ async def test_amessages_rejects_inference_geo_for_unsupported_provider(
 
 
 @pytest.mark.asyncio
+async def test_amessages_sends_a_bridged_thinking_signature_to_no_provider() -> None:
+    """A provider gets the empty signature the bridge's own marker stands for, never the marker."""
+    from any_llm.utils.messages_compat import BRIDGED_THINKING_SIGNATURE
+
+    provider = AnyLLM.create("anthropic", api_key="test-key")
+    thinking = {"type": "thinking", "thinking": "Look it up first.", "signature": BRIDGED_THINKING_SIGNATURE}
+
+    with patch.object(provider, "_amessages", new=AsyncMock()) as mock_amessages:
+        await provider.amessages(
+            model="claude-opus-5",
+            messages=[
+                {"role": "user", "content": "Weather in Paris?"},
+                {"role": "assistant", "content": [thinking, {"type": "text", "text": "Sunny."}]},
+                {"role": "user", "content": "Thanks"},
+            ],
+            max_tokens=100,
+        )
+
+    sent = mock_amessages.call_args.args[0].messages[1]["content"][0]
+    assert sent == {**thinking, "signature": ""}
+
+
+@pytest.mark.asyncio
 async def test_amessages_rejects_timeout_for_unsupported_provider() -> None:
     """The bridged messages path routes timeout through the same capability check as completions."""
     pytest.importorskip("ollama")
