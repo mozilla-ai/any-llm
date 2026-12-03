@@ -834,15 +834,36 @@ def _convert_tool_result_content(message: dict[str, Any]) -> dict[str, Any] | No
     return {"toolResult": {"toolUseId": tool_call_id, "content": content}}
 
 
+def _convert_assistant_content(content: Any) -> list[dict[str, Any]]:
+    """Convert an assistant message's string or content parts into Bedrock text blocks.
+
+    OpenAI lets assistant content be a list of ``text`` and ``refusal`` parts instead of a string.
+    A refusal is what the model said, so it is replayed as text. Empty text is left out, since
+    Converse refuses a blank text block.
+    """
+    if isinstance(content, str):
+        return [{"text": content}] if content else []
+    if not isinstance(content, list):
+        return []
+
+    blocks = []
+    for part in content:
+        part_type = part.get("type") if isinstance(part, dict) else None
+        if part_type not in ("text", "refusal"):
+            msg = "assistant content"
+            raise UnsupportedParameterError(msg, "bedrock", "Assistant messages only accept text and refusal parts.")
+        text = part.get(part_type)
+        if isinstance(text, str) and text:
+            blocks.append({"text": text})
+    return blocks
+
+
 def _convert_assistant(message: dict[str, Any]) -> dict[str, Any] | None:
     """Convert OpenAI assistant format to AWS Bedrock format."""
     if message["role"] != "assistant":
         return None
 
-    content = []
-
-    if message.get("content"):
-        content.append({"text": message["content"]})
+    content = _convert_assistant_content(message.get("content"))
 
     if message.get("tool_calls"):
         for tool_call in message["tool_calls"]:

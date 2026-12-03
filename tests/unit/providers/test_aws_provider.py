@@ -2867,6 +2867,56 @@ def test_convert_messages_sends_tool_result_text_parts_as_text_blocks() -> None:
 
 
 @pytest.mark.parametrize(
+    "tool_calls", [None, [{"id": "t1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]]
+)
+def test_convert_params_sends_assistant_text_parts_as_text_blocks(tool_calls: list[dict[str, Any]] | None) -> None:
+    """OpenAI lets an assistant message carry a list of text parts instead of a string."""
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": [
+            {"type": "text", "text": "Let me check."},
+            {"type": "text", "text": ""},
+            {"type": "refusal", "refusal": "I can't share that part."},
+        ],
+    }
+    if tool_calls:
+        assistant["tool_calls"] = tool_calls
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "hi"}, assistant, {"role": "user", "content": "ok"}]
+    if tool_calls:
+        messages.insert(2, {"role": "tool", "tool_call_id": "t1", "content": "done"})
+
+    result = _convert_params(CompletionParams(model_id="anthropic.claude-sonnet-4", messages=messages), {})
+
+    expected: list[dict[str, Any]] = [{"text": "Let me check."}, {"text": "I can't share that part."}]
+    if tool_calls:
+        expected.append({"toolUse": {"toolUseId": "t1", "name": "f", "input": {}}})
+    assert result["messages"][1] == {"role": "assistant", "content": expected}
+    _validate_converse(result)
+
+
+def test_convert_params_sends_cache_point_after_assistant_text_parts() -> None:
+    """docs/caching.md puts a breakpoint on a content part, which an assistant turn can carry too."""
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [{"type": "text", "text": "Hello!", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "and now?"},
+    ]
+    result = _convert_params(CompletionParams(model_id="anthropic.claude-sonnet-4", messages=messages), {})
+
+    assert result["messages"][1]["content"] == [{"text": "Hello!"}, {"cachePoint": {"type": "default"}}]
+    _validate_converse(result)
+
+
+def test_convert_messages_refuses_assistant_part_that_is_not_text() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]},
+    ]
+    with pytest.raises(UnsupportedParameterError, match="assistant content"):
+        _convert_messages(messages)
+
+
+@pytest.mark.parametrize(
     ("content", "expected"),
     [
         ('{"temp": 18}', [{"json": {"temp": 18}}]),
