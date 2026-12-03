@@ -326,6 +326,24 @@ def _convert_file_to_part(block: dict[str, Any], provider_name: str) -> types.Pa
     return types.Part.from_uri(file_uri=file_data, mime_type=guessed_type or "application/octet-stream")
 
 
+def _convert_embedding_input(element: str | list[dict[str, Any]], provider_name: str) -> types.Content:
+    """Turn one embedding input (text, or content parts to fuse into one vector) into one Content."""
+    if isinstance(element, str):
+        return types.Content(parts=[types.Part(text=element)])
+    parts: list[types.Part] = []
+    for block in element:
+        block_type = block.get("type")
+        if block_type == "text":
+            parts.append(types.Part(text=block.get("text", "")))
+        elif block_type == "image_url":
+            parts.append(_convert_image_url_to_part(block, provider_name))
+        elif block_type == "input_audio":
+            parts.append(_convert_input_audio_to_part(block, provider_name))
+        else:
+            parts.append(_convert_file_to_part(block, provider_name))
+    return types.Content(parts=parts)
+
+
 def _is_decodable_signature(signature: str) -> bool:
     """Return True if *signature* is base64 the google-genai SDK can decode.
 
