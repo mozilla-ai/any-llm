@@ -841,15 +841,61 @@ def _convert_tool_result_content(message: dict[str, Any]) -> dict[str, Any] | No
     return {"toolResult": {"toolUseId": tool_call_id, "content": content}}
 
 
+def _convert_assistant_content(content: Any) -> list[dict[str, Any]]:
+    """Convert an assistant message's string or content parts into Bedrock text blocks.
+
+    OpenAI lets assistant content be a list of ``text`` and ``refusal`` parts instead of a string.
+    A refusal is what the model said, so it is replayed as text. Empty text is left out, since
+    Converse refuses a blank text block. A shape that cannot be replayed is refused rather than
+    dropped: the turn would leave the prompt without a word, and the user turns around it merge.
+
+    Raises:
+        InvalidRequestError: If the content is neither a string nor a list of parts, or a part's
+            text is not a string.
+        UnsupportedParameterError: If a part is neither text nor refusal.
+    """
+    if content is None:
+        return []
+    if isinstance(content, str):
+        return [{"text": content}] if content else []
+    if not isinstance(content, list):
+        msg = "Assistant message content must be a string or a list of text and refusal parts."
+        raise InvalidRequestError(msg, provider_name="bedrock")
+
+    blocks = []
+    for part in content:
+        if not isinstance(part, dict):
+            msg = "Assistant message content parts must be text or refusal objects."
+            raise InvalidRequestError(msg, provider_name="bedrock")
+        part_type = part.get("type")
+        if part_type not in ("text", "refusal"):
+            msg = "assistant content"
+            raise UnsupportedParameterError(msg, "bedrock", "Assistant messages only accept text and refusal parts.")
+        text = part.get(part_type)
+        if not isinstance(text, str):
+            msg = f"Assistant message {part_type} content must be a string."
+            raise InvalidRequestError(msg, provider_name="bedrock")
+        # Bedrock's ContentBlock.text has a minimum length of 1.
+        if text:
+            blocks.append({"text": text})
+    return blocks
+
+
 def _convert_assistant(message: dict[str, Any]) -> dict[str, Any] | None:
     """Convert OpenAI assistant format to AWS Bedrock format."""
     if message["role"] != "assistant":
         return None
 
-    content = []
+    content = _convert_assistant_content(message.get("content"))
 
-    if message.get("content"):
-        content.append({"text": message["content"]})
+    # Chat Completions carries a refusal in its own field, beside the refusal parts the list form holds.
+    refusal = message.get("refusal")
+    if refusal is not None:
+        if not isinstance(refusal, str):
+            msg = "Assistant message refusal must be a string."
+            raise InvalidRequestError(msg, provider_name="bedrock")
+        if refusal:
+            content.append({"text": refusal})
 
     if message.get("tool_calls"):
         for tool_call in message["tool_calls"]:
