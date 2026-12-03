@@ -89,19 +89,24 @@ def _convert_mistral_streaming_tool_calls_to_any_llm(
     any_llm_tool_calls = []
     for tool_call in tool_calls:
         index = tool_call.index if tool_call.index is not None else 0
+        arguments = _serialize_mistral_tool_arguments(tool_call.function.arguments)
 
-        if not tool_call.id or not tool_call.function or not tool_call.function.name:
+        if tool_call.id and tool_call.function.name:
+            openai_tool_call = ChoiceDeltaToolCall(
+                index=index,
+                id=tool_call.id,
+                type="function",
+                function=ChoiceDeltaToolCallFunction(name=tool_call.function.name, arguments=arguments),
+            )
+        elif arguments:
+            # Models Mistral hosts from other vendors (DeepSeek, for one) stream a call the way
+            # OpenAI does: its id and name on the first delta, then argument fragments that the
+            # SDK fills with id=None and name="". Clients join those fragments by index.
+            openai_tool_call = ChoiceDeltaToolCall(
+                index=index, function=ChoiceDeltaToolCallFunction(arguments=arguments)
+            )
+        else:
             continue
-
-        openai_tool_call = ChoiceDeltaToolCall(
-            index=index,
-            id=tool_call.id,
-            type="function",
-            function=ChoiceDeltaToolCallFunction(
-                name=tool_call.function.name,
-                arguments=_serialize_mistral_tool_arguments(tool_call.function.arguments),
-            ),
-        )
         any_llm_tool_calls.append(openai_tool_call)
 
     return any_llm_tool_calls
