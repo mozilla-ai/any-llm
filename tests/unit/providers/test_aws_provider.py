@@ -2130,7 +2130,7 @@ def test_convert_params_ergo_sends_reasoning_effort_as_its_own_field(model_id: s
         {},
     )
 
-    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": effort}}
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": effort, "summary": "auto"}}
     _validate_converse(result)
 
 
@@ -2160,7 +2160,56 @@ def test_convert_params_ergo_keeps_an_additional_field_the_caller_sent() -> None
         {"additionalModelRequestFields": {"top_k": 5}},
     )
 
-    assert result["additionalModelRequestFields"] == {"top_k": 5, "reasoning": {"effort": "medium"}}
+    assert result["additionalModelRequestFields"] == {
+        "top_k": 5,
+        "reasoning": {"effort": "medium", "summary": "auto"},
+    }
+
+
+def test_convert_params_ergo_asks_for_a_reasoning_summary_beside_an_effort() -> None:
+    """Ergo returns its reasoning encrypted unless a summary is asked for, so an effort asks for one."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="medium",
+        ),
+        {},
+    )
+
+    assert result["additionalModelRequestFields"]["reasoning"] == {"effort": "medium", "summary": "auto"}
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_keeps_the_summary_a_caller_asked_for() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="low",
+        ),
+        {"additionalModelRequestFields": {"reasoning": {"summary": "detailed"}}},
+    )
+
+    assert result["additionalModelRequestFields"]["reasoning"] == {"effort": "low", "summary": "detailed"}
+
+
+def test_convert_params_ergo_merges_the_reasoning_a_caller_sent() -> None:
+    """A caller's own reasoning keys survive, and the parameter wins on effort, the documented knob."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="low",
+        ),
+        {"additionalModelRequestFields": {"reasoning": {"effort": "high", "verbosity": "terse"}}},
+    )
+
+    assert result["additionalModelRequestFields"]["reasoning"] == {
+        "effort": "low",
+        "verbosity": "terse",
+        "summary": "auto",
+    }
 
 
 def test_convert_params_ergo_keeps_a_forced_tool_with_reasoning_effort() -> None:
@@ -2177,7 +2226,7 @@ def test_convert_params_ergo_keeps_a_forced_tool_with_reasoning_effort() -> None
     )
 
     assert result["toolConfig"]["toolChoice"] == {"any": {}}
-    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": "low"}}
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": "low", "summary": "auto"}}
 
 
 def test_convert_params_ergo_refuses_an_effort_it_has_no_level_for() -> None:

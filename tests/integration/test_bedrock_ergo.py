@@ -1,7 +1,4 @@
-import asyncio
 import json
-import os
-import warnings
 from typing import Any
 
 import pytest
@@ -10,7 +7,7 @@ from pydantic import BaseModel
 from any_llm import AnyLLM
 from any_llm.constants import LLMProvider
 from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
-from any_llm.types.completion import ChatCompletion, ChatCompletionMessage
+from any_llm.types.completion import ChatCompletion
 from any_llm.types.messages import MessageResponse, TextBlock
 from tests.constants import EXPECTED_PROVIDERS
 
@@ -87,6 +84,37 @@ async def test_ergo_streams_with_reasoning_effort(
 
     content = "".join([chunk.choices[0].delta.content or "" async for chunk in stream if chunk.choices])
     assert "4" in content
+
+
+async def test_ergo_returns_its_reasoning_text(
+    provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]
+) -> None:
+    """Ergo hands its reasoning back encrypted unless a summary is asked for, so an effort asks for one."""
+    result = await _client(provider, provider_client_config).acompletion(
+        model=ERGO_MODEL,
+        messages=[{"role": "user", "content": "What is 17 * 23? Think it through, then answer with the number."}],
+        reasoning_effort="low",
+        max_tokens=8192,
+    )
+
+    reasoning = result.choices[0].message.reasoning
+    assert reasoning is not None
+    assert reasoning.content
+
+
+async def test_ergo_streams_its_reasoning_text(
+    provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]
+) -> None:
+    stream = await _client(provider, provider_client_config).acompletion(
+        model=ERGO_MODEL,
+        messages=[{"role": "user", "content": "What is 17 * 23? Think it through, then answer with the number."}],
+        reasoning_effort="low",
+        max_tokens=8192,
+        stream=True,
+    )
+
+    deltas = [chunk.choices[0].delta.reasoning async for chunk in stream if chunk.choices]
+    assert "".join(delta.content for delta in deltas if delta)
 
 
 async def test_ergo_takes_output_config_effort_through_the_messages_api(
@@ -238,149 +266,3 @@ async def test_ergo_answers_fields_named_after_schema_keywords(
 
     parsed = json.loads(result.choices[0].message.content or "")
     assert set(parsed) == {"properties", "additionalProperties"}
-
-
-# Temporary probe for the open question of whether Ergo can be asked for summarized reasoning,
-# and whether a multi-turn request has to carry its reasoning blocks back. It warns with the
-# report, so a run that finds the field passes and still shows which field it was, and it asserts
-# the capability the model card advertises. Delete it once the answer is in.
-ERGO_PROBE_PROMPT = "What is 17 * 23? Think it through, then answer with the number only."
-
-ERGO_PROBE_FIELDS: list[tuple[str, dict[str, Any]]] = [
-    ("no extra fields", {}),
-    ("reasoning.effort only", {"reasoning": {"effort": "low"}}),
-    ("reasoning.summary=auto", {"reasoning": {"effort": "low", "summary": "auto"}}),
-    ("reasoning.summary=concise", {"reasoning": {"effort": "low", "summary": "concise"}}),
-    ("reasoning.summary=detailed", {"reasoning": {"effort": "low", "summary": "detailed"}}),
-    ("reasoning.summary without effort", {"reasoning": {"summary": "auto"}}),
-    ("reasoning.generate_summary", {"reasoning": {"effort": "low", "generate_summary": True}}),
-    ("reasoning_summary=auto", {"reasoning_summary": "auto"}),
-    ("thinking.display=summarized", {"thinking": {"type": "adaptive", "display": "summarized"}}),
-]
-
-
-def _describe_ergo_content(content: list[dict[str, Any]]) -> str:
-    """Render the block shapes of a Converse answer, which is what the probe is reading."""
-    parts: list[str] = []
-    for block in content:
-        if "reasoningContent" in block:
-            reasoning = block["reasoningContent"]
-            reasoning_text = reasoning.get("reasoningText") or {}
-            text = reasoning_text.get("text") or ""
-            signature = reasoning_text.get("signature") or ""
-            redacted = reasoning.get("redactedContent") or b""
-            parts.append(
-                f"reasoning(text={len(text)} chars, signature={len(signature)} chars, redacted={len(redacted)} B)"
-            )
-        elif "text" in block:
-            parts.append(f"text({len(block['text'])} chars)")
-        else:
-            parts.append("/".join(block))
-    return ", ".join(parts) or "no content blocks"
-
-
-def _ergo_converse(runtime: Any, **extra: Any) -> dict[str, Any]:
-    response: dict[str, Any] = runtime.converse(
-        modelId=ERGO_MODEL,
-        messages=[{"role": "user", "content": [{"text": ERGO_PROBE_PROMPT}]}],
-        inferenceConfig={"maxTokens": 8192},
-        **extra,
-    )
-    return response
-
-
-def _ergo_probe_runtime() -> Any:
-    if not os.getenv("AWS_BEARER_TOKEN_BEDROCK"):
-        pytest.skip("Bedrock bearer token missing")
-
-    from any_llm.providers.bedrock.bedrock import BedrockProvider
-
-    return BedrockProvider(region_name="us-east-1").client
-
-
-async def test_ergo_reasoning_probe_report(
-    provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]
-) -> None:
-    """Temporary diagnostic: fails with a report of what Ergo's reasoning blocks carry."""
-    runtime = _ergo_probe_runtime()
-    findings: list[str] = ["Ergo reasoning probe"]
-
-    baseline: list[dict[str, Any]] = []
-    winners: list[str] = []
-    for name, fields in ERGO_PROBE_FIELDS:
-        extra: dict[str, Any] = {"additionalModelRequestFields": fields} if fields else {}
-        try:
-            response = await asyncio.to_thread(_ergo_converse, runtime, **extra)
-        except Exception as exc:
-            findings.append(f"{name}: refused -> {exc}")
-            continue
-        content = response["output"]["message"]["content"]
-        findings.append(f"{name}: {_describe_ergo_content(content)}")
-        if name == "no extra fields":
-            baseline = content
-        elif any((block.get("reasoningContent", {}).get("reasoningText") or {}).get("text") for block in content):
-            winners.append(name)
-
-    follow_up = {"role": "user", "content": [{"text": "Reply with the first number only."}]}
-    replayed = [
-        ("replay with reasoning blocks", baseline),
-        ("replay without reasoning blocks", [block for block in baseline if "reasoningContent" not in block]),
-    ]
-    for label, assistant_content in replayed:
-        try:
-            response = await asyncio.to_thread(
-                runtime.converse,
-                modelId=ERGO_MODEL,
-                messages=[
-                    {"role": "user", "content": [{"text": ERGO_PROBE_PROMPT}]},
-                    {"role": "assistant", "content": assistant_content},
-                    follow_up,
-                ],
-                inferenceConfig={"maxTokens": 8192},
-            )
-        except Exception as exc:
-            findings.append(f"{label}: refused -> {exc}")
-            continue
-        findings.append(f"{label}: accepted -> {_describe_ergo_content(response['output']['message']['content'])}")
-
-    llm = _client(provider, provider_client_config)
-    tool = {
-        "type": "function",
-        "function": {
-            "name": "get_weather",
-            "description": "Return the weather for a city.",
-            "parameters": {
-                "type": "object",
-                "properties": {"city": {"type": "string"}},
-                "required": ["city"],
-            },
-        },
-    }
-    messages: list[dict[str, Any] | ChatCompletionMessage] = [
-        {"role": "user", "content": "What's the weather in Seattle? Use the tool."}
-    ]
-    try:
-        first = await llm.acompletion(
-            model=ERGO_MODEL, messages=messages, tools=[tool], reasoning_effort="low", max_tokens=8192
-        )
-        first_message = first.choices[0].message
-        findings.append(
-            "tool loop turn 1: "
-            f"content={len(first_message.content or '')} chars, "
-            f"reasoning={len(first_message.reasoning.content) if first_message.reasoning else 0} chars, "
-            f"tool_calls={len(first_message.tool_calls or [])}"
-        )
-        if first_message.tool_calls:
-            messages.append(first_message)
-            messages.append(
-                {"role": "tool", "tool_call_id": first_message.tool_calls[0].id, "content": '{"temp_c": 12}'}
-            )
-            second = await llm.acompletion(
-                model=ERGO_MODEL, messages=messages, tools=[tool], reasoning_effort="low", max_tokens=8192
-            )
-            findings.append(f"tool loop turn 2: accepted -> {second.choices[0].message.content!r}")
-    except Exception as exc:
-        findings.append(f"tool loop: refused -> {exc}")
-
-    warnings.warn("\n".join(findings), UserWarning, stacklevel=1)
-    assert winners, "no request field made Ergo return summarized reasoning; see the warnings summary"
