@@ -7,7 +7,7 @@ import httpx
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import ProviderError, UnsupportedParameterError
 
 from .utils import (
     FORWARDED_EVENTS,
@@ -139,6 +139,9 @@ class LinerProvider(AnyLLM):
                 response.raise_for_status()
             chunk_id = self._response_id(response)
             first = True
+            # Liner sends the finish_reason only on its "finish" event, so a stream cut before it is incomplete.
+            started: set[int] = set()
+            finished: set[int] = set()
             async for line in response.aiter_lines():
                 event = _parse_event(line)
                 if event is None:
@@ -146,8 +149,19 @@ class LinerProvider(AnyLLM):
                 _raise_if_error_event(event)
                 if event.get("type") not in FORWARDED_EVENTS:
                     continue
-                yield self._convert_completion_chunk_response(event, model=model, chunk_id=chunk_id, first=first)
+                converted = self._convert_completion_chunk_response(event, model=model, chunk_id=chunk_id, first=first)
+                for choice in converted.choices:
+                    started.add(choice.index)
+                    if choice.finish_reason is not None:
+                        finished.add(choice.index)
+                yield converted
                 first = False
+            if unfinished := started - finished:
+                msg = (
+                    "The stream ended before the provider sent a finish_reason for choice(s) "
+                    f"{sorted(unfinished)}; the response is incomplete."
+                )
+                raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
 
     @override
     async def _acompletion(

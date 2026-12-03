@@ -629,7 +629,7 @@ def test_deepseek_forwards_supported_tool_choice_when_thinking_effectively_enabl
 def test_deepseek_rejects_forced_tool_choice_when_thinking_effectively_enabled(
     reasoning_effort: ReasoningEffort | None, tool_choice: str | dict[str, Any]
 ) -> None:
-    """DeepSeek thinking rejects required and named-function choices; refuse before sending."""
+    """DeepSeek thinking does not force required or named-function choices; refuse before sending."""
     params = CompletionParams(
         model_id="deepseek-v4-flash",
         messages=[{"role": "user", "content": "hi"}],

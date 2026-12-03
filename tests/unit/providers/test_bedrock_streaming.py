@@ -10,7 +10,7 @@ import pytest
 from botocore.exceptions import EventStreamError
 from typing_extensions import override
 
-from any_llm.exceptions import RateLimitError
+from any_llm.exceptions import ProviderError, RateLimitError
 from any_llm.providers.bedrock import BedrockProvider
 from any_llm.types.completion import ChatCompletionChunk
 
@@ -78,6 +78,9 @@ class _FakeEventStream:
 
 def _text(text: str) -> dict[str, Any]:
     return {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": text}}}
+
+
+_STOP = {"messageStop": {"stopReason": "end_turn"}}
 
 
 async def _open_stream(
@@ -152,7 +155,7 @@ async def _busy_single_worker_executor() -> AsyncIterator[tuple[_CountingExecuto
 
 @pytest.mark.asyncio
 async def test_converse_stream_reads_each_event_off_the_event_loop_on_demand() -> None:
-    event_stream = _FakeEventStream([_text("first"), _text("second")])
+    event_stream = _FakeEventStream([_text("first"), _text("second"), _STOP])
     stream = await _open_stream(event_stream)
 
     assert event_stream.read_threads == []
@@ -162,7 +165,7 @@ async def test_converse_stream_reads_each_event_off_the_event_loop_on_demand() -
     assert event_stream.read_threads[0] != threading.get_ident()
 
     rest = [chunk async for chunk in stream]
-    assert [chunk.choices[0].delta.content for chunk in rest] == ["second"]
+    assert [chunk.choices[0].delta.content for chunk in rest] == ["second", None]
     assert event_stream.close_count == 1
     assert not event_stream.closed_while_reading
 
@@ -177,6 +180,7 @@ async def test_converse_stream_keeps_tool_indices_and_skips_unknown_events() -> 
             {"contentBlockDelta": {"contentBlockIndex": 3, "delta": {"toolUse": {"input": "{}"}}}},
             {"contentBlockStart": {"contentBlockIndex": 7, "start": {"toolUse": {"toolUseId": "b", "name": "two"}}}},
             {"contentBlockDelta": {"contentBlockIndex": 7, "delta": {"toolUse": {"input": '{"x":1}'}}}},
+            _STOP,
         ]
     )
     stream = await _open_stream(event_stream)
@@ -233,6 +237,34 @@ async def test_converse_stream_reports_usage_on_a_chunk_with_no_choices() -> Non
 
 
 @pytest.mark.asyncio
+async def test_converse_stream_raises_when_it_ends_before_message_stop() -> None:
+    event_stream = _FakeEventStream([{"messageStart": {"role": "assistant"}}, _text("Hi")])
+    stream = await _open_stream(event_stream)
+
+    assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["", "Hi"]
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await anext(stream)
+    assert event_stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "events",
+    [
+        [_text("Hi"), _STOP],
+        [_text("Hi"), _STOP, _text("Hi")],
+        [_text("Hi"), _STOP, {"metadata": {"usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}}}],
+        [],
+    ],
+    ids=["finished", "choice-repeated-after-finish", "trailing-usage-only", "empty"],
+)
+async def test_converse_stream_ends_normally(events: list[dict[str, Any]]) -> None:
+    stream = await _open_stream(_FakeEventStream(events))
+
+    assert len([chunk async for chunk in stream]) == len(events)
+
+
+@pytest.mark.asyncio
 async def test_converse_stream_error_is_converted_and_closes_the_stream() -> None:
     error = EventStreamError(  # type: ignore[no-untyped-call]
         {"Error": {"Code": "ThrottlingException", "Message": "Too many requests"}}, "ConverseStream"
@@ -256,6 +288,8 @@ async def test_converse_stream_closed_early_closes_the_bedrock_stream() -> None:
     stream = BedrockProvider._stream_converse(event_stream, MODEL, "req-1")
     await anext(stream)
     await stream.aclose()
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
 
     assert len(event_stream.read_threads) == 1
     assert event_stream.close_count == 1
@@ -480,7 +514,7 @@ async def test_converse_stream_does_not_block_the_event_loop() -> None:
 
 
 def test_converse_sync_stream_closes_the_bedrock_stream() -> None:
-    event_stream = _FakeEventStream([_text("first"), _text("second")])
+    event_stream = _FakeEventStream([_text("first"), _text("second"), _STOP])
     client = Mock()
     client.converse_stream.return_value = {"stream": event_stream}
 
@@ -489,6 +523,6 @@ def test_converse_sync_stream_closes_the_bedrock_stream() -> None:
     )
     chunks = list(stream)
 
-    assert [chunk.choices[0].delta.content for chunk in chunks] == ["first", "second"]
+    assert [chunk.choices[0].delta.content for chunk in chunks] == ["first", "second", None]
     assert event_stream.close_count == 1
     assert not event_stream.closed_while_reading

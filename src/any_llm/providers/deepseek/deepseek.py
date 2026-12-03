@@ -132,9 +132,10 @@ class DeepseekProvider(BaseOpenAIProvider):
         normalized ``auto`` sentinel leave both controls absent. An explicit ``none`` uses the
         provider's thinking toggle. Caller-supplied ``extra_body`` values take precedence.
 
-        When thinking is enabled, DeepSeek rejects forced tool choices (``required`` or a
-        named function) with HTTP 400. Raise ``InvalidRequestError`` for these choices after
-        resolving caller ``extra_body.thinking`` overrides. ``auto`` and ``none`` are forwarded
+        When thinking is enabled, DeepSeek accepts forced tool choices (``required`` or a
+        named function) but does not force the tool call. Raise ``InvalidRequestError`` for
+        these choices after resolving caller ``extra_body.thinking`` overrides, so a forced
+        choice never turns into ``auto`` without notice. ``auto`` and ``none`` are forwarded
         unchanged, as are all tool choices when thinking is disabled.
         """
         converted_params = BaseOpenAIProvider._convert_completion_params(params, **kwargs)
@@ -186,7 +187,7 @@ class DeepseekProvider(BaseOpenAIProvider):
             if thinking_effectively_enabled and forced_tool_choice:
                 msg = (
                     f"tool_choice={tool_choice!r} is not supported while DeepSeek thinking is enabled; "
-                    "DeepSeek returns HTTP 400 for required or named-function tool choices in thinking mode. "
+                    "DeepSeek does not force required or named-function tool choices in thinking mode. "
                     "Disable thinking (extra_body={'thinking': {'type': 'disabled'}}) or use "
                     "tool_choice='auto' or 'none'."
                 )

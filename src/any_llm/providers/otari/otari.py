@@ -397,8 +397,23 @@ class OtariProvider(BaseOpenAIProvider):
         if hasattr(response, "__aiter__"):
 
             async def _chunk_iterator() -> AsyncIterator[ChatCompletionChunk]:
+                # A choice that started must get a finish_reason. One that has it stays finished, even if a
+                # later usage chunk repeats it without one; a stream that sent no choices ends normally.
+                started: set[int] = set()
+                finished: set[int] = set()
                 async for chunk in response:
-                    yield self._convert_completion_chunk_response(_as_plain_dict(chunk))
+                    converted = self._convert_completion_chunk_response(_as_plain_dict(chunk))
+                    for choice in converted.choices:
+                        started.add(choice.index)
+                        if choice.finish_reason is not None:
+                            finished.add(choice.index)
+                    yield converted
+                if unfinished := started - finished:
+                    msg = (
+                        "The stream ended before the provider sent a finish_reason for choice(s) "
+                        f"{sorted(unfinished)}; the response is incomplete."
+                    )
+                    raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
 
             return _chunk_iterator()
         completion = self._convert_completion_response(_as_plain_dict(response))

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
+from any_llm.exceptions import ProviderError
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -176,8 +177,23 @@ class HuggingfaceProvider(AnyLLM):
         response: AsyncIterator[HuggingFaceChatCompletionStreamOutput] = await self.client.chat_completion(**kwargs)
 
         async def chunk_iterator() -> AsyncIterator[ChatCompletionChunk]:
+            # A choice that started must get a finish_reason. One that has it stays finished, even if a
+            # later usage chunk repeats it without one; a stream that sent no choices ends normally.
+            started: set[int] = set()
+            finished: set[int] = set()
             async for chunk in response:
-                yield self._convert_completion_chunk_response(chunk)
+                converted = self._convert_completion_chunk_response(chunk)
+                for choice in converted.choices:
+                    started.add(choice.index)
+                    if choice.finish_reason is not None:
+                        finished.add(choice.index)
+                yield converted
+            if unfinished := started - finished:
+                msg = (
+                    "The stream ended before the provider sent a finish_reason for choice(s) "
+                    f"{sorted(unfinished)}; the response is incomplete."
+                )
+                raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
 
         async for chunk in wrap_chunks_with_xml_reasoning(chunk_iterator()):
             yield chunk

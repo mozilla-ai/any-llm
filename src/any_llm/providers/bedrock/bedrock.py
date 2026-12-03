@@ -17,6 +17,7 @@ from any_llm.exceptions import (
     BatchNotCompleteError,
     InvalidRequestError,
     MissingApiKeyError,
+    ProviderError,
     UnsupportedParameterError,
 )
 from any_llm.logging import logger
@@ -306,6 +307,8 @@ class _ConverseAsyncStream(AsyncIterator[ChatCompletionChunk]):
         self._tool_index_map: dict[int, int] = {}
         self._created = int(time())
         self._gate = asyncio.Lock()
+        self._started: set[int] = set()
+        self._finished: set[int] = set()
         # Retained so a cancelled ``aclose`` cannot drop a queued ``close_raw``, and so a later
         # ``aclose`` can wait for the close that is already underway.
         self._close_task: asyncio.Task[None] | None = None
@@ -327,11 +330,22 @@ class _ConverseAsyncStream(AsyncIterator[ChatCompletionChunk]):
         while True:
             item = await asyncio.to_thread(self._events.blocking_next)
             if item is _END:
+                unfinished = self._started - self._finished if self._close_task is None else set()
+                if unfinished:
+                    msg = (
+                        "The stream ended before the provider sent a finish_reason for choice(s) "
+                        f"{sorted(unfinished)}; the response is incomplete."
+                    )
+                    raise ProviderError(msg, provider_name=BedrockProvider.PROVIDER_NAME)
                 raise StopAsyncIteration
             chunk = _create_openai_chunk_from_aws_chunk(
                 item, self._model_id, self._tool_index_map, self._response_id, self._created
             )
             if chunk is not None:
+                for choice in chunk.choices:
+                    self._started.add(choice.index)
+                    if choice.finish_reason is not None:
+                        self._finished.add(choice.index)
                 return chunk
 
     async def aclose(self) -> None:
