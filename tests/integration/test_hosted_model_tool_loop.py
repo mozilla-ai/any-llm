@@ -63,7 +63,8 @@ async def test_streamed_chat_tool_loop(
     )
     assert isinstance(stream, AsyncIterator)
     turn = (await aaccumulate_chunks(stream)).choices[0].message
-    assert turn.reasoning and turn.reasoning.content, "Expected the reasoning the request asked for"
+    assert turn.reasoning is not None, "Expected the reasoning the request asked for"
+    assert turn.reasoning.content
     assert turn.tool_calls, "Expected the model to call get_weather"
     call = turn.tool_calls[0]
     assert isinstance(call, ChatCompletionMessageFunctionToolCall)
