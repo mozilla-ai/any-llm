@@ -11,6 +11,7 @@ from google.genai import types
 from google.genai.errors import ClientError
 
 from any_llm import AnyLLM
+from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
 from any_llm.providers.vertexai import VertexaiProvider
 
 if TYPE_CHECKING:
@@ -115,3 +116,86 @@ def test_vertex_embedding_keeps_original_contents(inputs: str | list[str]) -> No
     converted = VertexaiProvider._convert_embedding_params(inputs, config=config)
     assert converted["contents"] is inputs
     assert converted["config"] is config
+
+
+_IMAGE_B64 = base64.b64encode(b"\x89PNG fake image bytes").decode()
+_AUDIO_B64 = base64.b64encode(b"RIFF fake audio bytes").decode()
+_VIDEO_B64 = base64.b64encode(b"fake video bytes").decode()
+
+
+async def _embed_requests(inputs: list[Any]) -> tuple[list[dict[str, Any]], Any]:
+    """Send ``inputs`` through the real SDK and return the wire requests and the response."""
+    requests: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.extend(body["requests"])
+        return httpx.Response(200, json={"embeddings": [{"values": [float(i), 0.5]} for i in range(len(requests))]})
+
+    async with _gemini_provider(handler) as provider:
+        result = await provider.aembedding(model="gemini-embedding-2", inputs=inputs)
+    return requests, result
+
+
+@pytest.mark.asyncio
+async def test_gemini_embedding_image_part_reaches_wire_as_inline_data() -> None:
+    image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_IMAGE_B64}"}}
+    requests, result = await _embed_requests([[image]])
+
+    assert [r["content"]["parts"] for r in requests] == [
+        [{"inline_data": {"mime_type": "image/png", "data": _IMAGE_B64}}]
+    ]
+    assert [entry.index for entry in result.data] == [0]
+
+
+@pytest.mark.asyncio
+async def test_gemini_embedding_mixed_inputs_give_one_vector_per_element() -> None:
+    image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_IMAGE_B64}"}}
+    audio = {"type": "input_audio", "input_audio": {"data": _AUDIO_B64, "format": "wav"}}
+    video = {"type": "file", "file": {"file_data": f"data:video/mp4;base64,{_VIDEO_B64}"}}
+    fused = [{"type": "text", "text": "front camera, rain"}, image]
+    requests, result = await _embed_requests(["a red car", [image], [audio], [video], fused])
+
+    parts = [r["content"]["parts"] for r in requests]
+    assert parts[0] == [{"text": "a red car"}]
+    assert parts[1][0]["inline_data"]["mime_type"] == "image/png"
+    assert parts[2][0]["inline_data"]["mime_type"] == "audio/wav"
+    assert parts[3][0]["inline_data"]["mime_type"] == "video/mp4"
+    assert [p.get("text") or p["inline_data"]["mime_type"] for p in parts[4]] == ["front camera, rain", "image/png"]
+    assert [entry.index for entry in result.data] == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.asyncio
+async def test_gemini_embedding_invalid_image_part_is_rejected_before_http() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail(f"An invalid part must not make a request: {request.url}")
+
+    no_url: Any = {"type": "image_url", "image_url": {}}
+    async with _gemini_provider(handler) as provider:
+        with pytest.raises(InvalidRequestError, match=r"image_url\.url is required"):
+            await provider.aembedding(model="gemini-embedding-2", inputs=[[no_url]])
+
+
+@pytest.mark.asyncio
+async def test_gemini_embedding_rejects_bare_part_and_unknown_part_type() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail(f"Invalid inputs must not make a request: {request.url}")
+
+    async with _gemini_provider(handler) as provider:
+        bare: Any = {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}}
+        unknown: Any = {"type": "video_url"}
+        with pytest.raises(InvalidRequestError, match=r"inputs\[0\] must be a string or a list"):
+            await provider.aembedding(model="gemini-embedding-2", inputs=[bare])
+        with pytest.raises(InvalidRequestError, match="unknown type 'video_url'"):
+            await provider.aembedding(model="gemini-embedding-2", inputs=[[unknown]])
+
+
+@pytest.mark.asyncio
+async def test_vertex_embedding_rejects_non_text_parts() -> None:
+    from google.auth.credentials import AnonymousCredentials
+
+    credentials = AnonymousCredentials()  # type: ignore[no-untyped-call]
+    provider = AnyLLM.create("vertexai", project="p", location="us-central1", credentials=credentials)
+    image: Any = {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}}
+    with pytest.raises(UnsupportedParameterError, match="plain text only"):
+        await provider.aembedding(model="gemini-embedding-2", inputs=[[image]])

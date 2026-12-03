@@ -16,6 +16,9 @@ class ProviderMetadata(BaseModel):
     reasoning: bool
     completion: bool
     embedding: bool
+    embedding_image: bool = False
+    embedding_audio: bool = False
+    embedding_video: bool = False
     moderation: bool
     responses: bool
     image: bool
