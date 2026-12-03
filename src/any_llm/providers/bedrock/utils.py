@@ -532,10 +532,17 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
             "reasoning_effort": params.reasoning_effort,
         }
     elif reasoning_enabled and ergo:
-        result_kwargs["additionalModelRequestFields"] = {
-            **result_kwargs.get("additionalModelRequestFields", {}),
-            "reasoning": {"effort": params.reasoning_effort},
-        }
+        ergo_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
+        caller_reasoning = ergo_fields.get("reasoning")
+        caller_reasoning = caller_reasoning if isinstance(caller_reasoning, dict) else {}
+        # Ergo reasons by default and hands the reasoning back encrypted as `redactedContent`
+        # unless a summary is asked for. AWS documents `reasoning.summary` for its OpenAI-shaped
+        # models rather than for Ergo, so the default is set here instead of left to callers.
+        # The caller's own keys, `summary` included, survive; the `reasoning_effort` parameter
+        # wins on `effort`, since it is the documented way to set that level.
+        merged_reasoning: dict[str, Any] = {**caller_reasoning, "effort": params.reasoning_effort}
+        merged_reasoning.setdefault("summary", "auto")
+        result_kwargs["additionalModelRequestFields"] = {**ergo_fields, "reasoning": merged_reasoning}
     elif reasoning_enabled:
         additional_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
         reasoning_config: dict[str, Any] = {"type": "enabled"}
