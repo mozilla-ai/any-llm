@@ -434,9 +434,9 @@ async def test_converse_stream_cancel_queued_read_finishes_and_closes_with_no_re
             if not read.done():
                 # A regressed cleanup waits forever for a read that will never run. Wake that
                 # wait so the worker can exit and this failure stays an assertion, not a hang.
-                stream._events._closed.set()
+                read.cancel()
                 await asyncio.wait({read}, timeout=2)
-            await stream.aclose()
+            await asyncio.wait_for(stream.aclose(), timeout=2)
 
 
 @pytest.mark.asyncio
@@ -451,6 +451,7 @@ async def test_converse_stream_cancelled_aclose_still_closes_and_a_later_aclose_
     stream = BedrockProvider._stream_converse(event_stream, MODEL, "req-1")
     async with _busy_single_worker_executor() as (executor, release):
         closing = asyncio.create_task(stream.aclose())
+        again: asyncio.Task[None] | None = None
         try:
             await asyncio.wait_for(executor.second_job.wait(), timeout=2)
             assert executor.submitted == 2
@@ -466,9 +467,14 @@ async def test_converse_stream_cancelled_aclose_still_closes_and_a_later_aclose_
             # The only worker is still inside the test's blocker, so a dropped close cannot have run.
             assert not event_stream.closed
 
-            again = asyncio.create_task(stream.aclose())
-            for _ in range(5):
-                await asyncio.sleep(0)
+            entered = asyncio.Event()
+
+            async def close_again() -> None:
+                entered.set()
+                await stream.aclose()
+
+            again = asyncio.create_task(close_again())
+            await asyncio.wait_for(entered.wait(), timeout=2)
             assert not again.done()
             assert not event_stream.closed
 
@@ -484,10 +490,89 @@ async def test_converse_stream_cancelled_aclose_still_closes_and_a_later_aclose_
             assert event_stream.close_count == 1
         finally:
             release.set()
-            if not closing.done():
-                closing.cancel()
-                await asyncio.wait({closing}, timeout=2)
-            await stream.aclose()
+            for task in (closing, again):
+                if task is not None and not task.done():
+                    task.cancel()
+                    await asyncio.wait({task}, timeout=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("public", [False, True], ids=["provider", "public"])
+async def test_converse_cancelled_close_during_read_closes_once(public: bool) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    event_stream = _FakeEventStream([_text("late")], started=started, release=release)
+    stream = await _open_stream(event_stream) if public else BedrockProvider._stream_converse(event_stream, MODEL, "id")
+    read = asyncio.create_task(_next_chunk(stream))
+    entered = asyncio.Event()
+
+    async def close() -> None:
+        entered.set()
+        await stream.aclose()
+
+    closing: asyncio.Task[None] | None = None
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        closing = asyncio.create_task(close())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert not event_stream.closed
+        release.set()
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(read, timeout=2)
+        assert event_stream.close_count == 1
+        assert not event_stream.closed_while_reading
+    finally:
+        release.set()
+        if not read.done():
+            read.cancel()
+        await asyncio.gather(read, return_exceptions=True)
+        await asyncio.wait_for(stream.aclose(), timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_converse_cancelled_partial_stream_is_terminal_not_truncated() -> None:
+    blocked = threading.Event()
+    release = threading.Event()
+
+    def events() -> Iterator[dict[str, Any]]:
+        yield _text("first")
+        blocked.set()
+        if not release.wait(4):
+            msg = "test never released the second read"
+            raise TimeoutError(msg)
+        yield _text("late")
+
+    raw = MagicMock()
+    raw.__iter__.return_value = events()
+    stream = BedrockProvider._stream_converse(raw, MODEL, "id")
+    assert (await anext(stream)).choices[0].delta.content == "first"
+    read = asyncio.create_task(_next_chunk(stream))
+    try:
+        assert await asyncio.to_thread(blocked.wait, 2)
+        read.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(read, timeout=2)
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+    raw.close.assert_called_once()
+
+
+def test_converse_closes_started_stream_at_event_loop_shutdown() -> None:
+    raw = _FakeEventStream([_text("first"), _text("second")])
+
+    async def open_and_read() -> AsyncIterator[ChatCompletionChunk]:
+        stream = await _open_stream(raw)
+        assert (await anext(stream)).choices[0].delta.content == "first"
+        return stream
+
+    stream = asyncio.run(open_and_read())
+    assert raw.close_count == 1
+    assert stream is not None
 
 
 @pytest.mark.asyncio

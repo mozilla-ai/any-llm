@@ -6,7 +6,7 @@ import functools
 import json
 import os
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from time import time
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -195,6 +195,7 @@ def _without_effort_beside_a_format(params: MessagesParams) -> MessagesParams:
 # Returned by the worker instead of letting StopIteration out of next(). asyncio.Future
 # refuses to complete with StopIteration, so the end of the stream has to be a sentinel.
 _END = object()
+_CLOSED = object()
 
 
 class _OwnedConverseEvents:
@@ -214,7 +215,7 @@ class _OwnedConverseEvents:
         self._iterator = iter(raw)
         self._lock = threading.Lock()
         self._state: Literal["idle", "reading", "closing", "closed"] = "idle"
-        self._closed = threading.Event()
+        self._on_closed: Callable[[], None] | None = None
 
     def acquire_read(self) -> bool:
         """Reserve the single in-flight read. Return False when the stream is not idle."""
@@ -225,20 +226,20 @@ class _OwnedConverseEvents:
             return True
 
     def blocking_next(self) -> Any:
-        """Return the next event, or ``_END`` when the stream is exhausted or not idle.
+        """Return an event, ``_END`` at natural EOF, or ``_CLOSED`` after close.
 
         The reservation is taken here, on the worker, so a queued call that cancellation drops
         never leaves the stream stuck in ``reading``. ``next(..., _END)`` turns ``StopIteration``
         into the sentinel inside this thread, so the executor future never completes with it.
         """
         if not self.acquire_read():
-            return _END
+            return _CLOSED
         try:
             return next(self._iterator, _END)
         finally:
             self._finish_read()
 
-    def prepare_close(self) -> Literal["already", "wait", "close"]:
+    def prepare_close(self, on_closed: Callable[[], None]) -> Literal["already", "wait", "close"]:
         """Decide who closes. The caller must not call the SDK close while a read is in flight.
 
         ``idle`` becomes ``closing``, not ``closed``. ``close_raw`` records ``closed``, and only
@@ -250,14 +251,11 @@ class _OwnedConverseEvents:
             if self._state == "idle":
                 self._state = "closing"
                 return "close"
-            # ``reading`` or ``closing``: the worker inside ``next`` closes afterwards, or a
-            # close is already underway and this caller waits for it.
-            self._state = "closing"
+            # The read worker closes afterwards. The iterator registers this callback only once.
+            if self._state == "reading":
+                self._on_closed = on_closed
+                self._state = "closing"
             return "wait"
-
-    def wait_until_closed(self) -> None:
-        """Block until the in-flight read has finished and closed the raw stream."""
-        self._closed.wait()
 
     def close_raw(self) -> None:
         """Close the SDK stream. Only called when no ``next`` is in progress on this stream."""
@@ -266,7 +264,10 @@ class _OwnedConverseEvents:
         finally:
             with self._lock:
                 self._state = "closed"
-            self._closed.set()
+                on_closed = self._on_closed
+                self._on_closed = None
+            if on_closed is not None:
+                on_closed()
 
     def _finish_read(self) -> None:
         with self._lock:
@@ -292,8 +293,8 @@ class _ConverseAsyncStream(AsyncIterator[ChatCompletionChunk]):
     The raw stream is closed exactly once, on exhaustion, on ``aclose`` before any read or
     mid-stream, on a read error, and on cancellation. Close waits, off the event loop, for an
     in-flight ``next`` to return before it calls the SDK close. A close that is only queued
-    stays on a shielded task: cancelling ``aclose`` does not drop it, the stream counts as
-    closed only after that call returns, and a later ``aclose`` waits for the same task.
+    stays on a shielded executor future, so cancelling its caller does not abandon it.
+    An inner async generator also preserves cleanup at shutdown once iteration has started.
 
     Cancelling the task that is waiting on a read does not interrupt that read. ``next`` on a
     boto3 event stream blocks in a synchronous socket read, and a cancelled asyncio task cannot
@@ -309,9 +310,8 @@ class _ConverseAsyncStream(AsyncIterator[ChatCompletionChunk]):
         self._gate = asyncio.Lock()
         self._started: set[int] = set()
         self._finished: set[int] = set()
-        # Retained so a cancelled ``aclose`` cannot drop a queued ``close_raw``, and so a later
-        # ``aclose`` can wait for the close that is already underway.
-        self._close_task: asyncio.Task[None] | None = None
+        self._close_future: asyncio.Future[None] | None = None
+        self._iterator = self._iterate()
 
     @override
     def __aiter__(self) -> _ConverseAsyncStream:
@@ -320,17 +320,28 @@ class _ConverseAsyncStream(AsyncIterator[ChatCompletionChunk]):
     @override
     async def __anext__(self) -> ChatCompletionChunk:
         async with self._gate:
-            try:
-                return await self._next_chunk()
-            except BaseException:
-                await self._close()
-                raise
+            if self._close_future is not None:
+                raise StopAsyncIteration
+            return await anext(self._iterator)
+
+    async def _iterate(self) -> AsyncIterator[ChatCompletionChunk]:
+        try:
+            while True:
+                try:
+                    chunk = await self._next_chunk()
+                except StopAsyncIteration:
+                    return
+                yield chunk
+        finally:
+            await self.aclose()
 
     async def _next_chunk(self) -> ChatCompletionChunk:
         while True:
             item = await asyncio.to_thread(self._events.blocking_next)
+            if self._close_future is not None or item is _CLOSED:
+                raise StopAsyncIteration
             if item is _END:
-                unfinished = self._started - self._finished if self._close_task is None else set()
+                unfinished = self._started - self._finished
                 if unfinished:
                     msg = (
                         "The stream ended before the provider sent a finish_reason for choice(s) "
@@ -349,27 +360,24 @@ class _ConverseAsyncStream(AsyncIterator[ChatCompletionChunk]):
                 return chunk
 
     async def aclose(self) -> None:
-        async with self._gate:
-            await self._close()
+        # Register close before awaiting anything, including a concurrent read.
+        # A reader already inside next() owns cleanup; signal the loop when it
+        # finishes instead of borrowing another worker to wait for it.
+        if self._close_future is None:
+            loop = asyncio.get_running_loop()
+            read_finished: asyncio.Future[None] = loop.create_future()
 
-    async def _close(self) -> None:
-        # ``prepare_close`` only flips state. The SDK close and the wait for an in-flight
-        # socket read both run off the event loop. A second close finds the stream already
-        # closed or already waiting, and does not call the SDK again.
-        if self._close_task is not None:
-            await asyncio.shield(self._close_task)
-            return
-        action = self._events.prepare_close()
-        if action == "already":
-            return
-        if action == "wait":
-            await asyncio.to_thread(self._events.wait_until_closed)
-            return
-        # Cancelling the caller cancels a queued executor job, so this task is retained and
-        # shielded. ``close_raw`` records ``closed`` only after the SDK close returns, and a
-        # later ``aclose`` awaits this same task instead of starting another close.
-        self._close_task = asyncio.create_task(asyncio.to_thread(self._events.close_raw))
-        await asyncio.shield(self._close_task)
+            def signal_closed() -> None:
+                loop.call_soon_threadsafe(read_finished.set_result, None)
+
+            action = self._events.prepare_close(signal_closed)
+            if action == "close":
+                self._close_future = loop.run_in_executor(None, self._events.close_raw)
+            else:
+                if action == "already":
+                    read_finished.set_result(None)
+                self._close_future = read_finished
+        await asyncio.shield(self._close_future)
 
 
 class BedrockProvider(AnyLLM):
