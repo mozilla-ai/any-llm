@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from anthropic import AsyncAnthropic
 from anthropic.types import CacheCreation, CodeExecutionToolResultBlock, ServerToolUseBlock
+from pydantic import BaseModel
 
 from any_llm.exceptions import InvalidRequestError
 from any_llm.types.completion import ChatCompletionMessageFunctionToolCall
@@ -51,25 +52,40 @@ before any provider sees the request.
 def without_bridged_thinking_signatures(messages: list[Any]) -> list[Any]:
     """Return ``messages`` with each `BRIDGED_THINKING_SIGNATURE` replaced by an empty signature.
 
-    Messages and blocks that need no change are returned as the same objects; the others are
-    copied, so the caller's dicts are never mutated.
+    A block may be a dict or the model a response returned, since a caller can replay
+    ``response.content`` as it is; a marked one comes back as a dict either way. Messages and
+    blocks that need no change are returned as the same objects; the others are copied, so the
+    caller's dicts are never mutated.
     """
     prepared: list[Any] = []
     for message in messages:
         content = message.get("content") if isinstance(message, dict) else None
         if isinstance(content, list) and any(_is_bridged_thinking(block) for block in content):
-            blocks = [{**block, "signature": ""} if _is_bridged_thinking(block) else block for block in content]
+            blocks = [_unmarked(block) if _is_bridged_thinking(block) else block for block in content]
             message = {**message, "content": blocks}
         prepared.append(message)
     return prepared
 
 
+def _block_dict(block: Any) -> dict[str, Any] | None:
+    if isinstance(block, dict):
+        return block
+    if isinstance(block, BaseModel):
+        return block.model_dump(exclude_none=True)
+    return None
+
+
 def _is_bridged_thinking(block: Any) -> bool:
+    fields = _block_dict(block)
     return (
-        isinstance(block, dict)
-        and block.get("type") == "thinking"
-        and block.get("signature") == BRIDGED_THINKING_SIGNATURE
+        fields is not None
+        and fields.get("type") == "thinking"
+        and fields.get("signature") == BRIDGED_THINKING_SIGNATURE
     )
+
+
+def _unmarked(block: Any) -> dict[str, Any]:
+    return {**(_block_dict(block) or {}), "signature": ""}
 
 
 def _output_config_to_response_format(output_config: dict[str, Any]) -> dict[str, Any] | None:

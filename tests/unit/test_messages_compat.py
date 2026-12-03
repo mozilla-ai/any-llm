@@ -37,6 +37,7 @@ from any_llm.types.messages import (
     MessagesParams,
     MessageStartEvent,
     SignatureDelta,
+    TextBlock,
     TextDelta,
     ThinkingBlock,
     ToolUseBlock,
@@ -3999,3 +4000,18 @@ def test_bridged_thinking_signatures_become_empty_signatures() -> None:
     assert prepared[1]["content"][0] == {"type": "thinking", "thinking": "Look it up first.", "signature": ""}
     assert prepared[1]["content"][1] is tool_use
     assert bridged["signature"] == BRIDGED_THINKING_SIGNATURE
+
+
+def test_bridged_thinking_signature_is_removed_from_a_replayed_response_block() -> None:
+    """A caller can send ``response.content`` back as it is, so its blocks arrive as models."""
+    bridged = ThinkingBlock(type="thinking", thinking="Look it up first.", signature=BRIDGED_THINKING_SIGNATURE)
+    signed = ThinkingBlock(type="thinking", thinking="Anthropic's own.", signature="EqQBCkgIARAB")
+    text = TextBlock(type="text", text="Sunny.")
+    message = {"role": "assistant", "content": [bridged, signed, text]}
+
+    prepared = without_bridged_thinking_signatures([message])
+
+    assert prepared[0]["content"][0] == {"type": "thinking", "thinking": "Look it up first.", "signature": ""}
+    assert prepared[0]["content"][1] is signed
+    assert prepared[0]["content"][2] is text
+    assert bridged.signature == BRIDGED_THINKING_SIGNATURE
