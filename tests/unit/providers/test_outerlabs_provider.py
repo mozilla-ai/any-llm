@@ -90,4 +90,3 @@ def test_registered_in_registry_and_loader() -> None:
     assert "outerlabs" in AnyLLM.get_supported_providers()
     assert "outerlabs" in AnyLLM.get_registry_provider_names()
     assert LLMProvider("outerlabs") == "outerlabs"
-
