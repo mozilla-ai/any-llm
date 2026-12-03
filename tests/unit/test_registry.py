@@ -180,6 +180,7 @@ def test_row_defaults_are_conservative(community_row: OpenAICompatibleProviderCo
     cls = get_registry_provider_class("testgateway")
     assert cls.SUPPORTS_COMPLETION
     assert cls.SUPPORTS_COMPLETION_STREAMING
+    assert cls.SUPPORTS_COMPLETION_N
     assert cls.SUPPORTS_LIST_MODELS
     assert not cls.SUPPORTS_COMPLETION_REASONING
     assert not cls.SUPPORTS_COMPLETION_IMAGE

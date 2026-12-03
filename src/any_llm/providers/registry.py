@@ -29,6 +29,7 @@ class OpenAICompatibleProviderConfig:
 
     Capability flags default to the conservative gateway baseline (completion,
     streaming and model listing only); rows opt in to anything beyond that.
+    ``supports_completion_n`` is the exception: it is on, and a row opts out.
     A gateway that needs behavior (request/response translation, param remaps,
     or an auth scheme beyond ``api_key_optional``) does not belong in the registry
     and keeps a code folder.
@@ -43,6 +44,9 @@ class OpenAICompatibleProviderConfig:
     env_api_base_name: str | None = None
     supports_completion: bool = True
     supports_completion_streaming: bool = True
+    supports_completion_n: bool = True
+    """Whether ``n`` above 1 is forwarded. True, as on ``BaseOpenAIProvider``; a gateway
+    that returns one choice per request sets False so ``n > 1`` is refused locally."""
     supports_completion_reasoning: bool = False
     supports_completion_image: bool = False
     supports_completion_pdf: bool = False
@@ -227,6 +231,7 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_key_name="VERDA_API_KEY",
         env_api_base_name="VERDA_API_BASE",
         provider_documentation_url="https://docs.verda.com/inference/",
+        supports_completion_n=False,
         supports_completion_reasoning=True,
         supports_completion_image=True,
         supports_responses=True,
@@ -290,6 +295,7 @@ def _build_provider_class(config: OpenAICompatibleProviderConfig) -> type[BaseOp
         "API_BASE": config.api_base,
         "SUPPORTS_COMPLETION": config.supports_completion,
         "SUPPORTS_COMPLETION_STREAMING": config.supports_completion_streaming,
+        "SUPPORTS_COMPLETION_N": config.supports_completion_n,
         "SUPPORTS_COMPLETION_REASONING": config.supports_completion_reasoning,
         "SUPPORTS_COMPLETION_IMAGE": config.supports_completion_image,
         "SUPPORTS_COMPLETION_PDF": config.supports_completion_pdf,

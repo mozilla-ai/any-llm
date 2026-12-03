@@ -1,8 +1,10 @@
+from unittest.mock import AsyncMock, patch
+
 import pytest
 
 from any_llm.any_llm import AnyLLM
 from any_llm.constants import LLMProvider
-from any_llm.exceptions import MissingApiKeyError
+from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.providers.registry import get_registry_config, get_registry_provider_class
 
 VerdaProvider = get_registry_provider_class("verda")
@@ -63,12 +65,26 @@ def test_capability_flags() -> None:
     assert VerdaProvider.SUPPORTS_COMPLETION_IMAGE
     assert VerdaProvider.SUPPORTS_LIST_MODELS
     assert VerdaProvider.SUPPORTS_RESPONSES
+    assert not VerdaProvider.SUPPORTS_COMPLETION_N
     assert not VerdaProvider.SUPPORTS_COMPLETION_PDF
     assert not VerdaProvider.SUPPORTS_EMBEDDING
     assert not VerdaProvider.SUPPORTS_MODERATION
     assert not VerdaProvider.SUPPORTS_BATCH
     assert not VerdaProvider.SUPPORTS_IMAGE_GENERATION
     assert not VerdaProvider.SUPPORTS_RERANK
+
+
+@pytest.mark.asyncio
+async def test_completion_refuses_more_than_one_choice() -> None:
+    # https://docs.verda.com/inference/openai-compatibility/#request-parameters: n must be 1.
+    provider = VerdaProvider(api_key="test-api-key")
+    with (
+        patch.object(provider, "_acompletion", new=AsyncMock()) as mock_ac,
+        pytest.raises(UnsupportedParameterError, match="'n' is not supported for verda"),
+    ):
+        await provider.acompletion(model="glm-5-4", messages=[{"role": "user", "content": "Hi"}], n=2)
+
+    mock_ac.assert_not_called()
 
 
 def test_registered_in_registry_and_loader() -> None:
