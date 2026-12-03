@@ -94,7 +94,7 @@ def provider_reasoning_model_map() -> dict[LLMProvider, str]:
         LLMProvider.ZAI: "glm-4.5-flash",
         LLMProvider.DEEPINFRA: "deepseek-ai/DeepSeek-R1",
         LLMProvider.TELNYX: "moonshotai/Kimi-K2.6",
-        # Always reasons, so the suite's reasoning_effort="auto" still yields reasoning content.
+        # Always reasons, so reasoning content comes back whatever effort is asked for.
         LLMProvider.VERDA: "glm-5-4",
     }
 

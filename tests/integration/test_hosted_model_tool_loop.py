@@ -29,6 +29,7 @@ HOSTED_MODELS = [
     (LLMProvider.MISTRAL, "deepseek-v4-1-flash-1017"),
     (LLMProvider.NEBIUS, "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast"),
     (LLMProvider.TOGETHER, "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    (LLMProvider.VERDA, "deepseek-4-1-flash-1017"),
 ]
 
 pytestmark = [
