@@ -123,7 +123,7 @@ _AUDIO_B64 = base64.b64encode(b"RIFF fake audio bytes").decode()
 _VIDEO_B64 = base64.b64encode(b"fake video bytes").decode()
 
 
-async def _embed_requests(inputs: list[Any]) -> tuple[list[dict[str, Any]], Any]:
+async def _embed_requests(inputs: Any) -> tuple[list[dict[str, Any]], Any]:
     """Send ``inputs`` through the real SDK and return the wire requests and the response."""
     requests: list[dict[str, Any]] = []
 
@@ -163,6 +163,23 @@ async def test_gemini_embedding_mixed_inputs_give_one_vector_per_element() -> No
     assert parts[3][0]["inline_data"]["mime_type"] == "video/mp4"
     assert [p.get("text") or p["inline_data"]["mime_type"] for p in parts[4]] == ["front camera, rain", "image/png"]
     assert [entry.index for entry in result.data] == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.asyncio
+async def test_gemini_embedding_tuple_input_gives_one_vector_per_element() -> None:
+    image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_IMAGE_B64}"}}
+    requests, result = await _embed_requests(("a red car", [image]))
+
+    assert [r["content"]["parts"][0].get("text") or "image" for r in requests] == ["a red car", "image"]
+    assert [entry.index for entry in result.data] == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_gemini_embedding_file_part_with_url_reaches_wire_as_file_data() -> None:
+    video = {"type": "file", "file": {"file_data": "gs://bucket/clip.mp4", "filename": "clip.mp4"}}
+    requests, _ = await _embed_requests([[video]])
+
+    assert requests[0]["content"]["parts"][0]["file_data"]["file_uri"] == "gs://bucket/clip.mp4"
 
 
 @pytest.mark.asyncio

@@ -150,7 +150,7 @@ class GeminiProvider(GeminiFileMethods, GoogleProvider):
         A flat list is otherwise grouped into one Content by the SDK for models such as
         gemini-embedding-2. A list of content parts becomes one Content, so one vector.
         """
-        if isinstance(params, list):
+        if isinstance(params, (list, tuple)):
             params = [_convert_embedding_input(element, GeminiProvider.PROVIDER_NAME) for element in params]
         return GoogleProvider._convert_embedding_params(params, **kwargs)
 

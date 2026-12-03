@@ -63,18 +63,21 @@ def check_embedding_inputs(provider: Any, inputs: Any) -> None:
     if isinstance(inputs, str):
         return
     name = provider.PROVIDER_NAME
+    if isinstance(inputs, dict):
+        msg = "inputs must be a string or a list; wrap a single content part in a list inside the list"
+        raise InvalidRequestError(msg, provider_name=name)
     for index, element in enumerate(inputs):
         if isinstance(element, str):
             continue
         if not isinstance(element, list):
             msg = f"inputs[{index}] must be a string or a list of content parts"
             raise InvalidRequestError(msg, provider_name=name)
+        modalities = [_part_modality(part, index, name) for part in element]
         supported = [modality for modality, flag in _MODALITY_FLAGS.items() if getattr(provider, flag)]
         if not supported:
             parameter_name = f"inputs[{index}]"
             raise UnsupportedParameterError(parameter_name, name, "This provider embeds plain text only.")
-        for part in element:
-            modality = _part_modality(part, index, name)
+        for modality in modalities:
             if modality is not None and modality not in supported:
                 parameter_name = f"inputs[{index}] {modality} content"
                 hint = f"Supported embedding inputs: text, {', '.join(supported)}."
