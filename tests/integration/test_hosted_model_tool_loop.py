@@ -59,7 +59,7 @@ async def test_streamed_chat_tool_loop(
     messages: list[dict[str, Any] | ChatCompletionMessage] = [{"role": "user", "content": _QUESTION}]
 
     stream = await llm.acompletion(
-        model=model, messages=messages, tools=tools, tool_choice="required", reasoning_effort="low", stream=True
+        model=model, messages=messages, tools=tools, tool_choice="required", reasoning_effort="high", stream=True
     )
     assert isinstance(stream, AsyncIterator)
     turn = (await aaccumulate_chunks(stream)).choices[0].message
@@ -72,7 +72,7 @@ async def test_streamed_chat_tool_loop(
     assert "location" in json.loads(call.function.arguments)
 
     messages += [turn, {"role": "tool", "tool_call_id": call.id, "content": _WEATHER}]
-    stream = await llm.acompletion(model=model, messages=messages, tools=tools, reasoning_effort="low", stream=True)
+    stream = await llm.acompletion(model=model, messages=messages, tools=tools, reasoning_effort="high", stream=True)
     assert isinstance(stream, AsyncIterator)
     answer = (await aaccumulate_chunks(stream)).choices[0].message
     assert answer.content
@@ -94,7 +94,8 @@ async def test_messages_tool_loop_replays_its_thinking(
         for t in tools
     ]
     messages: list[dict[str, Any]] = [{"role": "user", "content": _QUESTION}]
-    thinking = {"type": "enabled", "budget_tokens": 1024}
+    # Above 16,384 tokens the bridge asks for high effort; at low effort DeepSeek often skips reasoning.
+    thinking = {"type": "enabled", "budget_tokens": 20000}
 
     turn = await llm.amessages(
         model=model,
@@ -102,7 +103,7 @@ async def test_messages_tool_loop_replays_its_thinking(
         tools=anthropic_tools,
         tool_choice={"type": "any"},
         thinking=thinking,
-        max_tokens=4096,
+        max_tokens=32000,
     )
     assert isinstance(turn, MessageResponse)
     blocks = [block.model_dump(exclude_none=True) for block in turn.content]
@@ -119,7 +120,7 @@ async def test_messages_tool_loop_replays_its_thinking(
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use["id"], "content": _WEATHER}]},
     ]
     answer = await llm.amessages(
-        model=model, messages=messages, tools=anthropic_tools, thinking=thinking, max_tokens=4096
+        model=model, messages=messages, tools=anthropic_tools, thinking=thinking, max_tokens=32000
     )
     assert isinstance(answer, MessageResponse)
     assert any(block.type == "text" and block.text for block in answer.content)
