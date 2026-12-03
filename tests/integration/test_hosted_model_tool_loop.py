@@ -63,6 +63,7 @@ async def test_streamed_chat_tool_loop(
     )
     assert isinstance(stream, AsyncIterator)
     turn = (await aaccumulate_chunks(stream)).choices[0].message
+    assert turn.reasoning and turn.reasoning.content, "Expected the reasoning the request asked for"
     assert turn.tool_calls, "Expected the model to call get_weather"
     call = turn.tool_calls[0]
     assert isinstance(call, ChatCompletionMessageFunctionToolCall)
@@ -104,8 +105,10 @@ async def test_messages_tool_loop_replays_its_thinking(
     )
     assert isinstance(turn, MessageResponse)
     blocks = [block.model_dump(exclude_none=True) for block in turn.content]
+    thinking_blocks = [block for block in blocks if block["type"] == "thinking"]
+    assert thinking_blocks, "Expected the thinking the request asked for"
     # An Anthropic client replays an unsigned thinking block as text the model said.
-    assert all(block["signature"] for block in blocks if block["type"] == "thinking")
+    assert all(block["signature"] for block in thinking_blocks)
     tool_use = next(block for block in blocks if block["type"] == "tool_use")
     assert tool_use["name"] == "get_weather"
     assert "location" in tool_use["input"]
