@@ -1,12 +1,15 @@
+import asyncio
 import json
+import os
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from any_llm import AnyLLM
 from any_llm.constants import LLMProvider
 from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
-from any_llm.types.completion import ChatCompletion
+from any_llm.types.completion import ChatCompletion, ChatCompletionMessage
 from any_llm.types.messages import MessageResponse, TextBlock
 from tests.constants import EXPECTED_PROVIDERS
 
@@ -22,6 +25,11 @@ ERGO_SCHEMA = {
 }
 WEATHER_FORMAT = {"type": "json_schema", "json_schema": {"name": "weather", "schema": ERGO_SCHEMA}}
 WEATHER_PROMPT = "Seattle is 12C and cloudy today."
+
+
+class _Weather(BaseModel):
+    city: str
+    temp_c: float
 
 
 def _client(provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]) -> AnyLLM:
@@ -85,6 +93,22 @@ async def test_ergo_answers_a_json_schema(
         model=ERGO_MODEL,
         messages=[{"role": "user", "content": WEATHER_PROMPT}],
         response_format=WEATHER_FORMAT,
+        max_tokens=8192,
+    )
+
+    parsed = json.loads(result.choices[0].message.content or "")
+    assert parsed["city"] == "Seattle"
+    assert parsed["temp_c"] == 12
+
+
+async def test_ergo_answers_a_pydantic_model(
+    provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]]
+) -> None:
+    """Pydantic closes no object, so this is the schema the service refuses unless we close it."""
+    result = await _client(provider, provider_client_config).acompletion(
+        model=ERGO_MODEL,
+        messages=[{"role": "user", "content": WEATHER_PROMPT}],
+        response_format=_Weather,
         max_tokens=8192,
     )
 

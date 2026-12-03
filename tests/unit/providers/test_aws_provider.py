@@ -1778,6 +1778,15 @@ class _City(BaseModel):
     name: str
 
 
+class _Forecast(BaseModel):
+    city: _City
+    days: list[_City]
+
+
+class _Inventory(BaseModel):
+    counts: dict[str, int]
+
+
 @dataclasses.dataclass
 class _CityDataclass:
     name: str
@@ -2206,7 +2215,9 @@ def test_convert_params_ergo_sends_response_format_as_output_config(response_for
     text_format = result["outputConfig"]["textFormat"]
     assert text_format["type"] == "json_schema"
     json_schema = text_format["structure"]["jsonSchema"]
-    assert json.loads(json_schema["schema"])["type"] == "object"
+    sent = json.loads(json_schema["schema"])
+    assert sent["type"] == "object"
+    assert sent["additionalProperties"] is False
     assert "toolConfig" not in result
     _validate_converse(result)
 
@@ -2277,6 +2288,162 @@ def test_convert_params_ergo_refuses_a_json_object_format() -> None:
             ),
             {},
         )
+
+
+def test_convert_params_ergo_closes_every_object_in_a_pydantic_schema() -> None:
+    """Pydantic closes no object, and Converse refuses a schema in which any object stays open."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_Forecast,
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert sent["$defs"]["_City"]["additionalProperties"] is False
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_closes_an_object_that_names_no_properties() -> None:
+    """A bare ``{"type": "object"}`` is still an object schema, and still has to be closed."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": "blob", "schema": {"type": "object"}},
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent == {"type": "object", "additionalProperties": False}
+
+
+def test_convert_params_ergo_closes_an_object_typed_by_a_list() -> None:
+    """A hand-written schema can spell the type as a list, as OpenAI's own examples do."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "blob",
+                    "schema": {"type": ["object", "null"], "properties": {"name": {"type": "string"}}},
+                },
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+
+
+def test_convert_params_ergo_leaves_the_callers_schema_alone() -> None:
+    """The closing happens on a copy, so the caller's dict is unchanged and reusable."""
+    caller_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+    }
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": "city", "schema": caller_schema},
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert caller_schema == {"type": "object", "properties": {"name": {"type": "string"}}}
+
+
+def test_convert_params_ergo_keeps_a_schema_that_is_already_closed() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="global.amazon.ergo-1.0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "city",
+                    "schema": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}},
+                        "required": ["name"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+        ),
+        {},
+    )
+
+    sent = json.loads(result["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
+    assert sent["additionalProperties"] is False
+    assert sent["required"] == ["name"]
+    _validate_converse(result)
+
+
+def test_convert_params_ergo_refuses_a_map_shaped_schema() -> None:
+    """Bedrock accepts no ``additionalProperties`` but ``false``, so a map has no native form."""
+    with pytest.raises(UnsupportedParameterError, match="additionalProperties"):
+        _convert_params(
+            CompletionParams(
+                model_id="global.amazon.ergo-1.0",
+                messages=[{"role": "user", "content": "hi"}],
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "inventory",
+                        "schema": {
+                            "type": "object",
+                            "properties": {"counts": {"type": "object", "additionalProperties": {"type": "integer"}}},
+                        },
+                    },
+                },
+            ),
+            {},
+        )
+
+
+def test_convert_params_ergo_refuses_a_pydantic_dict_field() -> None:
+    """A ``dict`` field reaches the same refusal, so a model that maps keys is not silently narrowed."""
+    with pytest.raises(UnsupportedParameterError, match="additionalProperties"):
+        _convert_params(
+            CompletionParams(
+                model_id="global.amazon.ergo-1.0",
+                messages=[{"role": "user", "content": "hi"}],
+                response_format=_Inventory,
+            ),
+            {},
+        )
+
+
+def test_convert_params_claude_tool_spec_leaves_the_schema_open() -> None:
+    """The forced-tool emulation sends the schema unchanged: Converse only closes native formats."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="anthropic.claude-3-haiku-20240307-v1:0",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_City,
+        ),
+        {},
+    )
+
+    schema = result["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
+    assert "additionalProperties" not in schema
 
 
 def test_convert_params_response_format_non_anthropic_model_raises() -> None:

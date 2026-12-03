@@ -1,4 +1,5 @@
 import base64
+import copy
 import json
 from time import time
 from typing import Any, Literal, cast
@@ -243,6 +244,54 @@ def _response_format_schema(response_format: dict[str, Any] | type, provider_nam
     raise ValueError(msg)
 
 
+def _is_object_schema(node: dict[str, Any]) -> bool:
+    """Return True if ``node`` is the schema of an object, however it spells the type."""
+    declared = node.get("type")
+    if declared == "object" or (isinstance(declared, list) and "object" in declared):
+        return True
+    return "properties" in node or "additionalProperties" in node
+
+
+def _require_closed_objects(node: Any, provider_name: str) -> None:
+    """Set ``additionalProperties: false`` on every object schema under ``node``, in place.
+
+    Converse answers a native structured-output schema with a 400 when any object omits the
+    keyword, and it accepts no other value, so a schema that maps keys to a value schema (a
+    ``dict`` field, or ``extra="allow"``) has no native form to send and is refused here.
+    """
+    if isinstance(node, list):
+        for item in node:
+            _require_closed_objects(item, provider_name)
+        return
+    if not isinstance(node, dict):
+        return
+    if _is_object_schema(node):
+        additional = node.get("additionalProperties", False)
+        if additional is not False:
+            msg = "response_format schema with additionalProperties other than false"
+            raise UnsupportedParameterError(
+                msg,
+                provider_name,
+                "Bedrock structured output requires additionalProperties: false on every object, so a "
+                "map-shaped schema cannot be sent. Name the fields instead of mapping keys to a schema.",
+            )
+        node["additionalProperties"] = False
+    for value in node.values():
+        _require_closed_objects(value, provider_name)
+
+
+def _native_structured_output_schema(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
+    """Return the schema in the shape Converse's native structured output validates.
+
+    The walk works on a copy: the forced-tool emulation sends the caller's schema unchanged,
+    and a caller's own dict is theirs to keep.
+    https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
+    """
+    schema = copy.deepcopy(_response_format_schema(response_format, provider_name))
+    _require_closed_objects(schema, provider_name)
+    return schema
+
+
 def _convert_response_format_to_tool_spec(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
     """Convert an any-llm response_format into a synthetic Bedrock toolSpec.
 
@@ -269,7 +318,7 @@ def _convert_response_format_to_output_config(
     https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
     """
     json_schema: dict[str, Any] = {
-        "schema": json.dumps(_response_format_schema(response_format, provider_name)),
+        "schema": json.dumps(_native_structured_output_schema(response_format, provider_name)),
         "name": "structured_output",
     }
     if isinstance(response_format, dict) and isinstance(response_format.get("json_schema"), dict):
