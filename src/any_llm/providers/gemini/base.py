@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from google import genai
 
     from any_llm.types.batch import Batch, BatchResult
+    from any_llm.types.completion import EmbeddingInputs
     from any_llm.types.model import Model
 
 REASONING_EFFORT_TO_THINKING_BUDGETS = {
@@ -423,7 +424,7 @@ class GoogleProvider(AnyLLM):
     async def _aembedding(
         self,
         model: str,
-        inputs: str | list[str],
+        inputs: EmbeddingInputs,
         **kwargs: Any,
     ) -> CreateEmbeddingResponse:
         encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)

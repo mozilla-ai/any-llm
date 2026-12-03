@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import base64
+import mimetypes
 import struct
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -44,3 +45,63 @@ def apply_encoding_format(
 
 def _encode_vector(vector: Sequence[float]) -> str:
     return base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
+
+
+_MODALITY_FLAGS = {
+    "image": "SUPPORTS_EMBEDDING_IMAGE",
+    "audio": "SUPPORTS_EMBEDDING_AUDIO",
+    "video": "SUPPORTS_EMBEDDING_VIDEO",
+}
+
+
+def check_embedding_inputs(provider: Any, inputs: Any) -> None:
+    """Reject embedding inputs the provider cannot take, before any request is sent.
+
+    Plain strings need no flag. An element that is a list of content parts needs the matching
+    ``SUPPORTS_EMBEDDING_*`` flag for each non-text part it holds.
+    """
+    if isinstance(inputs, str):
+        return
+    name = provider.PROVIDER_NAME
+    if isinstance(inputs, dict):
+        msg = "inputs must be a string or a list; wrap a single content part in a list inside the list"
+        raise InvalidRequestError(msg, provider_name=name)
+    for index, element in enumerate(inputs):
+        if isinstance(element, str):
+            continue
+        if not isinstance(element, list):
+            msg = f"inputs[{index}] must be a string or a list of content parts"
+            raise InvalidRequestError(msg, provider_name=name)
+        modalities = [_part_modality(part, index, name) for part in element]
+        supported = [modality for modality, flag in _MODALITY_FLAGS.items() if getattr(provider, flag)]
+        if not supported:
+            parameter_name = f"inputs[{index}]"
+            raise UnsupportedParameterError(parameter_name, name, "This provider embeds plain text only.")
+        for modality in modalities:
+            if modality is not None and modality not in supported:
+                parameter_name = f"inputs[{index}] {modality} content"
+                hint = f"Supported embedding inputs: text, {', '.join(supported)}."
+                raise UnsupportedParameterError(parameter_name, name, hint)
+
+
+def _part_modality(part: Any, index: int, provider_name: str) -> str | None:
+    """Return the modality a content part needs, or None for text and for files of an unrecognised type."""
+    part_type = part.get("type") if isinstance(part, dict) else None
+    if part_type == "text":
+        return None
+    if part_type == "image_url":
+        return "image"
+    if part_type == "input_audio":
+        return "audio"
+    if part_type == "file":
+        file = part.get("file")
+        file = file if isinstance(file, dict) else {}
+        file_data = file.get("file_data")
+        if isinstance(file_data, str) and file_data.startswith("data:"):
+            mime_type = file_data[5:].split(";", 1)[0].split(",", 1)[0]
+        else:
+            mime_type = mimetypes.guess_type(str(file.get("filename") or file_data or ""))[0] or ""
+        kind = mime_type.split("/", 1)[0]
+        return kind if kind in _MODALITY_FLAGS else None
+    msg = f"inputs[{index}] has a content part of unknown type {part_type!r}"
+    raise InvalidRequestError(msg, provider_name=provider_name)

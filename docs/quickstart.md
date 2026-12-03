@@ -247,6 +247,31 @@ print(f"Embedding vector length: {len(embedding_vector)}")
 print(f"Tokens used: {result.usage.total_tokens}")
 ```
 
+### Images, audio and video
+
+Each element of `inputs` is either a string or a list of content parts (the same `text`, `image_url`, `input_audio` and `file` parts used in chat messages). Every element produces one vector, and `data[i].index` matches `inputs[i]`; the parts inside one element are fused into a single vector.
+
+```python
+from any_llm import embedding
+
+result = embedding(
+    model="gemini-embedding-2",
+    provider="gemini",
+    inputs=[
+        "a car running a red light at night",
+        [{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}],
+        [{"type": "file", "file": {"file_data": "data:video/mp4;base64,..."}}],
+        [
+            {"type": "text", "text": "front camera, rain"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}},
+        ],
+    ],
+)
+assert len(result.data) == 4
+```
+
+A provider advertises what it accepts through `embedding_image`, `embedding_audio` and `embedding_video` in its provider metadata (`SUPPORTS_EMBEDDING_IMAGE`, `SUPPORTS_EMBEDDING_AUDIO` and `SUPPORTS_EMBEDDING_VIDEO` on the class). Passing a modality the provider does not support raises `UnsupportedParameterError` before any request is sent. Today only the `gemini` provider supports non-text embedding inputs; whether a given model accepts a modality (for example `gemini-embedding-001` is text only) is checked by the provider's API.
+
 ## Moderation
 
 `moderation` and `amoderation` run a content-safety classifier against input

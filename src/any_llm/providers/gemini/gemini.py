@@ -23,6 +23,7 @@ from any_llm.utils.redirects import async_request_hook, request_hook, strip_head
 from .base import GoogleProvider
 from .files import GeminiFileMethods
 from .image import convert_responses_to_images, edit_request, generation_request
+from .utils import _convert_embedding_input
 
 _FILES_API_HOST = "generativelanguage.googleapis.com"
 _API_KEY_HEADER = "x-goog-api-key"
@@ -71,6 +72,9 @@ class GeminiProvider(GeminiFileMethods, GoogleProvider):
     ENV_API_KEY_NAME = "GEMINI_API_KEY/GOOGLE_API_KEY"
     ENV_API_BASE_NAME = "GOOGLE_GEMINI_BASE_URL"
     SUPPORTS_RESPONSES = True
+    SUPPORTS_EMBEDDING_IMAGE = True
+    SUPPORTS_EMBEDDING_AUDIO = True
+    SUPPORTS_EMBEDDING_VIDEO = True
     SUPPORTS_VIDEO_GENERATION = True
     SUPPORTS_IMAGE_GENERATION = True
     SUPPORTS_IMAGE_EDIT = True
@@ -141,13 +145,13 @@ class GeminiProvider(GeminiFileMethods, GoogleProvider):
     @staticmethod
     @override
     def _convert_embedding_params(params: Any, **kwargs: Any) -> dict[str, Any]:
-        """Keep each text in a batch as a separate Gemini embedding input.
+        """Keep each input in a batch as a separate Gemini embedding input.
 
-        A flat list of strings is otherwise grouped into one Content by the SDK
-        for models such as gemini-embedding-2.
+        A flat list is otherwise grouped into one Content by the SDK for models such as
+        gemini-embedding-2. A list of content parts becomes one Content, so one vector.
         """
-        if isinstance(params, list):
-            params = [types.Content(parts=[types.Part(text=text)]) for text in params]
+        if isinstance(params, (list, tuple)):
+            params = [_convert_embedding_input(element, GeminiProvider.PROVIDER_NAME) for element in params]
         return GoogleProvider._convert_embedding_params(params, **kwargs)
 
     @override

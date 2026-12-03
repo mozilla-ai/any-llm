@@ -1,6 +1,8 @@
+from collections.abc import Sequence
 from typing import Any, Generic, Literal, TypeVar
 
 from openai.types import CreateEmbeddingResponse as OpenAICreateEmbeddingResponse
+from openai.types.chat import ChatCompletionContentPartParam
 from openai.types.chat.chat_completion import ChatCompletion as OpenAIChatCompletion
 from openai.types.chat.chat_completion import Choice as OpenAIChoice
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk as OpenAIChatCompletionChunk
@@ -271,6 +273,9 @@ class ChatCompletionChunk(OpenAIChatCompletionChunk):
 Function = OpenAIFunction
 CreateEmbeddingResponse = OpenAICreateEmbeddingResponse
 Embedding = OpenAIEmbedding
+EmbeddingInput = str | list[ChatCompletionContentPartParam]
+"""One embedding input: a string, or a list of chat content parts (text, image_url, input_audio, file) fused into one vector."""
+EmbeddingInputs = str | Sequence[EmbeddingInput]
 Usage = OpenAIUsage
 ChoiceDeltaToolCallFunction = OpenAIChoiceDeltaToolCallFunction
 

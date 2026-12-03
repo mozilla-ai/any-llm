@@ -60,6 +60,7 @@ from any_llm.types.responses import (
 )
 from any_llm.types.video import VideoGenerationParams, VideoJob, VideoOutput
 from any_llm.utils.aio import aclose_quietly, async_coro_to_sync_iter, async_iter_to_sync_iter, run_async_in_sync
+from any_llm.utils.embedding import check_embedding_inputs
 from any_llm.utils.exception_handler import handle_exceptions, provider_exception_handler
 from any_llm.utils.structured_output import (
     build_parsed_message,
@@ -86,7 +87,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Sequence
 
     from any_llm.types.batch import Batch, BatchResult
-    from any_llm.types.completion import ChatCompletionChunk, CreateEmbeddingResponse
+    from any_llm.types.completion import ChatCompletionChunk, CreateEmbeddingResponse, EmbeddingInputs
     from any_llm.types.decide import DecideResponse, JSONContent
     from any_llm.types.model import Model
     from any_llm.types.moderation import ModerationResponse
@@ -127,6 +128,15 @@ class AnyLLM(FilesMixin, ABC):
 
     SUPPORTS_EMBEDDING: bool
     """OpenAI Embedding API"""
+
+    SUPPORTS_EMBEDDING_IMAGE: bool = False
+    """Image content parts in embedding inputs"""
+
+    SUPPORTS_EMBEDDING_AUDIO: bool = False
+    """Audio content parts in embedding inputs"""
+
+    SUPPORTS_EMBEDDING_VIDEO: bool = False
+    """Video content parts (``file`` parts with a video MIME type) in embedding inputs"""
 
     SUPPORTS_MODERATION: bool = False
     """OpenAI-compatible moderation API."""
@@ -661,6 +671,9 @@ class AnyLLM(FilesMixin, ABC):
             image=cls.SUPPORTS_COMPLETION_IMAGE,
             pdf=cls.SUPPORTS_COMPLETION_PDF,
             embedding=cls.SUPPORTS_EMBEDDING,
+            embedding_image=cls.SUPPORTS_EMBEDDING_IMAGE,
+            embedding_audio=cls.SUPPORTS_EMBEDDING_AUDIO,
+            embedding_video=cls.SUPPORTS_EMBEDDING_VIDEO,
             moderation=cls.SUPPORTS_MODERATION,
             responses=cls.SUPPORTS_RESPONSES,
             list_models=cls.SUPPORTS_LIST_MODELS,
@@ -1651,8 +1664,10 @@ class AnyLLM(FilesMixin, ABC):
         return run_async_in_sync(self.aembedding(model, inputs, **kwargs), allow_running_loop=allow_running_loop)
 
     @handle_exceptions()
-    async def aembedding(self, model: str, inputs: str | list[str], **kwargs: Any) -> CreateEmbeddingResponse:
-        return await self._aembedding(model, inputs, **kwargs)
+    async def aembedding(self, model: str, inputs: EmbeddingInputs, **kwargs: Any) -> CreateEmbeddingResponse:
+        check_embedding_inputs(self, inputs)
+        # Providers that accept content parts widen their own `_aembedding` signature.
+        return await self._aembedding(model, cast("str | list[str]", inputs), **kwargs)
 
     async def _aembedding(self, model: str, inputs: str | list[str], **kwargs: Any) -> CreateEmbeddingResponse:
         if not self.SUPPORTS_EMBEDDING:
