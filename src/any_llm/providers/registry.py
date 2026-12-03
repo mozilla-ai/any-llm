@@ -221,6 +221,16 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         env_api_base_name="TOKENHUB_API_BASE",
         provider_documentation_url="https://tokenhub.com/docs",
     ),
+    "uncensoredlabs": OpenAICompatibleProviderConfig(
+        name="uncensoredlabs",
+        api_base="https://uncensoredlabs.dev/v1",
+        env_api_key_name="UNCENSOREDLABS_API_KEY",
+        env_api_base_name="UNCENSOREDLABS_API_BASE",
+        provider_documentation_url="https://uncensoredlabs.dev/docs",
+        supports_completion_reasoning=True,
+        supports_completion_image=True,
+        supports_responses=True,
+    ),
     "vllm": OpenAICompatibleProviderConfig(
         name="vllm",
         api_base="http://localhost:8000/v1",
