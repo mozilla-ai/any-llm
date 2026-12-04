@@ -1,4 +1,6 @@
 import json
+import re
+from collections.abc import Iterable, Iterator
 from time import time
 from typing import Any, Literal, cast
 
@@ -128,14 +130,75 @@ def _convert_response(response: dict[str, Any], model: str) -> ChatCompletion:
     )
 
 
+def _parse_stream_line(line: bytes) -> dict[str, Any] | None:
+    """Parse one line of a response stream, either JSON lines or server-sent events (`data: {...}`)."""
+    try:
+        payload = json.loads(line.strip().removeprefix(b"data:").decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+_MAX_STREAM_MESSAGE_BYTES = 1024 * 1024
+_STREAM_WHITESPACE = re.compile(r"[ \t\r]+")
+
+
+def _check_stream_message_size(size: int) -> None:
+    if size > _MAX_STREAM_MESSAGE_BYTES:
+        msg = f"SageMaker stream message exceeds {_MAX_STREAM_MESSAGE_BYTES} bytes"
+        raise ValueError(msg)
+
+
+def _iter_sagemaker_stream_lines(events: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Yield individual JSON objects from newline-delimited JSON or SSE payload parts."""
+    decoder = json.JSONDecoder()
+    pending = b""
+    for event in events:
+        part = event.get("PayloadPart", {}).get("Bytes", b"")
+        segments = part.split(b"\n")
+        for index, segment in enumerate(segments):
+            # Preserve split UTF-8 sequences byte for byte until the next PayloadPart.
+            line = (pending + segment).decode("utf-8", errors="surrogateescape")
+            offset = 0
+            while offset < len(line):
+                whitespace = _STREAM_WHITESPACE.match(line, offset)
+                if whitespace:
+                    offset = whitespace.end()
+                    if offset == len(line):
+                        break
+
+                start = offset
+                if line.startswith("data:", offset):
+                    start += len("data:")
+                    whitespace = _STREAM_WHITESPACE.match(line, start)
+                    if whitespace:
+                        start = whitespace.end()
+                if not line.startswith("{", start):
+                    break
+
+                try:
+                    _, end = decoder.raw_decode(line, start)
+                except json.JSONDecodeError:
+                    break
+
+                record = line[offset:end].encode("utf-8", errors="surrogateescape")
+                _check_stream_message_size(len(record))
+                offset = end
+                yield {"PayloadPart": {"Bytes": record}}
+
+            suffix = line[offset:].encode("utf-8", errors="surrogateescape")
+            _check_stream_message_size(len(suffix))
+            # A newline ends the record even when it is malformed or an SSE marker.
+            pending = suffix if index == len(segments) - 1 else b""
+
+
 def _create_openai_chunk_from_sagemaker_chunk(event: dict[str, Any], model: str) -> ChatCompletionChunk | None:
     """Create an OpenAI ChatCompletionChunk from a SageMaker streaming event."""
     if "PayloadPart" not in event:
         return None
 
-    try:
-        payload = json.loads(event["PayloadPart"]["Bytes"].decode("utf-8"))
-    except (json.JSONDecodeError, KeyError):
+    payload = _parse_stream_line(event["PayloadPart"].get("Bytes", b""))
+    if payload is None:
         return None
 
     content: str | None = None
@@ -183,12 +246,21 @@ def _create_openai_chunk_from_sagemaker_chunk(event: dict[str, Any], model: str)
     delta = ChoiceDelta(content=content, role="assistant", tool_calls=tool_calls)
     choice = ChunkChoice(delta=delta, finish_reason=finish_reason, index=0)
 
+    usage: CompletionUsage | None = None
+    if usage_data := payload.get("usage"):
+        usage = CompletionUsage(
+            completion_tokens=usage_data.get("completion_tokens", 0),
+            prompt_tokens=usage_data.get("prompt_tokens", 0),
+            total_tokens=usage_data.get("total_tokens", 0),
+        )
+
     return ChatCompletionChunk(
         id=payload.get("id") or f"chatcmpl-{int(time())}",
         choices=[choice],
         model=model,
         created=payload.get("created") or int(time()),
         object="chat.completion.chunk",
+        usage=usage,
     )
 
 
