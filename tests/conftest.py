@@ -91,7 +91,8 @@ def provider_reasoning_model_map() -> dict[LLMProvider, str]:
         # (https://docs.tokenfactory.nebius.com/november-2026-deprecation-notice).
         LLMProvider.PORTKEY: "@nebius-any-llm/openai/gpt-oss-120b",
         LLMProvider.MINIMAX: "MiniMax-M3.1-Flash",
-        LLMProvider.ZAI: "glm-4.5-flash",
+        # glm-5.3-flash allows 50 concurrent requests on the CI account (glm-4.5-flash allows 2).
+        LLMProvider.ZAI: "glm-5.3-flash",
         LLMProvider.DEEPINFRA: "deepseek-ai/DeepSeek-R1",
         LLMProvider.TELNYX: "moonshotai/Kimi-K2.6",
         # Always reasons, so reasoning content comes back whatever effort is asked for.
