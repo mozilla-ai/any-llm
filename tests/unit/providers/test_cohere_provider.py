@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -1552,3 +1553,180 @@ async def test_openai_style_params_are_renamed_for_chat_stream() -> None:
     assert sent["stop_sequences"] == ["END"]
     assert sent["p"] == 0.5
     assert sent["max_tokens"] == 64
+
+
+@pytest.mark.asyncio
+async def test_aembedding_splits_inputs_over_cohere_limit() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    async def fake_embed(**kwargs: Any) -> Any:
+        texts = kwargs["texts"]
+        if len(texts) > 96:
+            msg = f"total number of texts must be at most 96 - received {len(texts)}"
+            raise ValueError(msg)
+        return _mock_embed_by_type_response([[float(text)] for text in texts], input_tokens=len(texts))
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(side_effect=fake_embed)
+
+        provider = CohereProvider(api_key="test-key")
+        result = await provider._aembedding("embed-v4.0", [str(i) for i in range(200)], input_type="search_query")
+
+    assert [len(call.kwargs["texts"]) for call in mock_client.embed.call_args_list] == [96, 96, 8]
+    assert all(call.kwargs["input_type"] == "search_query" for call in mock_client.embed.call_args_list)
+    assert [item.index for item in result.data] == list(range(200))
+    assert [item.embedding[0] for item in result.data] == [float(i) for i in range(200)]
+    assert result.usage.prompt_tokens == 200
+
+
+@pytest.mark.asyncio
+async def test_aembedding_sends_one_request_at_the_cohere_limit() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]], input_tokens=96))
+
+        provider = CohereProvider(api_key="test-key")
+        await provider._aembedding("embed-v4.0", [str(i) for i in range(96)], input_type="search_query")
+
+    assert mock_client.embed.call_count == 1
+    assert len(mock_client.embed.call_args.kwargs["texts"]) == 96
+
+
+@pytest.mark.asyncio
+async def test_aembedding_does_not_split_a_request_carrying_images() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]], input_tokens=0))
+
+        provider = CohereProvider(api_key="test-key")
+        # Cohere's own batching skips images too: one image per batch would embed it once per batch.
+        await provider._aembedding(
+            "embed-v4.0",
+            [str(i) for i in range(200)],
+            input_type="image",
+            images=["data:image/png;base64,AAAA"],
+        )
+
+    assert mock_client.embed.call_count == 1
+    assert len(mock_client.embed.call_args.kwargs["texts"]) == 200
+    assert mock_client.embed.call_args.kwargs["images"] == ["data:image/png;base64,AAAA"]
+
+
+@pytest.mark.asyncio
+async def test_aembedding_caps_batches_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere import cohere as cohere_module
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    monkeypatch.setattr(cohere_module, "_MAX_CONCURRENT_EMBEDS", 2)
+    in_flight = 0
+    peak = 0
+
+    async def fake_embed(**kwargs: Any) -> Any:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return _mock_embed_by_type_response(
+            [[float(text)] for text in kwargs["texts"]], input_tokens=len(kwargs["texts"])
+        )
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(side_effect=fake_embed)
+
+        provider = CohereProvider(api_key="test-key")
+        result = await provider._aembedding("embed-v4.0", [str(i) for i in range(480)], input_type="search_query")
+
+    assert mock_client.embed.call_count == 5
+    assert peak == 2
+    assert [item.embedding[0] for item in result.data] == [float(i) for i in range(480)]
+
+
+@pytest.mark.asyncio
+async def test_aembedding_batching_false_sends_one_request() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]], input_tokens=200))
+
+        provider = CohereProvider(api_key="test-key")
+        await provider._aembedding(
+            "embed-v4.0", [str(i) for i in range(200)], input_type="search_query", batching=False
+        )
+
+    assert mock_client.embed.call_count == 1
+    sent = mock_client.embed.call_args.kwargs
+    assert len(sent["texts"]) == 200
+    # `batching` is the v1 client's parameter, not the v2 endpoint's.
+    assert "batching" not in sent
+
+
+@pytest.mark.asyncio
+async def test_aembedding_sends_an_image_only_request_once() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]], input_tokens=0))
+
+        provider = CohereProvider(api_key="test-key")
+        await provider._aembedding(
+            "embed-v4.0", [], texts=None, input_type="image", images=["data:image/png;base64,AAAA"]
+        )
+
+    assert mock_client.embed.call_count == 1
+    sent = mock_client.embed.call_args.kwargs
+    assert sent["texts"] is None
+    assert sent["images"] == ["data:image/png;base64,AAAA"]
+
+
+@pytest.mark.asyncio
+async def test_aembedding_cancels_pending_batches_when_one_fails() -> None:
+    pytest.importorskip("cohere")
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    cancelled: list[str] = []
+
+    async def fake_embed(**kwargs: Any) -> Any:
+        first = kwargs["texts"][0]
+        if first == "0":
+            # Let the other batches start before failing, so there is something to cancel.
+            await asyncio.sleep(0.01)
+            msg = "upstream failed"
+            raise RuntimeError(msg)
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.append(first)
+            raise
+        return _mock_embed_by_type_response([[float(first)]])
+
+    with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
+        mock_client = Mock()
+        mock_cohere.AsyncClientV2.return_value = mock_client
+        mock_client.embed = AsyncMock(side_effect=fake_embed)
+
+        provider = CohereProvider(api_key="test-key")
+        with pytest.raises(RuntimeError, match="upstream failed"):
+            await provider._aembedding("embed-v4.0", [str(i) for i in range(200)], input_type="search_query")
+
+    assert cancelled == ["96", "192"]

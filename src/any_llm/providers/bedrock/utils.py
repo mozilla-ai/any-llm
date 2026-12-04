@@ -1,4 +1,5 @@
 import base64
+import copy
 import json
 from time import time
 from typing import Any, Literal, cast
@@ -86,9 +87,79 @@ def _is_gpt_oss_model(model_id: str) -> bool:
     return "openai.gpt-oss" in model_id
 
 
+def _is_ergo_model(model_id: str) -> bool:
+    """Return True if the Bedrock model id refers to Amazon's Ergo models."""
+    return "amazon.ergo" in model_id
+
+
 def _is_llama_model(model_id: str) -> bool:
     """Return True if the Bedrock model id refers to one of Meta's Llama models."""
     return "meta.llama" in model_id
+
+
+# The model families Bedrock prices prompt-cache reads and writes for. A cachePoint is sent only to
+# these, since a Claude Code client marks every request and most Bedrock models do not cache.
+_PROMPT_CACHING_MODEL_FAMILIES = ("anthropic.", "amazon.nova", "amazon.ergo")
+
+# Bedrock refuses a request with more cache checkpoints than this.
+_MAX_CACHE_POINTS = 4
+
+
+def _supports_prompt_caching(model_id: str) -> bool:
+    """Return True if the Bedrock model id belongs to a family that takes Converse cachePoint blocks."""
+    return any(family in model_id for family in _PROMPT_CACHING_MODEL_FAMILIES)
+
+
+def _cache_point(message: dict[str, Any], *, ttl: bool) -> dict[str, Any] | None:
+    """Return the cachePoint block for a message carrying a `cache_control` breakpoint, or None.
+
+    A breakpoint sits on the message, in the `extra_content` side-channel the Messages bridge
+    fills, or on one of its content parts. With ``ttl``, the longest TTL any of them asks for is
+    carried; without it the checkpoint takes the model's own TTL (Nova documents only five
+    minutes, Ergo thirty), since a TTL the model does not support may be refused.
+    """
+    marks: list[Any] = [message.get("cache_control")]
+    extra_content = message.get("extra_content")
+    if isinstance(extra_content, dict):
+        marks.append(extra_content.get("cache_control"))
+    content = message.get("content")
+    if isinstance(content, list):
+        marks.extend(part.get("cache_control") for part in content if isinstance(part, dict))
+    ttls = {mark.get("ttl") for mark in marks if isinstance(mark, dict) and mark.get("type") == "ephemeral"}
+    if not ttls:
+        return None
+    cache_point: dict[str, Any] = {"type": "default"}
+    if ttl and "1h" in ttls:
+        cache_point["ttl"] = "1h"
+    elif ttl and "5m" in ttls:
+        cache_point["ttl"] = "5m"
+    return {"cachePoint": cache_point}
+
+
+def _settle_cache_points(system: list[dict[str, Any]], messages: list[dict[str, Any]]) -> None:
+    """Make the cachePoint blocks a request Bedrock accepts.
+
+    Past Bedrock's limit the earliest are dropped, since a later one caches a longer prefix. Bedrock
+    also refuses a 1h checkpoint after a shorter one, which hoisting a system message can produce,
+    so such a checkpoint falls back to the default TTL.
+    """
+    contents = [system, *(message["content"] for message in messages)]
+    excess = sum("cachePoint" in block for content in contents for block in content) - _MAX_CACHE_POINTS
+    seen_shorter = False
+    for content in contents:
+        kept = []
+        for block in content:
+            if "cachePoint" not in block:
+                kept.append(block)
+            elif excess > 0:
+                excess -= 1
+            else:
+                if block["cachePoint"].get("ttl") != "1h":
+                    seen_shorter = True
+                elif seen_shorter:
+                    del block["cachePoint"]["ttl"]
+                kept.append(block)
+        content[:] = kept
 
 
 def _reject_json_constant(constant: str) -> Any:
@@ -143,6 +214,117 @@ def _recover_text_tool_call(completion: ChatCompletion, tool_names: set[str]) ->
 # `additionalModelRequestFields`. https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-openai.html
 _GPT_OSS_REASONING_EFFORTS = ("low", "medium", "high")
 
+# Ergo takes `reasoning.effort` in the same place. It refuses "none", so an effort that
+# disables reasoning is left out rather than sent.
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+_ERGO_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def _response_format_schema(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
+    """Return the JSON schema ``response_format`` names, refusing the shapes Bedrock cannot carry."""
+    if is_structured_output_type(response_format):
+        return get_json_schema(response_format)
+    if not isinstance(response_format, dict):
+        msg = f"Unsupported response_format: {response_format}"
+        raise ValueError(msg)
+    if response_format.get("type") == "json_schema":
+        json_schema = response_format.get("json_schema")
+        if not isinstance(json_schema, dict) or not isinstance(json_schema.get("schema"), dict):
+            msg = "response_format with type 'json_schema' must include a dict-valued 'json_schema.schema'"
+            raise ValueError(msg)
+        return cast("dict[str, Any]", json_schema["schema"])
+    if response_format.get("type") == "json_object":
+        msg = "response_format with type 'json_object'"
+        raise UnsupportedParameterError(
+            msg,
+            provider_name,
+            "Use a Pydantic model or json_schema format instead.",
+        )
+    msg = f"Unsupported response_format type: {response_format.get('type')}"
+    raise ValueError(msg)
+
+
+def _is_object_schema(node: dict[str, Any]) -> bool:
+    """Return True if ``node`` is the schema of an object, however it spells the type."""
+    declared = node.get("type")
+    if declared == "object" or (isinstance(declared, list) and "object" in declared):
+        return True
+    return "properties" in node or "additionalProperties" in node
+
+
+# The keywords whose value is a schema, grouped by the shape of that value. The walk follows
+# these rather than every dictionary, since the maps that hold subschemas are not schemas
+# themselves: a field named ``properties`` or ``additionalProperties`` would otherwise be read
+# as the keyword it is named after, and a ``default`` or ``examples`` value would be rewritten.
+_SCHEMA_MAP_KEYWORDS = ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas")
+_SCHEMA_KEYWORDS = (
+    "items",
+    "additionalItems",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+)
+_SCHEMA_LIST_KEYWORDS = ("allOf", "anyOf", "oneOf", "prefixItems")
+
+
+def _require_closed_objects(schema: dict[str, Any], provider_name: str) -> None:
+    """Set ``additionalProperties: false`` on every object schema in ``schema``, in place.
+
+    Converse answers a native structured-output schema with a 400 when any object omits the
+    keyword, and it accepts no other value, so a schema that maps keys to a value schema (a
+    ``dict`` field, or ``extra="allow"``) has no native form to send and is refused here.
+    """
+    if _is_object_schema(schema):
+        additional = schema.get("additionalProperties", False)
+        if additional is not False:
+            msg = "response_format schema with additionalProperties other than false"
+            raise UnsupportedParameterError(
+                msg,
+                provider_name,
+                "Bedrock structured output requires additionalProperties: false on every object, so a "
+                "map-shaped schema cannot be sent. Name the fields instead of mapping keys to a schema.",
+            )
+        schema["additionalProperties"] = False
+
+    for keyword in _SCHEMA_MAP_KEYWORDS:
+        subschemas = schema.get(keyword)
+        if isinstance(subschemas, dict):
+            for subschema in subschemas.values():
+                if isinstance(subschema, dict):
+                    _require_closed_objects(subschema, provider_name)
+    for keyword in _SCHEMA_KEYWORDS:
+        subschema = schema.get(keyword)
+        if isinstance(subschema, dict):
+            _require_closed_objects(subschema, provider_name)
+        elif isinstance(subschema, list):
+            # Draft-07 spells tuple validation as a list under `items`.
+            for item in subschema:
+                if isinstance(item, dict):
+                    _require_closed_objects(item, provider_name)
+    for keyword in _SCHEMA_LIST_KEYWORDS:
+        subschemas = schema.get(keyword)
+        if isinstance(subschemas, list):
+            for subschema in subschemas:
+                if isinstance(subschema, dict):
+                    _require_closed_objects(subschema, provider_name)
+
+
+def _native_structured_output_schema(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
+    """Return the schema in the shape Converse's native structured output validates.
+
+    The walk works on a copy: the forced-tool emulation sends the caller's schema unchanged,
+    and a caller's own dict is theirs to keep.
+    https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
+    """
+    schema = copy.deepcopy(_response_format_schema(response_format, provider_name))
+    _require_closed_objects(schema, provider_name)
+    return schema
+
 
 def _convert_response_format_to_tool_spec(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
     """Convert an any-llm response_format into a synthetic Bedrock toolSpec.
@@ -151,36 +333,34 @@ def _convert_response_format_to_tool_spec(response_format: dict[str, Any] | type
     support forcing a single tool call. Wrapping the requested JSON schema as a
     tool's input schema lets us emulate `response_format` via `toolChoice`.
     """
-    if is_structured_output_type(response_format):
-        schema = get_json_schema(response_format)
-    elif isinstance(response_format, dict):
-        if response_format.get("type") == "json_schema":
-            json_schema = response_format.get("json_schema")
-            if not isinstance(json_schema, dict) or not isinstance(json_schema.get("schema"), dict):
-                msg = "response_format with type 'json_schema' must include a dict-valued 'json_schema.schema'"
-                raise ValueError(msg)
-            schema = json_schema["schema"]
-        elif response_format.get("type") == "json_object":
-            msg = "response_format with type 'json_object'"
-            raise UnsupportedParameterError(
-                msg,
-                provider_name,
-                "Use a Pydantic model or json_schema format instead.",
-            )
-        else:
-            msg = f"Unsupported response_format type: {response_format.get('type')}"
-            raise ValueError(msg)
-    else:
-        msg = f"Unsupported response_format: {response_format}"
-        raise ValueError(msg)
-
     return {
         "toolSpec": {
             "name": _STRUCTURED_OUTPUT_TOOL_NAME,
             "description": "Provide the response matching the required schema.",
-            "inputSchema": {"json": schema},
+            "inputSchema": {"json": _response_format_schema(response_format, provider_name)},
         }
     }
+
+
+def _convert_response_format_to_output_config(
+    response_format: dict[str, Any] | type, provider_name: str
+) -> dict[str, Any]:
+    """Convert an any-llm response_format into Converse's native structured-output `outputConfig`.
+
+    Ergo validates the schema itself, so the format travels here rather than as a forced
+    tool call, and Converse takes the schema as a JSON string.
+    https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
+    """
+    json_schema: dict[str, Any] = {
+        "schema": json.dumps(_native_structured_output_schema(response_format, provider_name)),
+        "name": "structured_output",
+    }
+    if isinstance(response_format, dict) and isinstance(response_format.get("json_schema"), dict):
+        named = response_format["json_schema"]
+        json_schema["name"] = named.get("name") or json_schema["name"]
+        if named.get("description"):
+            json_schema["description"] = named["description"]
+    return {"textFormat": {"type": "json_schema", "structure": {"jsonSchema": json_schema}}}
 
 
 def _check_no_reserved_tool_name_collision(tools: list[dict[str, Any]] | None) -> None:
@@ -210,7 +390,9 @@ def _build_tool_config(params: CompletionParams) -> dict[str, Any] | None:
     """
     _check_no_reserved_tool_name_collision(params.tools)
 
-    if params.response_format is None:
+    if params.response_format is None or _is_ergo_model(params.model_id):
+        # Ergo carries a format in `outputConfig` (see `_convert_response_format_to_output_config`),
+        # so it keeps its own tools instead of forcing the structured-output one.
         if params.tool_choice == "none":
             # Converse has no "none" choice, so the tools are withheld; `_replayed_tool_config`
             # still declares the ones the history called, which Converse requires.
@@ -221,6 +403,7 @@ def _build_tool_config(params: CompletionParams) -> dict[str, Any] | None:
             and params.reasoning_effort is not None
             and params.reasoning_effort not in ("auto", "none")
             and not _is_gpt_oss_model(params.model_id)
+            and not _is_ergo_model(params.model_id)
         ):
             msg = "tool_choice with reasoning_effort"
             raise UnsupportedParameterError(
@@ -304,12 +487,18 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
     # may front a Claude model without naming it, so it keeps the Claude shape rather than being refused.
     opaque_arn = params.model_id.startswith("arn:")
     gpt_oss = _is_gpt_oss_model(params.model_id)
+    ergo = _is_ergo_model(params.model_id)
     if reasoning_enabled and gpt_oss and params.reasoning_effort not in _GPT_OSS_REASONING_EFFORTS:
         msg = f"reasoning_effort '{params.reasoning_effort}'"
         raise UnsupportedParameterError(
             msg, "bedrock", f"gpt-oss on Bedrock takes one of: {', '.join(_GPT_OSS_REASONING_EFFORTS)}."
         )
-    if reasoning_enabled and not gpt_oss and not _is_anthropic_model(params.model_id) and not opaque_arn:
+    if reasoning_enabled and ergo and params.reasoning_effort not in _ERGO_REASONING_EFFORTS:
+        msg = f"reasoning_effort '{params.reasoning_effort}'"
+        raise UnsupportedParameterError(
+            msg, "bedrock", f"Amazon Ergo on Bedrock takes one of: {', '.join(_ERGO_REASONING_EFFORTS)}."
+        )
+    if reasoning_enabled and not (gpt_oss or ergo) and not _is_anthropic_model(params.model_id) and not opaque_arn:
         # `reasoning_config` with `budget_tokens` is Claude's extended thinking; other model
         # families on Bedrock each take their own reasoning field, and reject this object.
         msg = "reasoning_effort"
@@ -334,11 +523,26 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
     if inference_config:
         result_kwargs["inferenceConfig"] = inference_config
 
+    if params.response_format is not None and ergo:
+        result_kwargs["outputConfig"] = _convert_response_format_to_output_config(params.response_format, "bedrock")
+
     if reasoning_enabled and gpt_oss:
         result_kwargs["additionalModelRequestFields"] = {
             **result_kwargs.get("additionalModelRequestFields", {}),
             "reasoning_effort": params.reasoning_effort,
         }
+    elif reasoning_enabled and ergo:
+        ergo_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
+        caller_reasoning = ergo_fields.get("reasoning")
+        caller_reasoning = caller_reasoning if isinstance(caller_reasoning, dict) else {}
+        # Ergo reasons by default and hands the reasoning back encrypted as `redactedContent`
+        # unless a summary is asked for. AWS documents `reasoning.summary` for its OpenAI-shaped
+        # models rather than for Ergo, so the default is set here instead of left to callers.
+        # The caller's own keys, `summary` included, survive; the `reasoning_effort` parameter
+        # wins on `effort`, since it is the documented way to set that level.
+        merged_reasoning: dict[str, Any] = {**caller_reasoning, "effort": params.reasoning_effort}
+        merged_reasoning.setdefault("summary", "auto")
+        result_kwargs["additionalModelRequestFields"] = {**ergo_fields, "reasoning": merged_reasoning}
     elif reasoning_enabled:
         additional_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
         reasoning_config: dict[str, Any] = {"type": "enabled"}
@@ -347,7 +551,11 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         additional_fields["reasoning_config"] = reasoning_config
         result_kwargs["additionalModelRequestFields"] = additional_fields
 
-    system_message, formatted_messages = _convert_messages(params.messages)
+    system_message, formatted_messages = _convert_messages(
+        params.messages,
+        cache_points=_supports_prompt_caching(params.model_id),
+        cache_ttl=_is_anthropic_model(params.model_id),
+    )
     result_kwargs["messages"] = formatted_messages
     if "toolConfig" not in result_kwargs:
         replayed_tool_config = _replayed_tool_config(formatted_messages)
@@ -526,7 +734,9 @@ def _convert_system_content(content: Any) -> list[dict[str, Any]]:
     return result
 
 
-def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _convert_messages(
+    messages: list[dict[str, Any]], *, cache_points: bool = False, cache_ttl: bool = False
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Convert messages to AWS Bedrock format.
 
     Bedrock requires that consecutive tool results are merged into a single user message.
@@ -536,6 +746,10 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
 
     Every system message, wherever it appears, is hoisted into the system prompt in order,
     since Converse has no system role inside the conversation.
+
+    With ``cache_points``, a message carrying a ``cache_control`` breakpoint is followed by a
+    cachePoint block, which caches the prompt up to the end of that message. Only with
+    ``cache_ttl`` does that block carry the TTL the breakpoint asked for.
     """
     system_message: list[dict[str, Any]] = []
 
@@ -549,16 +763,23 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
             pending_tool_results.clear()
 
     for message in messages:
+        cache_point = _cache_point(message, ttl=cache_ttl) if cache_points else None
         if message["role"] == "system":
             system_message.extend(_convert_system_content(message.get("content")))
+            if cache_point:
+                system_message.append(cache_point)
         elif message["role"] == "tool":
             tool_result_content = _convert_tool_result_content(message)
             if tool_result_content:
                 pending_tool_results.append(tool_result_content)
+                if cache_point:
+                    pending_tool_results.append(cache_point)
         elif message["role"] == "assistant":
             flush_tool_results()
             bedrock_message = _convert_assistant(message)
             if bedrock_message:
+                if cache_point:
+                    bedrock_message["content"].append(cache_point)
                 formatted_messages.append(bedrock_message)
         else:  # user messages
             flush_tool_results()
@@ -569,6 +790,8 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
             else:
                 # Simple text content
                 converted_content = [{"text": content}]
+            if cache_point:
+                converted_content.append(cache_point)
             # Bedrock requires alternating roles, so a user turn landing straight after another
             # one extends it instead of starting a second. Reachable whenever a user message
             # follows a tool-result flush, as it does for an attachment carried out of a tool
@@ -586,6 +809,8 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
     # Flush any remaining tool results at the end
     flush_tool_results()
 
+    if cache_points:
+        _settle_cache_points(system_message, formatted_messages)
     return system_message, formatted_messages
 
 
@@ -616,15 +841,61 @@ def _convert_tool_result_content(message: dict[str, Any]) -> dict[str, Any] | No
     return {"toolResult": {"toolUseId": tool_call_id, "content": content}}
 
 
+def _convert_assistant_content(content: Any) -> list[dict[str, Any]]:
+    """Convert an assistant message's string or content parts into Bedrock text blocks.
+
+    OpenAI lets assistant content be a list of ``text`` and ``refusal`` parts instead of a string.
+    A refusal is what the model said, so it is replayed as text. Empty text is left out, since
+    Converse refuses a blank text block. A shape that cannot be replayed is refused rather than
+    dropped: the turn would leave the prompt without a word, and the user turns around it merge.
+
+    Raises:
+        InvalidRequestError: If the content is neither a string nor a list of parts, or a part's
+            text is not a string.
+        UnsupportedParameterError: If a part is neither text nor refusal.
+    """
+    if content is None:
+        return []
+    if isinstance(content, str):
+        return [{"text": content}] if content else []
+    if not isinstance(content, list):
+        msg = "Assistant message content must be a string or a list of text and refusal parts."
+        raise InvalidRequestError(msg, provider_name="bedrock")
+
+    blocks = []
+    for part in content:
+        if not isinstance(part, dict):
+            msg = "Assistant message content parts must be text or refusal objects."
+            raise InvalidRequestError(msg, provider_name="bedrock")
+        part_type = part.get("type")
+        if part_type not in ("text", "refusal"):
+            msg = "assistant content"
+            raise UnsupportedParameterError(msg, "bedrock", "Assistant messages only accept text and refusal parts.")
+        text = part.get(part_type)
+        if not isinstance(text, str):
+            msg = f"Assistant message {part_type} content must be a string."
+            raise InvalidRequestError(msg, provider_name="bedrock")
+        # Bedrock's ContentBlock.text has a minimum length of 1.
+        if text:
+            blocks.append({"text": text})
+    return blocks
+
+
 def _convert_assistant(message: dict[str, Any]) -> dict[str, Any] | None:
     """Convert OpenAI assistant format to AWS Bedrock format."""
     if message["role"] != "assistant":
         return None
 
-    content = []
+    content = _convert_assistant_content(message.get("content"))
 
-    if message.get("content"):
-        content.append({"text": message["content"]})
+    # Chat Completions carries a refusal in its own field, beside the refusal parts the list form holds.
+    refusal = message.get("refusal")
+    if refusal is not None:
+        if not isinstance(refusal, str):
+            msg = "Assistant message refusal must be a string."
+            raise InvalidRequestError(msg, provider_name="bedrock")
+        if refusal:
+            content.append({"text": refusal})
 
     if message.get("tool_calls"):
         for tool_call in message["tool_calls"]:

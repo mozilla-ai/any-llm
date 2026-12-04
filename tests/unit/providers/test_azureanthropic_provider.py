@@ -1,7 +1,9 @@
 from contextlib import contextmanager
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx2
 import pytest
+from anthropic import APIStatusError
 
 from any_llm.providers.azureanthropic.azureanthropic import AzureanthropicProvider
 from any_llm.types.completion import CompletionParams
@@ -13,7 +15,7 @@ def mock_azureanthropic_provider():  # type: ignore[no-untyped-def]
         patch("any_llm.providers.azureanthropic.azureanthropic.AsyncAnthropicFoundry") as mock_foundry,
         patch("any_llm.providers.anthropic.base._convert_response"),
     ):
-        mock_client = Mock()
+        mock_client = MagicMock()
         mock_foundry.return_value = mock_client
         mock_client.messages.create = AsyncMock()
         yield mock_foundry
@@ -161,3 +163,27 @@ def test_azureanthropic_supports_completion() -> None:
         assert provider.SUPPORTS_COMPLETION_STREAMING is True
         assert provider.SUPPORTS_COMPLETION_REASONING is True
         assert provider.SUPPORTS_COMPLETION_IMAGE is True
+
+
+@pytest.mark.asyncio
+async def test_azureanthropic_api_key_is_not_sent_to_the_host_a_redirect_names() -> None:
+    seen: dict[str, tuple[str | None, str | None]] = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen[request.url.host] = (request.headers.get("x-api-key"), request.headers.get("api-key"))
+        if request.url.host == "api.example.com":
+            return httpx2.Response(307, headers={"location": "https://other.example.net/v1/messages"})
+        return httpx2.Response(400, json={})
+
+    http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True)
+    provider = AzureanthropicProvider(
+        api_key="secret", api_base="https://api.example.com", http_client=http_client, max_retries=0
+    )
+
+    with pytest.raises(APIStatusError):
+        await provider.client.messages.create(
+            model="model-id", max_tokens=1, messages=[{"role": "user", "content": "hi"}]
+        )
+
+    assert seen["api.example.com"][0] == "secret"
+    assert seen["other.example.net"] == (None, None)

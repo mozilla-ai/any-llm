@@ -7,7 +7,7 @@ import json
 import os
 import threading
 from time import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from typing_extensions import override
 
@@ -16,6 +16,7 @@ from any_llm.exceptions import (
     BatchNotCompleteError,
     InvalidRequestError,
     MissingApiKeyError,
+    ProviderError,
     UnsupportedParameterError,
 )
 from any_llm.logging import logger
@@ -214,6 +215,9 @@ class BedrockProvider(AnyLLM):
     SUPPORTS_MESSAGES_NATIVE = True
     # Claude and Pegasus models only, see `supports_completion_response_format`.
     SUPPORTS_COMPLETION_RESPONSE_FORMAT = True
+
+    # The Converse conversion turns the bridge's breakpoints into cachePoint blocks, see `_convert_messages`.
+    _READS_CACHE_CONTROL_SIDE_CHANNEL: ClassVar[bool] = True
 
     # boto3's Converse API has no per-request timeout, so it is translated into a per-timeout
     # boto3 client in _completion via _client_for_timeout. A caller-supplied `client=` can't be
@@ -433,11 +437,25 @@ class BedrockProvider(AnyLLM):
         events = iter(event_stream)
         tool_index_map: dict[int, int] = {}
         created = int(time())
+        # A choice that started must get a finish_reason. One that has it stays finished, even if a
+        # later usage chunk repeats it without one; a stream that sent no choices ends normally.
+        started: set[int] = set()
+        finished: set[int] = set()
         try:
             while (item := await asyncio.to_thread(next, events, None)) is not None:
                 chunk = _create_openai_chunk_from_aws_chunk(item, model_id, tool_index_map, response_id, created)
                 if chunk is not None:
+                    for choice in chunk.choices:
+                        started.add(choice.index)
+                        if choice.finish_reason is not None:
+                            finished.add(choice.index)
                     yield chunk
+            if unfinished := started - finished:
+                msg = (
+                    "The stream ended before the provider sent a finish_reason for choice(s) "
+                    f"{sorted(unfinished)}; the response is incomplete."
+                )
+                raise ProviderError(msg, provider_name=BedrockProvider.PROVIDER_NAME)
         finally:
             event_stream.close()
 
@@ -643,10 +661,19 @@ class BedrockProvider(AnyLLM):
             raise UnsupportedParameterError(parameter_name, self.PROVIDER_NAME, additional_message)
 
         # Anthropic's service_tier values mean nothing to Bedrock, whose own tiers are a separate
-        # InvokeModel parameter; the Converse bridge drops it too.
+        # InvokeModel parameter; the Converse bridge drops it too. `safeguards` goes with them:
+        # its beta is not in the betas Bedrock accepts, so InvokeModel cannot act on the field.
         body = params.model_dump(
             exclude_none=True,
-            exclude={"model", "stream", "betas", "output_format", "service_tier", "cache_control"},
+            exclude={
+                "model",
+                "stream",
+                "betas",
+                "output_format",
+                "safeguards",
+                "service_tier",
+                "cache_control",
+            },
         )
         if params.cache_control is not None:
             _place_cache_breakpoint(body, params.cache_control)

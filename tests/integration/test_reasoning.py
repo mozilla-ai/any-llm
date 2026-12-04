@@ -57,6 +57,8 @@ async def test_completion_reasoning(
                 # is sent, which MistralProvider does for an explicit reasoning effort but not
                 # for "auto" (see _REASONING_EFFORT_TO_MISTRAL).
                 LLMProvider.MISTRAL,
+                # glm-5-4 reasons either way; an explicit value is what exercises reasoning_effort on Verda.
+                LLMProvider.VERDA,
             )
             else "auto",
             max_tokens=4096
@@ -124,6 +126,8 @@ async def test_completion_reasoning_streaming(
                 # is sent, which MistralProvider does for an explicit reasoning effort but not
                 # for "auto" (see _REASONING_EFFORT_TO_MISTRAL).
                 LLMProvider.MISTRAL,
+                # glm-5-4 reasons either way; an explicit value is what exercises reasoning_effort on Verda.
+                LLMProvider.VERDA,
             )
             else "auto",
             max_tokens=4999

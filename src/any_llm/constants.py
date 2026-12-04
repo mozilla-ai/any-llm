@@ -80,6 +80,7 @@ class LLMProvider(StrEnum):
     SAGEMAKER = "sagemaker"
     SARVAM = "sarvam"
     TOGETHER = "together"
+    VERDA = "verda"
     VERTEXAI = "vertexai"
     VERTEXAIANTHROPIC = "vertexaianthropic"
     VLLM = "vllm"
@@ -176,6 +177,7 @@ VERIFIED_PROVIDERS: frozenset[str] = VERIFIED_LOCAL_PROVIDERS | frozenset(
         LLMProvider.TOGETHER,
         LLMProvider.SAMBANOVA,
         LLMProvider.TYPESAFE,
+        LLMProvider.VERDA,
         LLMProvider.VOYAGE,
         LLMProvider.XAI,
         LLMProvider.ZAI,

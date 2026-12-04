@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import MissingApiKeyError
+from any_llm.exceptions import MissingApiKeyError, ProviderError
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
     from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
     from any_llm.types.model import Model
+
+_BLOCKED_REDIRECT_HEADERS = ["Authorization", "x-ms-authorization-auxiliary", "api-key"]
 
 
 class AzureProvider(AnyLLM):
@@ -102,6 +104,10 @@ class AzureProvider(AnyLLM):
             )
             raise ValueError(msg)
 
+        # azure-core removes only its default sensitive headers when a redirect changes domain, and
+        # the key travels in `api-key`.
+        kwargs.setdefault("blocked_redirect_headers", _BLOCKED_REDIRECT_HEADERS)
+
         self.chat_client = aio.ChatCompletionsClient(
             endpoint=api_base,
             credential=credential,
@@ -130,8 +136,23 @@ class AzureProvider(AnyLLM):
         )
 
         indexer = _ToolCallIndexer()
+        # A choice that started must get a finish_reason. One that has it stays finished, even if a
+        # later usage chunk repeats it without one; a stream that sent no choices ends normally.
+        started: set[int] = set()
+        finished: set[int] = set()
         async for chunk in azure_stream:
-            yield _create_openai_chunk_from_azure_chunk(chunk, indexer)
+            converted = _create_openai_chunk_from_azure_chunk(chunk, indexer)
+            for choice in converted.choices:
+                started.add(choice.index)
+                if choice.finish_reason is not None:
+                    finished.add(choice.index)
+            yield converted
+        if unfinished := started - finished:
+            msg = (
+                "The stream ended before the provider sent a finish_reason for choice(s) "
+                f"{sorted(unfinished)}; the response is incomplete."
+            )
+            raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
 
     @override
     async def _acompletion(

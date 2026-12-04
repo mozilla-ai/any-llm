@@ -20,7 +20,12 @@ HF_STRUCTURED_RESPONSES_BROKEN = [LLMProvider.HUGGINGFACE]
 
 # Nebius serves /v1/responses for some models only and refuses the rest with HTTP 400
 # "This model does not support Responses API" (openai/gpt-oss-120b among them).
-RESPONSES_MODEL_OVERRIDES = {LLMProvider.NEBIUS: "deepseek-ai/DeepSeek-V4.1-Flash"}
+# DeepSeek-V4.1-Flash-1017 replaces DeepSeek-V4.1-Flash, which Nebius removed on 2026-11-09
+# (https://docs.tokenfactory.nebius.com/november-2026-deprecation-notice).
+RESPONSES_MODEL_OVERRIDES = {LLMProvider.NEBIUS: "deepseek-ai/DeepSeek-V4.1-Flash-1017"}
+
+# The Fireworks test account has Zero Data Retention, which refuses stored responses with HTTP 403.
+RESPONSES_KWARGS: dict[LLMProvider, dict[str, Any]] = {LLMProvider.FIREWORKS: {"store": False}}
 
 
 @pytest.mark.asyncio
@@ -39,6 +44,7 @@ async def test_responses_async(
             model_id,
             input_data="What's the capital of France? Please think step by step.",
             instructions="Talk like a pirate.",
+            **RESPONSES_KWARGS.get(provider, {}),
         )
     except MissingApiKeyError:
         if provider in EXPECTED_PROVIDERS:
@@ -79,6 +85,7 @@ async def test_responses_format_basemodel(
             model_id,
             input_data="What is the capital of France?",
             response_format=CityResponse,
+            **RESPONSES_KWARGS.get(provider, {}),
         )
     except MissingApiKeyError:
         if provider in EXPECTED_PROVIDERS:
@@ -122,6 +129,7 @@ async def test_responses_format_dataclass(
             model_id,
             input_data="What is the capital of France?",
             response_format=CityResponse,
+            **RESPONSES_KWARGS.get(provider, {}),
         )
     except MissingApiKeyError:
         if provider in EXPECTED_PROVIDERS:

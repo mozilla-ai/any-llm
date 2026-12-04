@@ -6,6 +6,7 @@ from typing import Any
 from typing_extensions import override
 
 from any_llm.providers.anthropic.base import BaseAnthropicProvider
+from any_llm.utils.redirects import strip_headers_on_redirect
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -53,3 +54,5 @@ class AzureanthropicProvider(BaseAnthropicProvider):
                 api_key=api_key,
                 **kwargs,
             )
+        # Foundry sends the key under both names.
+        strip_headers_on_redirect(self.client._client, "x-api-key", "api-key")
