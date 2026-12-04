@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -14,12 +16,14 @@ from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.openai.base import BaseOpenAIProvider
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncIterator, Sequence
 
+    from openresponses_types import ResponseResource
     from tinfoil.client import VerificationDocument
 
-    from any_llm.types.completion import CompletionParams
+    from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
     from any_llm.types.model import Model
+    from any_llm.types.responses import ParsedResponse, Response, ResponsesParams, ResponseStreamEvent
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -151,24 +155,18 @@ class TinfoilProvider(BaseOpenAIProvider):
         self._client_options = kwargs
         self._secure_client: SecureClient | None = None
         self._attested_client: AsyncOpenAI | None = None
+        self._attesting = threading.Lock()
 
     # The base class declares `client` as an attribute, which mypy cannot mark as overridden by a property.
     @property  # type: ignore[explicit-override]
     def client(self) -> AsyncOpenAI:
-        """The OpenAI client on the attested HTTP client, built and verified on first use."""
-        if self._attested_client is None:
-            secure_client = SecureClient(base_url=self._api_base, **self._secure_options)
-            # The tinfoil SDK builds an httpx client. Newer openai releases annotate `http_client` as an
-            # httpx2 client but still accept httpx ones, which is what the SDK's own AsyncTinfoilAI relies on.
-            http_client: Any = secure_client.make_secure_async_http_client()
-            http_client.event_hooks["request"].append(_label_the_request)
-            self._attested_client = AsyncOpenAI(
-                base_url=self._api_base or f"https://{secure_client.enclave}/v1/",
-                api_key=self._api_key,
-                http_client=http_client,
-                **self._client_options,
-            )
-            self._secure_client = secure_client
+        """The OpenAI client on the attested HTTP client, built and verified on first use.
+
+        Building it blocks on network calls, so the async methods build it in a worker thread first.
+        """
+        with self._attesting:
+            if self._attested_client is None:
+                self._attested_client = self._attest_blocking()
         return self._attested_client
 
     @client.setter
@@ -176,6 +174,46 @@ class TinfoilProvider(BaseOpenAIProvider):
         """Replace the client, which then carries no verification document; for tests that stub Tinfoil."""
         self._attested_client = value
         self._secure_client = None
+
+    def _attest_blocking(self) -> AsyncOpenAI:
+        """Pick and verify an enclave, and build the OpenAI client on its attested HTTP client."""
+        secure_client = SecureClient(base_url=self._api_base, **self._secure_options)
+        # The tinfoil SDK builds an httpx client. Newer openai releases annotate `http_client` as an
+        # httpx2 client but still accept httpx ones, which is what the SDK's own AsyncTinfoilAI relies on.
+        http_client: Any = secure_client.make_secure_async_http_client()
+        http_client.event_hooks["request"].append(_label_the_request)
+        client = AsyncOpenAI(
+            base_url=self._api_base or f"https://{secure_client.enclave}/v1/",
+            api_key=self._api_key,
+            http_client=http_client,
+            **self._client_options,
+        )
+        self._secure_client = secure_client
+        return client
+
+    async def _attest(self) -> None:
+        """Build the attested client off the event loop, which its blocking verification would stall."""
+        if self._attested_client is None:
+            await asyncio.to_thread(lambda: self.client)
+
+    @override
+    async def _acompletion(
+        self, params: CompletionParams, **kwargs: Any
+    ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
+        await self._attest()
+        return await super()._acompletion(params, **kwargs)
+
+    @override
+    async def _aresponses(
+        self, params: ResponsesParams, **kwargs: Any
+    ) -> ResponseResource | Response | ParsedResponse[Any] | AsyncIterator[ResponseStreamEvent]:
+        await self._attest()
+        return await super()._aresponses(params, **kwargs)
+
+    @override
+    async def _aembedding(self, model: str, inputs: str | list[str], **kwargs: Any) -> CreateEmbeddingResponse:
+        await self._attest()
+        return await super()._aembedding(model, inputs, **kwargs)
 
     @override
     async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:
