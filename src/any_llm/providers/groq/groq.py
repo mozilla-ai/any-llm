@@ -254,6 +254,8 @@ class GroqProvider(AnyLLM):
 
         api_kwargs = params.to_api_kwargs()
         api_kwargs.update(kwargs)
+        # Groq rejects omitted response_format on Orpheus models.
+        api_kwargs.setdefault("response_format", "wav")
         response = await self.client.audio.speech.create(
             model=params.model_id,
             input=params.input,

@@ -851,7 +851,9 @@ async def test_speech_sends_model_input_voice_and_reads_bytes() -> None:
         )
 
     assert result == b"audio-bytes"
-    create.assert_awaited_once_with(model="canopylabs/orpheus-v1-english", input="Hello there", voice="troy")
+    create.assert_awaited_once_with(
+        model="canopylabs/orpheus-v1-english", input="Hello there", voice="troy", response_format="wav"
+    )
 
 
 @pytest.mark.asyncio
