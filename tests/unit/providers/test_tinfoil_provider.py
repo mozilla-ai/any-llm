@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -486,3 +488,70 @@ async def test_a_limit_carried_past_the_conversion_does_not_label_another_reques
     await _label_the_request(request)
 
     assert "X-Tinfoil-Max-Output-Tokens" not in request.headers
+
+
+@pytest.mark.asyncio
+async def test_the_first_request_verifies_off_the_event_loop() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    threads: list[threading.Thread] = []
+
+    def verify(**_: Any) -> MagicMock:
+        threads.append(threading.current_thread())
+        return secure_client
+
+    provider = TinfoilProvider(api_key="test-key")
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", side_effect=verify):
+        await provider.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
+
+    assert threads
+    assert threads[0] is not threading.main_thread()
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_requests_verify_once() -> None:
+    requests: list[httpx.Request] = []
+    secure_client = _secure_client_mock(_echo_client(requests))
+    provider = TinfoilProvider(api_key="test-key")
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client) as secure_cls:
+        await asyncio.gather(
+            *(
+                provider.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
+                for _ in range(3)
+            )
+        )
+
+    secure_cls.assert_called_once()
+    assert len(requests) == 3
+
+
+def test_a_replaced_client_carries_no_verification_document() -> None:
+    secure_client = _secure_client_mock()
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
+        provider = TinfoilProvider(api_key="test-key")
+        _attest(provider)
+    replacement = AsyncOpenAI(api_key="test-key")
+
+    provider.client = replacement
+
+    assert provider.client is replacement
+    assert provider.verification_document() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["responses", "embedding"])
+async def test_responses_and_embeddings_verify_before_they_are_sent(call: str) -> None:
+    async def sent(*_: Any, **__: Any) -> str:
+        return "sent"
+
+    provider = TinfoilProvider(api_key="test-key")
+    with (
+        patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=_secure_client_mock()) as secure_cls,
+        patch(f"any_llm.providers.openai.base.BaseOpenAIProvider._a{call}", side_effect=sent),
+    ):
+        args = (MagicMock(),) if call == "responses" else ("nomic-embed-text", "Plato")
+        result = await getattr(provider, f"_a{call}")(*args)
+
+    secure_cls.assert_called_once()
+    assert result == "sent"
