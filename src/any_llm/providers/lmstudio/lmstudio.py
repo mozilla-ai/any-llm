@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
+from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 
 MISSING_PACKAGES_ERROR = None
@@ -247,6 +248,7 @@ class LmstudioProvider(AnyLLM):
         inputs: str | list[str],
         **kwargs: Any,
     ) -> CreateEmbeddingResponse:
+        encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         async with AsyncClient(api_host=self.api_host) as client:
             embedding_model = await client.embedding.model(model)
             result = await embedding_model.embed(inputs)
@@ -255,7 +257,7 @@ class LmstudioProvider(AnyLLM):
             vectors = [list(cast("Sequence[float]", result))]
         else:
             vectors = [list(vector) for vector in cast("Sequence[Sequence[float]]", result)]
-        return create_embedding_response(model, vectors)
+        return apply_encoding_format(create_embedding_response(model, vectors), encoding_format)
 
     @override
     async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:

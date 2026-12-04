@@ -1,3 +1,5 @@
+import base64
+import struct
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -6,6 +8,7 @@ import pytest
 
 from any_llm import AnyLLM
 from any_llm.constants import LLMProvider
+from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.lmstudio import utils
 from any_llm.providers.lmstudio.lmstudio import LmstudioProvider
 from any_llm.types.completion import (
@@ -345,6 +348,55 @@ async def test_aembedding_list_input() -> None:
     assert len(response.data) == 2
     assert response.data[1].index == 1
     assert response.data[1].embedding == [0.3, 0.4]
+
+
+@pytest.mark.asyncio
+async def test_aembedding_encoding_format_base64() -> None:
+    provider = LmstudioProvider()
+
+    embedding_handle = Mock()
+    embedding_handle.embed = AsyncMock(return_value=[[0.1, 0.2], [0.3, 0.4]])
+    inner_client = Mock()
+    inner_client.embedding.model = AsyncMock(return_value=embedding_handle)
+
+    with _patch_async_client(inner_client):
+        response = await provider._aembedding("nomic-embed", ["a", "b"], encoding_format="base64")
+
+    assert len(response.data) == 2
+    assert isinstance(response.data[0].embedding, str)
+    assert isinstance(response.data[1].embedding, str)
+    decoded_0 = struct.unpack("<2f", base64.b64decode(response.data[0].embedding))
+    decoded_1 = struct.unpack("<2f", base64.b64decode(response.data[1].embedding))
+    assert decoded_0 == pytest.approx((0.1, 0.2))
+    assert decoded_1 == pytest.approx((0.3, 0.4))
+
+
+@pytest.mark.asyncio
+async def test_aembedding_encoding_format_float() -> None:
+    provider = LmstudioProvider()
+
+    embedding_handle = Mock()
+    embedding_handle.embed = AsyncMock(return_value=[0.1, 0.2, 0.3])
+    inner_client = Mock()
+    inner_client.embedding.model = AsyncMock(return_value=embedding_handle)
+
+    with _patch_async_client(inner_client):
+        response = await provider._aembedding("nomic-embed", "hello", encoding_format="float")
+
+    assert response.data[0].embedding == [0.1, 0.2, 0.3]
+
+
+@pytest.mark.asyncio
+async def test_aembedding_encoding_format_invalid_raises() -> None:
+    provider = LmstudioProvider()
+
+    inner_client = Mock()
+    inner_client.embedding.model = AsyncMock()
+
+    with _patch_async_client(inner_client), pytest.raises(UnsupportedParameterError, match="encoding_format"):
+        await provider._aembedding("nomic-embed", "hello", encoding_format="int8")
+
+    inner_client.embedding.model.assert_not_awaited()
 
 
 @pytest.mark.asyncio
