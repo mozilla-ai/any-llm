@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from openai import AsyncOpenAI
 
 from any_llm import AnyLLM
 from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
@@ -21,10 +22,16 @@ def _secure_client_mock(http_client: httpx.AsyncClient | None = None) -> MagicMo
     return secure_client
 
 
+def _attest(provider: Any) -> None:
+    """Build the attested client, as the provider's first request would."""
+    provider.client  # noqa: B018
+
+
 def test_default_client_targets_the_discovered_enclave_through_the_attested_http_client() -> None:
     secure_client = _secure_client_mock()
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client) as secure_cls:
         provider = TinfoilProvider(api_key="test-key")
+        _attest(provider)
 
     secure_cls.assert_called_once_with(base_url=None)
     assert str(provider.client.base_url) == f"https://{ENCLAVE}/v1/"
@@ -36,6 +43,7 @@ def test_api_base_is_used_as_the_request_url_and_passed_to_the_verifier() -> Non
     secure_client = _secure_client_mock()
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client) as secure_cls:
         provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+        _attest(provider)
 
     secure_cls.assert_called_once_with(base_url="https://proxy.example.com/v1/")
     assert str(provider.client.base_url) == "https://proxy.example.com/v1/"
@@ -48,6 +56,7 @@ def test_api_base_is_read_from_the_environment() -> None:
         patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client) as secure_cls,
     ):
         provider = TinfoilProvider()
+        _attest(provider)
 
     secure_cls.assert_called_once_with(base_url="https://proxy.example.com/v1/")
     assert provider.client.api_key == "env-key"
@@ -68,6 +77,7 @@ def test_verification_options_go_to_the_secure_client_and_the_rest_to_openai() -
             max_retries=5,
             default_headers={"X-Test": "1"},
         )
+        _attest(provider)
 
     secure_cls.assert_called_once_with(
         base_url=None,
@@ -103,7 +113,18 @@ def test_missing_api_key_raises_before_contacting_tinfoil() -> None:
     secure_cls.assert_not_called()
 
 
-def test_verification_failure_surfaces_from_create() -> None:
+def test_creating_the_provider_contacts_no_enclave() -> None:
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient") as secure_cls:
+        llm = AnyLLM.create("tinfoil", api_key="test-key")
+
+    secure_cls.assert_not_called()
+    assert isinstance(llm, TinfoilProvider)
+    assert llm.verification_document() is None
+
+
+@pytest.mark.asyncio
+async def test_verification_failure_surfaces_from_the_first_request() -> None:
+    llm = AnyLLM.create("tinfoil", api_key="test-key", unified_exceptions=False)
     with (
         patch(
             "any_llm.providers.tinfoil.tinfoil.SecureClient",
@@ -111,7 +132,53 @@ def test_verification_failure_surfaces_from_create() -> None:
         ),
         pytest.raises(ValueError, match="Failed to fetch router addresses"),
     ):
-        AnyLLM.create("tinfoil", api_key="test-key", unified_exceptions=False)
+        await llm.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
+
+
+def _model_list_client(requests: list[httpx.Request]) -> Any:
+    """An `AsyncOpenAI` factory whose clients answer a model list from a mock transport."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [{"id": "gpt-oss-120b", "object": "model", "created": 1, "owned_by": "tinfoil"}],
+            },
+        )
+
+    def build(**kwargs: Any) -> AsyncOpenAI:
+        http_client: Any = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        return AsyncOpenAI(**kwargs, http_client=http_client)
+
+    return build
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "url"),
+    [
+        ({}, "https://inference.tinfoil.sh/v1/models"),
+        ({"enclave": "router-1.tinfoil.sh"}, "https://router-1.tinfoil.sh/v1/models"),
+        ({"api_base": "https://proxy.example.com/v1/"}, "https://proxy.example.com/v1/models"),
+    ],
+)
+async def test_models_are_listed_without_verifying_an_enclave(options: dict[str, Any], url: str) -> None:
+    requests: list[httpx.Request] = []
+    provider = TinfoilProvider(api_key="test-key", default_headers={"X-Test": "1"}, **options)
+    with (
+        patch("any_llm.providers.tinfoil.tinfoil.SecureClient") as secure_cls,
+        patch("any_llm.providers.tinfoil.tinfoil.AsyncOpenAI", side_effect=_model_list_client(requests)),
+    ):
+        models = await provider.alist_models()
+
+    secure_cls.assert_not_called()
+    assert [model.id for model in models] == ["gpt-oss-120b"]
+    assert str(requests[0].url) == url
+    assert requests[0].headers["Authorization"] == "Bearer test-key"
+    assert requests[0].headers["X-Test"] == "1"
+    assert provider.verification_document() is None
 
 
 @pytest.mark.asyncio
@@ -134,6 +201,7 @@ async def test_completion_is_sent_through_the_attested_http_client() -> None:
     secure_client = _secure_client_mock(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key")
+        _attest(provider)
 
     response: Any = await provider.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
 
@@ -167,6 +235,7 @@ async def test_completion_names_its_model_in_a_header_for_a_proxy() -> None:
     secure_client = _secure_client_mock(_echo_client(requests))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+        _attest(provider)
 
     await provider.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
 
@@ -179,6 +248,7 @@ async def test_a_model_header_the_caller_set_is_kept() -> None:
     secure_client = _secure_client_mock(_echo_client(requests))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key", default_headers={"X-Tinfoil-Model": "pinned"})
+        _attest(provider)
 
     await provider.acompletion(model="gpt-oss-120b", messages=[{"role": "user", "content": "Say hi"}])
 
@@ -201,6 +271,7 @@ def test_the_verification_document_is_the_sdks_latest() -> None:
     secure_client.get_verification_document.side_effect = [first, second]
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key")
+        _attest(provider)
 
     assert provider.verification_document() is first
     assert provider.verification_document() is second
@@ -211,6 +282,7 @@ def test_the_verification_document_is_reachable_from_any_llm_create() -> None:
     secure_client.get_verification_document.return_value = None
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         llm = AnyLLM.create("tinfoil", api_key="test-key")
+        _attest(llm)
 
     assert isinstance(llm, TinfoilProvider)
     assert llm.verification_document() is None
@@ -231,6 +303,7 @@ async def test_the_output_limit_is_named_in_a_header_for_a_proxy(fields: dict[st
     secure_client = _secure_client_mock(_echo_client(requests))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+        _attest(provider)
 
     await provider.client.post(
         "chat/completions",
@@ -294,6 +367,7 @@ async def test_the_output_limit_header_names_the_smallest_limit_a_caller_set() -
     secure_client = _secure_client_mock(_echo_client(requests))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+        _attest(provider)
 
     await provider.acompletion(
         model="gpt-oss-120b",
@@ -311,6 +385,7 @@ async def test_an_output_limit_header_the_caller_passed_is_kept() -> None:
     secure_client = _secure_client_mock(_echo_client(requests))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+        _attest(provider)
 
     await provider.acompletion(
         model="gpt-oss-120b",
@@ -332,6 +407,7 @@ async def test_an_output_limit_header_the_caller_defaulted_is_kept() -> None:
             api_base="https://proxy.example.com/v1/",
             default_headers={"X-Tinfoil-Max-Output-Tokens": "50"},
         )
+        _attest(provider)
 
     await provider.acompletion(
         model="gpt-oss-120b",
@@ -349,6 +425,7 @@ async def test_an_output_limit_header_the_caller_passed_in_another_case_is_kept(
     secure_client = _secure_client_mock(_echo_client(requests))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+        _attest(provider)
 
     await provider.acompletion(
         model="gpt-oss-120b",
@@ -366,6 +443,7 @@ async def test_an_output_limit_in_extra_body_is_named_too() -> None:
     secure_client = _secure_client_mock(_echo_client(requests))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+        _attest(provider)
 
     await provider.acompletion(
         model="gpt-oss-120b",
@@ -384,6 +462,7 @@ async def test_a_completion_without_a_limit_does_not_reuse_the_previous_one() ->
     secure_client = _secure_client_mock(_echo_client(requests))
     with patch("any_llm.providers.tinfoil.tinfoil.SecureClient", return_value=secure_client):
         provider = TinfoilProvider(api_key="test-key", api_base="https://proxy.example.com/v1/")
+        _attest(provider)
 
     await provider.acompletion(
         model="gpt-oss-120b",
