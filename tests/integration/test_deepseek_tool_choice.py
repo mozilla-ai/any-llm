@@ -3,7 +3,6 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from openai import BadRequestError
 
 from any_llm.constants import LLMProvider
 from any_llm.exceptions import MissingApiKeyError
@@ -67,7 +66,9 @@ async def test_deepseek_raw_thinking_tool_choice_contract(
 ) -> None:
     """Check the live contract without any-llm's local validation.
 
-    Only required and named choices are prohibited in thinking mode by the API reference.
+    The API reference documents an HTTP 400 for required and named choices in thinking mode, but since
+    2026-11-30 the live API accepts them and does not force the tool call. DeepseekProvider keeps
+    refusing them, so a forced choice never acts as auto without notice.
     https://api-docs.deepseek.com/api/create-chat-completion
     """
     kwargs: dict[str, Any] = {
@@ -80,17 +81,12 @@ async def test_deepseek_raw_thinking_tool_choice_contract(
     }
     if tool_choice is not None:
         kwargs["tool_choice"] = tool_choice
-    if tool_choice in (None, "auto", "none"):
-        response = await deepseek_tool_choice_client.client.chat.completions.create(**kwargs)
-        assert response.choices
-        if tool_choice == "none":
-            assert not response.choices[0].message.tool_calls
-        return
 
-    with pytest.raises(BadRequestError) as exc_info:
-        await deepseek_tool_choice_client.client.chat.completions.create(**kwargs)
-    assert exc_info.value.status_code == 400
-    assert "tool_choice" in str(exc_info.value), "Expected a tool_choice rejection, not an unrelated HTTP 400"
+    response = await deepseek_tool_choice_client.client.chat.completions.create(**kwargs)
+
+    assert response.choices
+    if tool_choice == "none":
+        assert not response.choices[0].message.tool_calls
 
 
 @pytest.mark.parametrize(

@@ -105,6 +105,39 @@ def test_streaming_preserves_tool_arguments(arguments: dict[str, Any] | str) -> 
         assert tool_call.function.arguments == arguments
 
 
+def test_streaming_keeps_argument_fragments_that_follow_a_calls_first_delta() -> None:
+    """DeepSeek on Mistral sends the id and name once, then fragments with ``id=None`` and ``name=""``."""
+    from mistralai.client.models import CompletionEvent
+
+    def event(tool_call: dict[str, Any]) -> CompletionEvent:
+        return CompletionEvent.model_validate(
+            {
+                "data": {
+                    "id": "chatcmpl-1",
+                    "model": "deepseek-v4-1-flash-1017",
+                    "created": 1,
+                    "choices": [{"index": 0, "finish_reason": None, "delta": {"tool_calls": [tool_call]}}],
+                }
+            }
+        )
+
+    deltas = [
+        {"id": "chatcmpl-tool-1", "index": 0, "function": {"name": "Bash", "arguments": ""}},
+        {"index": 0, "function": {"name": "", "arguments": '{"command": '}},
+        {"index": 0, "function": {"name": "", "arguments": ""}},
+        {"index": 0, "function": {"name": "", "arguments": '"ls"}'}},
+    ]
+    converted = [_create_openai_chunk_from_mistral_chunk(event(delta)).choices[0].delta.tool_calls for delta in deltas]
+
+    assert converted[2] == []
+    fragments = [tool_call for tool_calls in converted for tool_call in tool_calls or []]
+    first, *rest = fragments
+    assert (first.id, first.type, first.function and first.function.name) == ("chatcmpl-tool-1", "function", "Bash")
+    assert all(f.id is None and f.type is None and f.function and f.function.name is None for f in rest)
+    assert all(f.index == 0 for f in fragments)
+    assert "".join(f.function.arguments or "" for f in fragments if f.function) == '{"command": "ls"}'
+
+
 @pytest.mark.parametrize("tool_fields", [{}, {"tool_calls": None}, {"tool_calls": []}])
 def test_converters_preserve_absent_tool_calls(tool_fields: dict[str, Any]) -> None:
     from mistralai.client.models import ChatCompletionResponse, CompletionEvent

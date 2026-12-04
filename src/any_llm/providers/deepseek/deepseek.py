@@ -25,6 +25,7 @@ from any_llm.utils.messages_compat import (
     sampling_params_in_extra_body,
     stream_native_messages,
 )
+from any_llm.utils.redirects import strip_headers_on_redirect
 from any_llm.utils.structured_output import normalize_output_config
 
 if TYPE_CHECKING:
@@ -113,6 +114,7 @@ class DeepseekProvider(BaseOpenAIProvider):
             base_url=_derive_anthropic_base(resolved_base),
             **anthropic_client_kwargs(kwargs),
         )
+        strip_headers_on_redirect(self._anthropic_client._client, "x-api-key")
 
     @override
     def _reasoning_effort_for_model(
@@ -130,9 +132,10 @@ class DeepseekProvider(BaseOpenAIProvider):
         normalized ``auto`` sentinel leave both controls absent. An explicit ``none`` uses the
         provider's thinking toggle. Caller-supplied ``extra_body`` values take precedence.
 
-        When thinking is enabled, DeepSeek rejects forced tool choices (``required`` or a
-        named function) with HTTP 400. Raise ``InvalidRequestError`` for these choices after
-        resolving caller ``extra_body.thinking`` overrides. ``auto`` and ``none`` are forwarded
+        When thinking is enabled, DeepSeek accepts forced tool choices (``required`` or a
+        named function) but does not force the tool call. Raise ``InvalidRequestError`` for
+        these choices after resolving caller ``extra_body.thinking`` overrides, so a forced
+        choice never turns into ``auto`` without notice. ``auto`` and ``none`` are forwarded
         unchanged, as are all tool choices when thinking is disabled.
         """
         converted_params = BaseOpenAIProvider._convert_completion_params(params, **kwargs)
@@ -184,7 +187,7 @@ class DeepseekProvider(BaseOpenAIProvider):
             if thinking_effectively_enabled and forced_tool_choice:
                 msg = (
                     f"tool_choice={tool_choice!r} is not supported while DeepSeek thinking is enabled; "
-                    "DeepSeek returns HTTP 400 for required or named-function tool choices in thinking mode. "
+                    "DeepSeek does not force required or named-function tool choices in thinking mode. "
                     "Disable thinking (extra_body={'thinking': {'type': 'disabled'}}) or use "
                     "tool_choice='auto' or 'none'."
                 )
@@ -235,18 +238,22 @@ class DeepseekProvider(BaseOpenAIProvider):
             msg = "container"
             raise UnsupportedParameterError(msg, self.PROVIDER_NAME)
 
+        # Both paths drop these, so report the drop before either is taken.
+        if params.context_management is not None:
+            logger.debug("DeepSeek does not support context_management; dropping it from the Messages request.")
+        if params.safeguards is not None:
+            logger.debug("DeepSeek does not support safeguards; dropping them from the Messages request.")
+
         output_config: dict[str, Any] | None = None
         if isinstance(params.output_format, dict):
             output_config = normalize_output_config(params.output_format)
         if params.output_format is not None and (output_config is None or "format" in output_config):
-            bridged = params.model_copy(update={"betas": None, "context_management": None})
+            bridged = params.model_copy(update={"betas": None, "context_management": None, "safeguards": None})
             return await super()._amessages(bridged, **kwargs)
 
-        if params.context_management is not None:
-            logger.debug("DeepSeek does not support context_management; dropping it from the Messages request.")
-
         api_kwargs = params.model_dump(
-            exclude_none=True, exclude={"stream", "betas", "context_management", "output_format"}
+            exclude_none=True,
+            exclude={"stream", "betas", "context_management", "safeguards", "output_format"},
         )
         api_kwargs["messages"] = prepare_blocks_for_native_messages(api_kwargs["messages"])
         if output_config is not None:
