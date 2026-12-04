@@ -2933,7 +2933,9 @@ def test_user_blocks_tool_result_url_document_emitted_as_file_part() -> None:
             },
         ]
     )
-    assert result[1]["content"] == [{"type": "file", "file": {"file_data": "https://example.test/a.pdf"}}]
+    assert result[1]["content"] == [
+        {"type": "file", "file": {"file_data": "https://example.test/a.pdf", "filename": "document.pdf"}}
+    ]
 
 
 def test_user_blocks_tool_result_unknown_block_type_dropped() -> None:
@@ -3016,7 +3018,7 @@ def test_image_block_url_source_conversion() -> None:
         ),
         pytest.param(
             {"type": "url", "url": "https://example.test/a.pdf"},
-            {"type": "file", "file": {"file_data": "https://example.test/a.pdf"}},
+            {"type": "file", "file": {"file_data": "https://example.test/a.pdf", "filename": "document.pdf"}},
             id="url",
         ),
         pytest.param(

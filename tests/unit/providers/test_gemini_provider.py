@@ -48,6 +48,8 @@ from any_llm.types.completion import (
     ReasoningEffort,
     ServerToolUsage,
 )
+from any_llm.types.messages import MessagesParams
+from any_llm.utils.messages_compat import messages_params_to_completion_params
 from any_llm.utils.redirects import async_request_hook, request_hook
 
 TEST_IMAGE_BYTES = b"test-image-bytes"
@@ -4443,6 +4445,29 @@ def test_convert_messages_file_uri_takes_its_mime_type_from_the_filename() -> No
     assert parts is not None
     assert parts[0].file_data is not None
     assert parts[0].file_data.file_uri == "https://generativelanguage.googleapis.com/v1beta/files/abc123"
+    assert parts[0].file_data.mime_type == "application/pdf"
+
+
+def test_messages_url_document_without_extension_reaches_gemini_as_pdf() -> None:
+    params = MessagesParams(
+        model="gemini-2.5-flash",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "document", "source": {"type": "url", "url": "https://example.com/download?id=7"}},
+                ],
+            }
+        ],
+        max_tokens=1024,
+    )
+
+    formatted_messages, _ = _convert_messages(messages_params_to_completion_params(params)["messages"])
+
+    parts = formatted_messages[0].parts
+    assert parts is not None
+    assert parts[0].file_data is not None
+    assert parts[0].file_data.file_uri == "https://example.com/download?id=7"
     assert parts[0].file_data.mime_type == "application/pdf"
 
 

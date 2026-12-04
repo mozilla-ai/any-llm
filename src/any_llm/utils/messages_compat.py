@@ -466,7 +466,9 @@ def _convert_document_block_to_openai(block: dict[str, Any]) -> dict[str, Any]:
     if not url:
         msg = f"document block source carries no payload (source type {source_type!r})"
         raise InvalidRequestError(msg)
-    return {"type": "file", "file": {"file_data": url}}
+    # Anthropic URL documents are always PDFs. The filename carries that to backends that
+    # guess the MIME type, since the URL may have no extension.
+    return {"type": "file", "file": {"file_data": url, "filename": "document.pdf"}}
 
 
 def _flatten_document_content_source(content: Any) -> str:
