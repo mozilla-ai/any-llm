@@ -18,7 +18,7 @@ from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 from pydantic import BaseModel
 
-from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
+from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
 from any_llm.providers.bedrock import BedrockProvider
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, ChatCompletionMessage, ParsedChatCompletion
 
@@ -698,3 +698,35 @@ async def test_profile_lookup_rejects_a_timeout_on_a_custom_control_client() -> 
 
     client.invoke_model.assert_not_called()
     client.converse.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "events"),
+    [
+        (PEGASUS, [{"message": "A test", "stopReason": ""}, {"message": " pattern", "stopReason": ""}]),
+        (LEGACY_PEGASUS, [{"message": "A test", "finishReason": ""}, {"message": " pattern", "finishReason": ""}]),
+    ],
+    ids=["pegasus-1-5", "pegasus-1-2"],
+)
+async def test_pegasus_stream_raises_when_it_ends_before_the_finish_reason(
+    model: str, events: list[dict[str, Any]]
+) -> None:
+    provider, _, stream = _stream_provider(events)
+
+    result = await provider.acompletion(model, _messages(), stream=True)
+
+    assert [(await anext(result)).choices[0].delta.content for _ in range(2)] == ["A test", " pattern"]
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await anext(result)
+    stream.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_pegasus_stream_with_no_events_ends_normally() -> None:
+    provider, _, stream = _stream_provider([])
+
+    result = await provider.acompletion(PEGASUS, _messages(), stream=True)
+
+    assert [chunk async for chunk in result] == []
+    stream.close.assert_called_once()
