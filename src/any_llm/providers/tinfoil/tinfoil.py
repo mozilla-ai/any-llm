@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -14,9 +16,14 @@ from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.openai.base import BaseOpenAIProvider
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Sequence
+
+    from openresponses_types import ResponseResource
     from tinfoil.client import VerificationDocument
 
-    from any_llm.types.completion import CompletionParams
+    from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
+    from any_llm.types.model import Model
+    from any_llm.types.responses import ParsedResponse, Response, ResponsesParams, ResponseStreamEvent
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -43,6 +50,9 @@ The enclave enforces it in place of the limit inside the body, so a proxy that s
 request would otherwise override the caller's own, lower limit. Sending the caller's limit here
 keeps it in force and lets the proxy size its hold on it.
 """
+
+PUBLIC_API_BASE = "https://inference.tinfoil.sh/v1/"
+"""Where Tinfoil's routers serve the OpenAI API, and so its model list, which needs no attestation."""
 
 _OUTPUT_LIMIT_FIELDS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
@@ -99,8 +109,9 @@ class TinfoilProvider(BaseOpenAIProvider):
     certificate (`transport="tls"`). A plain OpenAI client pointed at Tinfoil gets none of this,
     which is why this is a provider rather than a registry row.
 
-    Creating the provider makes blocking network calls: without an `enclave`, it asks Tinfoil's
-    router list for one, and it verifies that enclave's attestation before the first request.
+    The first request that needs the enclave makes blocking network calls: without an `enclave`,
+    it asks Tinfoil's router list for one, and it verifies that enclave's attestation. Creating the
+    provider and listing models make none, since Tinfoil publishes its model list in the clear.
 
     `api_base`, when given, is where requests are sent verbatim, as with the SDK's `base_url`; in
     `ehbp` mode it may be a proxy, while in `tls` mode it must be the verified enclave's origin.
@@ -138,19 +149,80 @@ class TinfoilProvider(BaseOpenAIProvider):
             param = "http_client"
             msg = "Tinfoil requests must go through the tinfoil SDK's attested HTTP client."
             raise UnsupportedParameterError(param, self.PROVIDER_NAME, msg)
-        secure_options = {name: kwargs.pop(name) for name in SECURE_CLIENT_OPTIONS if name in kwargs}
-        secure_client = SecureClient(base_url=api_base, **secure_options)
-        self._secure_client = secure_client
+        self._api_key = api_key
+        self._api_base = api_base
+        self._secure_options = {name: kwargs.pop(name) for name in SECURE_CLIENT_OPTIONS if name in kwargs}
+        self._client_options = kwargs
+        self._secure_client: SecureClient | None = None
+        self._attested_client: AsyncOpenAI | None = None
+        self._attesting = threading.Lock()
+
+    # The base class declares `client` as an attribute, which mypy cannot mark as overridden by a property.
+    @property  # type: ignore[explicit-override]
+    def client(self) -> AsyncOpenAI:
+        """The OpenAI client on the attested HTTP client, built and verified on first use.
+
+        Building it blocks on network calls, so the async methods build it in a worker thread first.
+        """
+        with self._attesting:
+            if self._attested_client is None:
+                self._attested_client = self._attest_blocking()
+        return self._attested_client
+
+    @client.setter
+    def client(self, value: AsyncOpenAI) -> None:
+        """Replace the client, which then carries no verification document; for tests that stub Tinfoil."""
+        self._attested_client = value
+        self._secure_client = None
+
+    def _attest_blocking(self) -> AsyncOpenAI:
+        """Pick and verify an enclave, and build the OpenAI client on its attested HTTP client."""
+        secure_client = SecureClient(base_url=self._api_base, **self._secure_options)
         # The tinfoil SDK builds an httpx client. Newer openai releases annotate `http_client` as an
         # httpx2 client but still accept httpx ones, which is what the SDK's own AsyncTinfoilAI relies on.
         http_client: Any = secure_client.make_secure_async_http_client()
         http_client.event_hooks["request"].append(_label_the_request)
-        self.client = AsyncOpenAI(
-            base_url=api_base or f"https://{secure_client.enclave}/v1/",
-            api_key=api_key,
+        client = AsyncOpenAI(
+            base_url=self._api_base or f"https://{secure_client.enclave}/v1/",
+            api_key=self._api_key,
             http_client=http_client,
-            **kwargs,
+            **self._client_options,
         )
+        self._secure_client = secure_client
+        return client
+
+    async def _attest(self) -> None:
+        """Build the attested client off the event loop, which its blocking verification would stall."""
+        if self._attested_client is None:
+            await asyncio.to_thread(lambda: self.client)
+
+    @override
+    async def _acompletion(
+        self, params: CompletionParams, **kwargs: Any
+    ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
+        await self._attest()
+        return await super()._acompletion(params, **kwargs)
+
+    @override
+    async def _aresponses(
+        self, params: ResponsesParams, **kwargs: Any
+    ) -> ResponseResource | Response | ParsedResponse[Any] | AsyncIterator[ResponseStreamEvent]:
+        await self._attest()
+        return await super()._aresponses(params, **kwargs)
+
+    @override
+    async def _aembedding(self, model: str, inputs: str | list[str], **kwargs: Any) -> CreateEmbeddingResponse:
+        await self._attest()
+        return await super()._aembedding(model, inputs, **kwargs)
+
+    @override
+    async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:
+        """Read Tinfoil's model list, which it publishes in the clear, without verifying an enclave."""
+        enclave = self._secure_options.get("enclave")
+        base_url = self._api_base or (f"https://{enclave}/v1/" if enclave else PUBLIC_API_BASE)
+        async with AsyncOpenAI(base_url=base_url, api_key=self._api_key, **self._client_options) as client:
+            response = await client.models.list(**kwargs)
+        return self._convert_list_models_response(response)
 
     @staticmethod
     @override
@@ -173,4 +245,4 @@ class TinfoilProvider(BaseOpenAIProvider):
         `to_dict()` and `to_json()` serialize it. The SDK verifies again when the enclave's key
         rotates, so a later call can return a newer record than an earlier one.
         """
-        return self._secure_client.get_verification_document()
+        return None if self._secure_client is None else self._secure_client.get_verification_document()
