@@ -381,7 +381,7 @@ def _fetch_json_object(client: httpx.Client, url: str, description: str) -> dict
     except httpx.HTTPStatusError as exc:
         msg = f"failed to fetch {description}: HTTP {exc.response.status_code}"
         raise AttestationVerificationError(msg) from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         msg = f"failed to fetch {description}: {exc}"
         raise AttestationVerificationError(msg) from exc
     try:
@@ -436,7 +436,7 @@ def verify_gateway_attestation(
         except httpx.HTTPStatusError as exc:
             msg = f"failed to fetch gateway /attestation: HTTP {exc.response.status_code}"
             raise AttestationVerificationError(msg) from exc
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             msg = f"failed to fetch gateway /attestation: {exc}"
             raise AttestationVerificationError(msg) from exc
 
@@ -456,5 +456,5 @@ def verify_gateway_attestation(
 
     if http_client is not None:
         return _run(http_client)
-    with httpx.Client(timeout=timeout) as client:
+    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
         return _run(client)

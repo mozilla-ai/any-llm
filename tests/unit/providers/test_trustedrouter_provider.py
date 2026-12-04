@@ -941,6 +941,57 @@ def test_verify_gateway_attestation_wraps_http_status_and_transport_errors() -> 
         verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
     assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
 
+    def release_redirect(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "https://example.com/release.json"})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(release_redirect)) as client,
+        pytest.raises(
+            AttestationVerificationError,
+            match="failed to fetch trust release: HTTP 302",
+        ),
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+
+    def attestation_redirect(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DEFAULT_TRUST_RELEASE_URL:
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        if str(request.url) == GCP_JWKS_URI:
+            return httpx.Response(200, json={"keys": []})
+        return httpx.Response(307, headers={"Location": "https://example.com/attestation"})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(attestation_redirect)) as client,
+        pytest.raises(
+            AttestationVerificationError,
+            match="failed to fetch gateway /attestation: HTTP 307",
+        ),
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(release_404)) as client,
+        pytest.raises(AttestationVerificationError, match="failed to fetch trust release") as exc_info,
+    ):
+        verify_gateway_attestation(
+            api_base="https://api.trustedrouter.com/v1",
+            trust_release_url="https://trusted\x00router.com/release.json",
+            http_client=client,
+        )
+    assert isinstance(exc_info.value.__cause__, httpx.InvalidURL)
+
+    def release_ok(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DEFAULT_TRUST_RELEASE_URL:
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        return httpx.Response(200, json={"keys": []})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(release_ok)) as client,
+        pytest.raises(AttestationVerificationError, match="failed to fetch gateway /attestation") as exc_info,
+    ):
+        verify_gateway_attestation(api_base="https://api.trusted\x00router.com/v1", http_client=client)
+    assert isinstance(exc_info.value.__cause__, httpx.InvalidURL)
+
     # With unified_exceptions=True, an /attestation 404 becomes ProviderError, never ModelNotFoundError.
     real_client_cls = httpx.Client
 
