@@ -33,6 +33,7 @@ from any_llm.types.messages import (
     MessageStreamEvent,
 )
 from any_llm.types.model import Model
+from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 from any_llm.utils.structured_output import normalize_output_config
 
 # Outside the guarded block below: it needs no AWS SDK, and the per-model Messages answer must
@@ -766,6 +767,7 @@ class BedrockProvider(AnyLLM):
         inputs: str | list[str],
         **kwargs: Any,
     ) -> CreateEmbeddingResponse:
+        encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         input_texts = [inputs] if isinstance(inputs, str) else inputs
 
         embedding_data = []
@@ -788,7 +790,7 @@ class BedrockProvider(AnyLLM):
             total_tokens += response_body.get("inputTextTokenCount", 0)
 
         response_data = {"embedding_data": embedding_data, "model": model, "total_tokens": total_tokens}
-        return self._convert_embedding_response(response_data)
+        return apply_encoding_format(self._convert_embedding_response(response_data), encoding_format)
 
     @override
     async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:

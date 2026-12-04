@@ -12,6 +12,7 @@ from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.logging import logger
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
+from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -206,6 +207,7 @@ class SagemakerProvider(AnyLLM):
         **kwargs: Any,
     ) -> CreateEmbeddingResponse:
         """Create embeddings using AWS SageMaker."""
+        encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         input_texts = [inputs] if isinstance(inputs, str) else inputs
 
         embedding_data = []
@@ -242,4 +244,4 @@ class SagemakerProvider(AnyLLM):
             total_tokens += response_body.get("usage", {}).get("prompt_tokens", len(text.split()))
 
         response_data = {"embedding_data": embedding_data, "model": model, "total_tokens": total_tokens}
-        return self._convert_embedding_response(response_data)
+        return apply_encoding_format(self._convert_embedding_response(response_data), encoding_format)
