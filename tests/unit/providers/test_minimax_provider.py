@@ -45,7 +45,7 @@ def test_provider_basics() -> None:
     assert p.SUPPORTS_COMPLETION_STREAMING is True
     assert p.SUPPORTS_COMPLETION_REASONING is True
     assert p.SUPPORTS_EMBEDDING is False
-    assert p.SUPPORTS_COMPLETION_IMAGE is False
+    assert p.SUPPORTS_COMPLETION_IMAGE is True
     assert p.SUPPORTS_COMPLETION_PDF is False
     assert p.SUPPORTS_LIST_MODELS is False
 
@@ -96,7 +96,7 @@ def test_provider_metadata() -> None:
     assert metadata.doc_url == "https://www.minimax.io/platform_overview"
     assert metadata.completion is True
     assert metadata.embedding is False
-    assert metadata.image is False
+    assert metadata.image is True
 
 
 @pytest.mark.asyncio
@@ -193,7 +193,7 @@ def _mock_chat_provider(api_base: str | None, message: dict[str, str]) -> tuple[
                 "id": "chatcmpl-test",
                 "object": "chat.completion",
                 "created": 1,
-                "model": "MiniMax-M3.1-Flash",
+                "model": json.loads(request.content)["model"],
                 "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
             },
         )
@@ -222,6 +222,21 @@ async def test_request_targets_api_base(api_base: str | None) -> None:
     assert body["model"] == "MiniMax-M3.1-Flash"
     assert body["messages"] == [{"role": "user", "content": "Hello"}]
     assert "reasoning_effort" not in body
+
+
+@pytest.mark.asyncio
+async def test_completion_preserves_image_input() -> None:
+    provider, requests = _mock_chat_provider(None, {"role": "assistant", "content": "A square"})
+    content = [
+        {"type": "text", "text": "What shape is shown?"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/shape.png"}},
+    ]
+    try:
+        await provider.acompletion(model="MiniMax-M4", messages=[{"role": "user", "content": content}])
+    finally:
+        await provider.client.close()
+
+    assert json.loads(requests[0].content)["messages"] == [{"role": "user", "content": content}]
 
 
 @pytest.mark.asyncio
