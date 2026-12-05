@@ -80,7 +80,8 @@ def _output_tokens_details(usage: Usage, reasoning_tokens: int) -> OutputTokensD
 def _convert_usage(usage: Usage | None) -> ResponseUsage | None:
     if usage is None:
         return None
-    input_tokens = usage.total_input_tokens or 0
+    # Tool-use prompt tokens are billed as input but reported separately, as in generateContent.
+    input_tokens = (usage.total_input_tokens or 0) + (usage.total_tool_use_tokens or 0)
     reasoning_tokens = usage.total_thought_tokens or 0
     # Google reports visible output and thoughts separately; OpenAI output includes both.
     # https://ai.google.dev/gemini-api/docs/interactions/streaming

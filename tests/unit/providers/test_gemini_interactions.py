@@ -202,6 +202,17 @@ def test_convert_interaction_breaks_out_image_and_audio_output_tokens() -> None:
     }
 
 
+def test_convert_interaction_counts_tool_use_tokens_as_input() -> None:
+    usage = Usage(total_input_tokens=10, total_tool_use_tokens=50, total_output_tokens=5, total_tokens=65)
+
+    response = convert_interaction_to_response(_interaction(usage=usage))
+
+    assert response.usage is not None
+    assert response.usage.input_tokens == 60
+    assert response.usage.output_tokens == 5
+    assert response.usage.total_tokens == 65
+
+
 def test_convert_interaction_preserves_explicit_zero_total_usage() -> None:
     usage = Usage(total_input_tokens=2, total_output_tokens=3, total_tokens=0)
     response = convert_interaction_to_response(_interaction(usage=usage))
