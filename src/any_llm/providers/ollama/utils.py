@@ -106,8 +106,15 @@ def _ollama_timestamp_to_epoch(created_at: str) -> int:
     return int(parsed.timestamp())
 
 
-def _create_openai_chunk_from_ollama_chunk(ollama_chunk: OllamaChatResponse) -> ChatCompletionChunk:
-    """Convert an Ollama streaming chunk to OpenAI ChatCompletionChunk format."""
+def _create_openai_chunk_from_ollama_chunk(
+    ollama_chunk: OllamaChatResponse, *, chunk_id: str | None = None
+) -> ChatCompletionChunk:
+    """Convert an Ollama streaming chunk to OpenAI ChatCompletionChunk format.
+
+    ``chunk_id`` is the id of the whole stream: OpenAI clients group the chunks
+    of one completion by ``id``, so every chunk must reuse it. A direct
+    conversion without one keeps its own generated id.
+    """
 
     message = ollama_chunk.message
     created_str = ollama_chunk.created_at
@@ -172,7 +179,7 @@ def _create_openai_chunk_from_ollama_chunk(ollama_chunk: OllamaChatResponse) -> 
         )
 
     return ChatCompletionChunk(
-        id=f"chatcmpl-{uuid.uuid4()}",
+        id=chunk_id or f"chatcmpl-{uuid.uuid4()}",
         choices=[choice],
         created=created,
         model=ollama_chunk.model or "unknown",

@@ -1396,3 +1396,46 @@ def test_ollama_created_at_invalid_raises(stream: bool) -> None:
     converter = _create_openai_chunk_from_ollama_chunk if stream else _create_chat_completion_from_ollama_response
     with pytest.raises(ValueError, match="Invalid isoformat string"):
         converter(response)
+
+
+@pytest.mark.asyncio
+async def test_streamed_chunks_share_one_id() -> None:
+    """OpenAI clients group a stream by id, so every chunk must reuse the stream's id."""
+
+    def _stream() -> AsyncIterator[OllamaChatResponse]:
+        async def _gen() -> AsyncIterator[OllamaChatResponse]:
+            for text in ("one", " two", " three"):
+                yield OllamaChatResponse(
+                    model="llama3.1",
+                    message=OllamaMessage(role="assistant", content=text),
+                    done=False,
+                )
+            yield OllamaChatResponse(
+                model="llama3.1",
+                message=OllamaMessage(role="assistant", content=""),
+                done=True,
+                done_reason="stop",
+            )
+
+        return _gen()
+
+    with patch.object(OllamaProvider, "_init_client"):
+        provider = OllamaProvider(api_key=None)
+        provider.client = Mock()
+
+        provider.client.chat = AsyncMock(return_value=_stream())
+        first = [
+            chunk
+            async for chunk in provider._stream_completion_async("qwen2.5:3b", [{"role": "user", "content": "hi"}])
+        ]
+        provider.client.chat = AsyncMock(return_value=_stream())
+        second = [
+            chunk
+            async for chunk in provider._stream_completion_async("qwen2.5:3b", [{"role": "user", "content": "hi"}])
+        ]
+
+    assert len(first) == 4
+    assert len({chunk.id for chunk in first}) == 1
+    assert first[0].id.startswith("chatcmpl-")
+    # Separate completions keep separate ids.
+    assert second[0].id != first[0].id
