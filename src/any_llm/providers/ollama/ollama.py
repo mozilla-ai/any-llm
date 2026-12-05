@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import uuid
 from typing import TYPE_CHECKING, Any, Literal
 
 from typing_extensions import override
@@ -131,7 +132,8 @@ class OllamaProvider(AnyLLM):
     @override
     def _convert_completion_chunk_response(response: Any, **kwargs: Any) -> ChatCompletionChunk:
         """Convert Ollama chunk response to OpenAI format."""
-        return _create_openai_chunk_from_ollama_chunk(response)
+        response_id = kwargs.get("response_id", f"chatcmpl-{uuid.uuid4()}")
+        return _create_openai_chunk_from_ollama_chunk(response, response_id)
 
     @staticmethod
     @override
@@ -264,9 +266,13 @@ class OllamaProvider(AnyLLM):
         # monotonically increasing index so each tool call stays in its own slot.
         tool_call_index = 0
         received_done = False
+        # One id for the whole stream: OpenAI groups a stream's chunks into one
+        # message by id, so a fresh id per chunk splits one reply into one
+        # message per token.
+        response_id = f"chatcmpl-{uuid.uuid4()}"
         async for chunk in response:
             received_done = received_done or chunk.done is True
-            converted = self._convert_completion_chunk_response(chunk)
+            converted = self._convert_completion_chunk_response(chunk, response_id=response_id)
             for choice in converted.choices:
                 delta = choice.delta
                 if delta is not None and delta.tool_calls:

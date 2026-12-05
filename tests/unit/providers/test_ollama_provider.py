@@ -30,6 +30,21 @@ async def _completed_stream() -> AsyncIterator[OllamaChatResponse]:
     )
 
 
+async def _two_chunk_stream() -> AsyncIterator[OllamaChatResponse]:
+    for content in ("Count ", "to five."):
+        yield OllamaChatResponse(
+            model="llama3.1",
+            message=OllamaMessage(role="assistant", content=content),
+            done=False,
+        )
+    yield OllamaChatResponse(
+        model="llama3.1",
+        message=OllamaMessage(role="assistant", content=""),
+        done=True,
+        done_reason="stop",
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
@@ -369,6 +384,41 @@ def test_streaming_chunk_preserves_timing_details() -> None:
         "prompt_eval_duration": 2_000,
         "eval_duration": 3_000,
     }
+
+
+def test_chunk_converter_uses_the_given_response_id() -> None:
+    """A stream-global id survives conversion; without one each chunk mints its own."""
+    chunk = OllamaChatResponse(
+        model="llama3.1",
+        message=OllamaMessage(role="assistant", content="hi"),
+        done=False,
+    )
+
+    assert _create_openai_chunk_from_ollama_chunk(chunk, "chatcmpl-shared").id == "chatcmpl-shared"
+    assert _create_openai_chunk_from_ollama_chunk(chunk).id != _create_openai_chunk_from_ollama_chunk(chunk).id
+
+
+@pytest.mark.asyncio
+async def test_streaming_chunks_share_one_completion_id() -> None:
+    """One stream carries one id: clients group a stream's chunks by it."""
+    params = CompletionParams(
+        model_id="llama3.1",
+        messages=[{"role": "user", "content": "Count to five."}],
+        stream=True,
+    )
+
+    with patch.object(OllamaProvider, "_init_client"):
+        provider = OllamaProvider(api_key=None)
+        provider.client = Mock()
+        provider.client.chat = AsyncMock(return_value=_two_chunk_stream())
+
+        result = await provider._acompletion(params)
+        ids = set()
+        async for chunk in result:  # type: ignore[union-attr]
+            ids.add(chunk.id)
+
+    assert len(ids) == 1
+    assert next(iter(ids)).startswith("chatcmpl-")
 
 
 @pytest.mark.asyncio
