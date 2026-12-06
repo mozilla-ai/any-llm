@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from openai.types.responses import ResponseOutputRefusal
 from pydantic import BaseModel
 
 from any_llm.exceptions import ModelNotFoundError, ProviderError, UnsupportedParameterError
@@ -18,7 +19,7 @@ from any_llm.types.completion import (
     ParsedChatCompletion,
     Reasoning,
 )
-from any_llm.types.responses import Response
+from any_llm.types.responses import Response, ResponseOutputMessage
 
 
 def test_extract_reasoning_from_response_with_think_tags() -> None:
@@ -216,6 +217,40 @@ def test_extract_reasoning_from_response_leaves_a_trailing_tool_call_alone() -> 
 
     assert result.reasoning is None
     assert result.output[0].type == "function_call"
+
+
+def test_extract_reasoning_from_response_leaves_refusal_alone() -> None:
+    """A response ending in a refusal content item has no text field, so it is returned unchanged."""
+    response = Response.model_validate(
+        {
+            "id": "resp_1",
+            "object": "response",
+            "created_at": 0,
+            "model": "accounts/fireworks/models/deepseek-r1",
+            "status": "completed",
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "output": [
+                {
+                    "type": "message",
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "refusal", "refusal": "I cannot help with that."}],
+                }
+            ],
+        }
+    )
+
+    result = extract_reasoning_from_response(response)
+
+    assert result.reasoning is None
+    message = result.output[0]
+    assert isinstance(message, ResponseOutputMessage)
+    refusal = message.content[0]
+    assert isinstance(refusal, ResponseOutputRefusal)
+    assert refusal.refusal == "I cannot help with that."
 
 
 RERANK_MODEL = "accounts/fireworks/models/qwen3-reranker-8b"
