@@ -637,7 +637,7 @@ class BedrockProvider(AnyLLM):
         body = self._native_messages_body(params)
         if output_config:
             body["output_config"] = output_config
-        client = self._client_for_timeout(kwargs.pop("timeout", None))
+        client = await asyncio.to_thread(self._client_for_timeout, kwargs.pop("timeout", None))
         request = {
             "modelId": params.model,
             "body": json.dumps(body),
