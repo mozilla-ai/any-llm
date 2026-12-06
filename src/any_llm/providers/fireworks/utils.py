@@ -29,11 +29,16 @@ def extract_reasoning_from_response(response: Response) -> Response:
     if response.reasoning:
         return response
 
-    # Only a message item has content; a response ending in a tool call has none.
+    # Only a message item has content; a response ending in a tool call or refusal has no text.
     if not response.output or not hasattr(response.output[-1], "content") or not response.output[-1].content:
         return response
 
-    message: dict[str, Any] = {"content": response.output[-1].content[0].text}
+    content_item = response.output[-1].content[0]
+    text = getattr(content_item, "text", None)
+    if not isinstance(text, str):
+        return response
+
+    message: dict[str, Any] = {"content": text}
     normalize_reasoning_from_provider_fields_and_xml_tags(message)
 
     reasoning = message.get("reasoning")
@@ -41,7 +46,7 @@ def extract_reasoning_from_response(response: Response) -> Response:
     if reasoning_text:
         response.reasoning = Reasoning(content=reasoning_text)  # type: ignore[assignment]
 
-    response.output[-1].content[0].text = message["content"]
+    content_item.text = message["content"]
 
     return response
 
