@@ -66,7 +66,7 @@ _ERROR_PATTERNS: tuple[tuple[str, type[AnyLLMError]], ...] = (
     # SDK's "invalid" wording and the field paths it embeds would otherwise pick the class.
     # Matched by name, not by 2xx status: Anthropic raises mid-stream errors with the stream's 200.
     (r"responsevalidation", ProviderError),
-    (r"ratelimit|rate_limit|too many requests|rate limit|quota exceeded", RateLimitError),
+    (r"ratelimit|rate_limit|too many requests|rate limit|quota exceeded|throttl", RateLimitError),
     (
         (
             r"auth|permission|invalid api key|invalid key|unauthorized|authentication|"
@@ -196,6 +196,14 @@ def _extract_status_code(exception: Exception) -> int | None:
             if isinstance(response_status, int) and not isinstance(response_status, bool):
                 return response_status
 
+    # botocore's ClientError keeps the parsed response as a dict. An EventStreamError
+    # raised mid-stream has no ResponseMetadata, so it stays None.
+    if isinstance(response, dict):
+        metadata = response.get("ResponseMetadata")
+        response_status = metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
+        if isinstance(response_status, int) and not isinstance(response_status, bool):
+            return response_status
+
     return None
 
 
@@ -211,12 +219,22 @@ def _error_body_dicts(exception: Exception) -> tuple[dict[str, Any], ...]:
     """
     body = getattr(exception, "body", None)
     if not isinstance(body, dict):
-        return ()
+        return _botocore_error_dicts(exception)
 
     nested = body.get("error")
     if isinstance(nested, dict):
         return (nested, body)
     return (body,)
+
+
+def _botocore_error_dicts(exception: Exception) -> tuple[dict[str, Any], ...]:
+    """Botocore's ``response["Error"]``, with its ``Code`` under the lowercase name the other SDKs use."""
+    response = getattr(exception, "response", None)
+    error = response.get("Error") if isinstance(response, dict) else None
+    if not isinstance(error, dict):
+        return ()
+    # Unmodeled errors parse with an empty Code.
+    return ({"code": error.get("Code") or None},)
 
 
 def _extract_string_field(exception: Exception, name: str, bodies: tuple[dict[str, Any], ...]) -> str | None:

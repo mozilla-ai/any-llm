@@ -16,7 +16,7 @@ from botocore.awsrequest import AWSPreparedRequest, AWSResponse
 from botocore.exceptions import EventStreamError
 from pydantic import BaseModel
 
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import RateLimitError, UnsupportedParameterError
 from any_llm.providers.bedrock import BedrockProvider
 from any_llm.types.messages import (
     ContentBlockDeltaEvent,
@@ -865,6 +865,31 @@ async def test_claude_stream_raises_a_real_bedrock_error_event() -> None:
         await _drain(stream, received)
 
     assert [event.type for event in received] == ["message_start"]
+
+
+@pytest.mark.usefixtures("isolated_aws_env")
+@pytest.mark.asyncio
+async def test_claude_stream_error_event_becomes_rate_limit_error_with_unified_exceptions() -> None:
+    """Bedrock's throttling message names no rate limit; the error code is what classifies it."""
+    provider = BedrockProvider(api_key="bedrock-api-key", region_name="us-east-1", unified_exceptions=True)
+    error_event = _event_stream_message(
+        {
+            ":exception-type": "throttlingException",
+            ":content-type": "application/json",
+            ":message-type": "exception",
+        },
+        json.dumps({"message": "Too many tokens, please wait before trying again."}).encode(),
+    )
+    _capture_requests(provider, _chunk_message(_CLAUDE_STREAM[0]) + error_event)
+
+    stream = await provider.amessages(model=CLAUDE_MODEL, messages=_THINKING_HISTORY, max_tokens=64, stream=True)
+    assert isinstance(stream, AsyncIterator)
+    with pytest.raises(RateLimitError) as raised:
+        await _drain(stream, [])
+
+    assert raised.value.code == "throttlingException"
+    assert raised.value.status_code is None
+    assert raised.value.provider_name == "bedrock"
 
 
 @pytest.mark.asyncio
