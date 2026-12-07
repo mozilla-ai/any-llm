@@ -398,3 +398,19 @@ def test_convert_completion_params_drops_stream_options_when_not_streaming() -> 
     )
 
     assert "stream_options" not in CerebrasProvider._convert_completion_params(params)
+
+
+def test_api_base_is_passed_to_client() -> None:
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key", api_base="https://proxy.example.com/v1")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://proxy.example.com/v1")
+
+
+def test_env_api_base_is_passed_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CEREBRAS_API_BASE", "https://env.example.com/v1")
+
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://env.example.com/v1")
