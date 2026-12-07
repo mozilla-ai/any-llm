@@ -1138,6 +1138,14 @@ def test_raise_for_error_chunk_falls_back_to_a_default_message() -> None:
     assert raised.value.code == "server_error"
 
 
+def test_raise_for_error_chunk_treats_an_empty_error_mapping_as_an_error() -> None:
+    with pytest.raises(ProviderError) as raised:
+        raise_for_error_chunk({"error": {}})
+
+    assert raised.value.message == "The provider reported an error during streaming"
+    assert raised.value.status_code is None
+
+
 def test_raise_for_error_chunk_ignores_a_status_outside_the_error_range() -> None:
     with pytest.raises(ProviderError) as raised:
         raise_for_error_chunk({"error": {"message": "boom", "code": 200, "status": True}})
@@ -1160,6 +1168,7 @@ def test_raise_for_error_chunk_reads_an_sdk_model() -> None:
     [
         {"id": "c", "object": "chat.completion.chunk", "choices": [], "error": None},
         {"id": "c", "object": "chat.completion.chunk", "choices": []},
+        {"id": "c", "object": "chat.completion.chunk", "choices": [], "error": ""},
         OpenAIChatCompletionChunk.model_validate(
             {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []}
         ),

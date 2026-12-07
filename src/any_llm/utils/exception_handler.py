@@ -431,8 +431,11 @@ def raise_for_error_chunk(chunk: Any) -> None:
     fills in ``provider_name``.
     """
     error = _chunk_field(chunk, "error")
-    if error:
-        body = error if isinstance(error, Mapping) else {"message": str(error)}
+    # An empty mapping is still an error payload; only a falsy non-mapping (``"error": null``) is not.
+    if isinstance(error, Mapping):
+        body = error
+    elif error:
+        body = {"message": str(error)}
     elif _chunk_field(chunk, "object") == "error":
         body = chunk
     else:
