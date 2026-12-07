@@ -66,7 +66,8 @@ _ERROR_PATTERNS: tuple[tuple[str, type[AnyLLMError]], ...] = (
     # SDK's "invalid" wording and the field paths it embeds would otherwise pick the class.
     # Matched by name, not by 2xx status: Anthropic raises mid-stream errors with the stream's 200.
     (r"responsevalidation", ProviderError),
-    (r"ratelimit|rate_limit|too many requests|rate limit|quota exceeded|throttl", RateLimitError),
+    # botocore names the error code in parentheses; the bare word "throttle" can be a parameter name.
+    (r"ratelimit|rate_limit|too many requests|rate limit|quota exceeded|\(throttlingexception\)", RateLimitError),
     (
         (
             r"auth|permission|invalid api key|invalid key|unauthorized|authentication|"

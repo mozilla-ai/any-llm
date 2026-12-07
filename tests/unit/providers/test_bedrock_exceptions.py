@@ -68,6 +68,17 @@ def test_client_error_carries_status_and_code(
     assert result.original_exception is original
 
 
+def test_validation_error_mentioning_throttle_stays_invalid_request() -> None:
+    """Only the throttling error code marks a rate limit, not the word in a rejected parameter's name."""
+    original = _client_error("ValidationException", "throttle_limit is not a supported parameter.", 400)
+
+    result = convert_exception(original, "bedrock")
+
+    assert type(result) is InvalidRequestError
+    assert result.status_code == 400
+    assert result.code == "ValidationException"
+
+
 @pytest.mark.parametrize(
     ("code", "message", "expected_class"),
     [
