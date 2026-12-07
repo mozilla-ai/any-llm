@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from openai import AsyncStream
+from openai._models import construct_type
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk as OpenAIChatCompletionChunk
 from openai.types.model import Model as OpenAIModel
 from openai.types.responses import (
@@ -956,6 +957,29 @@ async def test_chunk_stream_requires_finish_reason_for_every_choice() -> None:
     stream, _ = _chunk_stream((0, None), (1, None), (0, "stop"))
     with pytest.raises(ProviderError, match=r"\[1\]"):
         [chunk async for chunk in stream]
+
+
+@pytest.mark.asyncio
+async def test_chunk_stream_raises_the_error_a_flat_error_chunk_carries() -> None:
+    """A vLLM-style ``{"object": "error"}`` payload passes the OpenAI SDK's own error check."""
+
+    async def iterate() -> AsyncIterator[Any]:
+        yield construct_type(
+            type_=OpenAIChatCompletionChunk,
+            value={"object": "error", "message": "KV cache exhausted", "type": "InternalServerError", "code": 500},
+        )
+
+    response = MagicMock(spec=AsyncStream)
+    response.__aiter__.side_effect = iterate
+    close = AsyncMock()
+    setattr(response, "aclose" if hasattr(response, "aclose") else "close", close)
+    stream = OpenAIChunkStream(response, BaseOpenAIProvider._convert_completion_chunk_response)
+
+    with pytest.raises(ProviderError, match="KV cache exhausted") as raised:
+        await anext(stream)
+
+    assert raised.value.status_code == 500
+    close.assert_awaited_once()
 
 
 def _sse(*chunks: dict[str, Any]) -> bytes:

@@ -4,11 +4,11 @@ import functools
 import os
 import re
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from decimal import Decimal, DecimalException
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from any_llm.exceptions import (
     AnyLLMError,
@@ -403,6 +403,66 @@ def convert_exception(
     return error
 
 
+_STREAM_ERROR_MESSAGE = "The provider reported an error during streaming"
+_MIN_ERROR_STATUS = 400
+_MAX_STATUS = 599
+
+
+def _chunk_field(chunk: Any, name: str) -> Any:
+    """Read ``name`` off a mapping, or off an SDK model that keeps unknown fields as attributes."""
+    if isinstance(chunk, Mapping):
+        return chunk.get(name)
+    if isinstance(chunk, BaseModel):
+        return getattr(chunk, name, None)
+    return None
+
+
+def raise_for_error_chunk(chunk: Any) -> None:
+    """Raise the provider's failure when a streamed chunk is an error payload, not a completion chunk.
+
+    Some OpenAI-compatible SDKs (Fireworks among them) yield an ``{"error": {...}}`` SSE event
+    as if it were a chunk, and older OpenAI-compatible servers send a flat
+    ``{"object": "error", ...}``. Validating either as a ``ChatCompletionChunk`` fails on
+    fields the payload never had, which hides the provider's message behind a schema error.
+
+    Raises regardless of ``ANY_LLM_UNIFIED_EXCEPTIONS``, since there is no SDK exception to
+    re-raise in its place. The class is the one ``convert_exception`` would pick from the
+    status the body carries, else from its message, type and code. The exception handler
+    fills in ``provider_name``.
+    """
+    error = _chunk_field(chunk, "error")
+    if error:
+        body = error if isinstance(error, Mapping) else {"message": str(error)}
+    elif _chunk_field(chunk, "object") == "error":
+        body = chunk
+    else:
+        return
+
+    message = _chunk_field(body, "message")
+    if not isinstance(message, str) or not message:
+        message = _STREAM_ERROR_MESSAGE
+    code = _chunk_field(body, "code")
+    error_type = _chunk_field(body, "type")
+    param = _chunk_field(body, "param")
+
+    # OpenRouter-style bodies put the HTTP status in an integer "code".
+    status_code = next(
+        (
+            value
+            for value in (_chunk_field(body, "status_code"), _chunk_field(body, "status"), code)
+            if isinstance(value, int) and not isinstance(value, bool) and _MIN_ERROR_STATUS <= value <= _MAX_STATUS
+        ),
+        None,
+    )
+    code = code if isinstance(code, str) else None
+    error_type = error_type if isinstance(error_type, str) else None
+    param = param if isinstance(param, str) else None
+
+    exc_text = " ".join(part for part in (_URL_PATTERN.sub("", message), error_type, code) if part).lower()
+    error_class = _classify(exc_text, status_code)
+    raise error_class(message=message, status_code=status_code, code=code, param=param, error_type=error_type)
+
+
 def _handle_exception(
     exception: Exception,
     provider_name: str,
@@ -428,8 +488,11 @@ def _handle_exception(
 
     """
     # AnyLLMError subclasses are already unified exceptions and should not be re-processed
-    # or trigger the deprecation warning.
+    # or trigger the deprecation warning. One raised by any-llm's own conversion code
+    # (raise_for_error_chunk, a truncated stream) does not know which provider it ran for.
     if isinstance(exception, AnyLLMError):
+        if exception.provider_name is None:
+            exception.provider_name = provider_name
         raise exception
 
     # When using response_format with a Pydantic model, acompletion() deserializes the

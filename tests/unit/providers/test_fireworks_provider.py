@@ -7,7 +7,7 @@ import httpx
 import pytest
 from pydantic import BaseModel
 
-from any_llm.exceptions import ModelNotFoundError, UnsupportedParameterError
+from any_llm.exceptions import ModelNotFoundError, ProviderError, UnsupportedParameterError
 from any_llm.providers.fireworks import FireworksProvider
 from any_llm.providers.fireworks.fireworks import DEFAULT_TIMEOUT, _sdk_base_url
 from any_llm.providers.fireworks.utils import convert_fireworks_rerank_response, extract_reasoning_from_response
@@ -600,3 +600,34 @@ async def test_acompletion_maps_provider_errors() -> None:
     provider = _fireworks_with_transport(httpx.MockTransport(respond), unified_exceptions=True)
     with pytest.raises(ModelNotFoundError):
         await provider.acompletion(model="accounts/fireworks/models/nope", messages=[{"role": "user", "content": "hi"}])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unified_exceptions", [False, True])
+async def test_acompletion_stream_raises_provider_error_for_error_chunk(unified_exceptions: bool) -> None:
+    """An error payload sent mid-stream surfaces as the provider's failure, not as a chunk validation error."""
+    error = {
+        "object": "error",
+        "type": "internal_server_error",
+        "code": "internal_error",
+        "message": "Engine overloaded",
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        content = _sse(_chunk({"role": "assistant", "content": "Par"}), {"error": error})
+        return httpx.Response(200, content=content, headers={"content-type": "text/event-stream"})
+
+    provider = _fireworks_with_transport(httpx.MockTransport(respond), unified_exceptions=unified_exceptions)
+    stream = await provider.acompletion(
+        model=COMPLETION_MODEL, messages=[{"role": "user", "content": "Capital of France?"}], stream=True
+    )
+    assert isinstance(stream, AsyncIterator)
+
+    with pytest.raises(ProviderError) as exc_info:
+        [chunk async for chunk in stream]
+
+    assert exc_info.value.message == "Engine overloaded"
+    assert exc_info.value.provider_name == "fireworks"
+    assert exc_info.value.code == "internal_error"
+    assert exc_info.value.error_type == "internal_server_error"
+    assert exc_info.value.status_code is None

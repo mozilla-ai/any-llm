@@ -47,6 +47,7 @@ from any_llm.types.moderation import ModerationResponse
 from any_llm.types.responses import ParsedResponse, Response, ResponsesParams, ResponseStreamEvent
 from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.decide import question_to_dict
+from any_llm.utils.exception_handler import raise_for_error_chunk
 from any_llm.utils.reasoning import strip_extra_content
 from any_llm.utils.structured_output import (
     build_responses_text_format,
@@ -113,7 +114,9 @@ class OpenAIChunkStream(AsyncIterator[ChatCompletionChunk]):
         if self._closed:
             raise StopAsyncIteration
         try:
-            chunk = self._convert(await anext(self._iterator))
+            raw_chunk = await anext(self._iterator)
+            raise_for_error_chunk(raw_chunk)
+            chunk = self._convert(raw_chunk)
         except StopAsyncIteration:
             await self.aclose()
             if self._open_choices:
