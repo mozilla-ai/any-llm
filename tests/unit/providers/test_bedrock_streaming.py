@@ -12,6 +12,7 @@ from typing_extensions import override
 
 from any_llm.exceptions import ProviderError, RateLimitError
 from any_llm.providers.bedrock import BedrockProvider
+from any_llm.providers.bedrock.bedrock import _CLOSED, _OwnedConverseEvents
 from any_llm.types.completion import ChatCompletionChunk
 
 MODEL = "amazon.nova-lite-v1:0"
@@ -611,3 +612,39 @@ def test_converse_sync_stream_closes_the_bedrock_stream() -> None:
     assert [chunk.choices[0].delta.content for chunk in chunks] == ["first", "second", None]
     assert event_stream.close_count == 1
     assert not event_stream.closed_while_reading
+
+
+def test_owned_converse_events_read_after_close_returns_closed_without_reading() -> None:
+    event_stream = _FakeEventStream([_text("first")])
+    events = _OwnedConverseEvents(event_stream)
+    events.close_raw()
+
+    assert events.blocking_next() is _CLOSED
+    assert event_stream.read_threads == []
+    assert events.prepare_close(lambda: None) == "already"
+
+
+def test_owned_converse_events_second_close_while_closing_waits_without_closing_again() -> None:
+    event_stream = _FakeEventStream([_text("first")])
+    events = _OwnedConverseEvents(event_stream)
+    callbacks: list[str] = []
+
+    assert events.prepare_close(lambda: callbacks.append("first")) == "close"
+    assert events.prepare_close(lambda: callbacks.append("second")) == "wait"
+    events.close_raw()
+
+    assert event_stream.close_count == 1
+    assert callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_converse_stream_aclose_after_the_raw_stream_closed_returns_without_closing_again() -> None:
+    event_stream = _FakeEventStream([_text("first")])
+    stream = BedrockProvider._stream_converse(event_stream, MODEL, "req-1")
+    stream._events.close_raw()
+
+    await asyncio.wait_for(stream.aclose(), timeout=2)
+
+    assert event_stream.close_count == 1
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
