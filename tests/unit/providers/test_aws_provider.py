@@ -3,7 +3,7 @@ import dataclasses
 import json
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
@@ -37,6 +37,7 @@ from any_llm.providers.bedrock.utils import (
     _convert_response_format_to_tool_spec,
     _convert_tool_spec,
     _create_openai_chunk_from_aws_chunk,
+    _cut_stream_at_stop_sequence,
 )
 from any_llm.types.completion import (
     ChatCompletion,
@@ -3733,3 +3734,63 @@ async def test_ergo_messages_with_stop_sequences_answer_up_to_the_stop() -> None
 
     assert "stopSequences" not in client.converse.call_args.kwargs.get("inferenceConfig", {})
     assert [block.text for block in response.content if block.type == "text"] == ["<block>no"]  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_ergo_stream_waits_for_an_earlier_stop_sequence_to_complete() -> None:
+    chunks = await _ergo_stream([_text_event("xABC"), _text_event("DE tail")], ["ABCDE", "BC"])
+
+    assert _streamed_text(chunks) == "x"
+
+
+@pytest.mark.asyncio
+async def test_ergo_stream_takes_a_later_stop_once_the_earlier_one_cannot_complete() -> None:
+    chunks = await _ergo_stream([_text_event("xABC"), _text_event("Z tail")], ["ABCDE", "BC"])
+
+    assert _streamed_text(chunks) == "xA"
+    assert _finish_reasons(chunks) == ["stop"]
+
+
+@pytest.mark.asyncio
+async def test_ergo_stream_takes_a_held_stop_when_the_answer_finishes() -> None:
+    chunks = await _ergo_stream([_text_event("xABC")], ["ABCDE", "BC"])
+
+    assert _streamed_text(chunks) == "xA"
+    assert _finish_reasons(chunks) == ["stop"]
+
+
+@pytest.mark.asyncio
+async def test_ergo_stream_takes_a_held_stop_when_a_tool_call_starts() -> None:
+    tool_start = {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "f"}}, "contentBlockIndex": 1}}
+    chunks = await _ergo_stream([_text_event("xABC"), tool_start], ["ABCDE", "BC"])
+
+    assert _streamed_text(chunks) == "xA"
+    assert not any(chunk.choices and chunk.choices[0].delta.tool_calls for chunk in chunks)
+    assert _finish_reasons(chunks) == ["stop"]
+
+
+@pytest.mark.asyncio
+async def test_closing_a_cut_ergo_stream_closes_the_source() -> None:
+    closed = False
+
+    async def source() -> AsyncIterator[ChatCompletionChunk]:
+        nonlocal closed
+        try:
+            for text in ("one", "two"):
+                yield ChatCompletionChunk.model_validate(
+                    {
+                        "id": "c",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": _ERGO,
+                        "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}],
+                    }
+                )
+        finally:
+            closed = True
+
+    cut = _cut_stream_at_stop_sequence(source(), ["END"])
+    await anext(cut)
+    await cut.aclose()  # type: ignore[attr-defined]
+
+    assert closed

@@ -28,6 +28,7 @@ from any_llm.types.completion import (
     Reasoning,
     Usage,
 )
+from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 from any_llm.utils.token_limit import resolve_output_token_limit
 
@@ -133,38 +134,55 @@ def _cut_at_stop_sequence(completion: ChatCompletion, stops: list[str]) -> ChatC
     return completion
 
 
+def _undecided_tail(text: str, stops: list[str]) -> int:
+    """Return where the tail of ``text`` that could still grow into a stop sequence begins.
+
+    That is the earliest index whose remaining text is a proper prefix of some stop sequence,
+    or ``len(text)`` when no stop sequence could begin in the tail.
+    """
+    longest = max(len(stop) for stop in stops)
+    for start in range(max(0, len(text) - longest + 1), len(text)):
+        tail = text[start:]
+        if any(len(tail) < len(stop) and stop.startswith(tail) for stop in stops):
+            return start
+    return len(text)
+
+
 async def _cut_stream_at_stop_sequence(
     stream: AsyncIterator[ChatCompletionChunk], stops: list[str]
 ) -> AsyncIterator[ChatCompletionChunk]:
-    """Stream a completion cut at the earliest stop sequence.
+    """Stream a completion cut at the earliest stop sequence, as `_cut_at_stop_sequence` cuts a whole one.
 
-    Text is held back by one character less than the longest stop sequence, so a sequence
-    split across chunks is still found. Past a match nothing more is said, but the stream is
-    read to its end so its finish and usage chunks still arrive.
+    Text that could still begin a stop sequence is held back until later text settles it, so a
+    sequence split across chunks is found, and a match is only taken once no earlier sequence
+    could still complete. Past a match nothing more is said, but the stream is read to its end
+    so its finish and usage chunks still arrive.
     """
-    hold = max(len(stop) for stop in stops) - 1
     pending = ""
     stopped = False
-    async for chunk in stream:
-        if not chunk.choices:
-            yield chunk
-            continue
-        choice = chunk.choices[0]
-        delta = choice.delta
-        if stopped:
-            delta.content = None
-            delta.tool_calls = None
-            delta.reasoning = None
-            if choice.finish_reason is not None:
-                choice.finish_reason = "stop"
-            if choice.finish_reason is not None or chunk.usage is not None:
+    try:
+        async for chunk in stream:
+            if not chunk.choices:
                 yield chunk
-            continue
-        if delta.content:
-            pending += delta.content
-            index = _earliest_stop(pending, stops)
-            if index is not None:
-                delta.content = pending[:index] or None
+                continue
+            choice = chunk.choices[0]
+            delta = choice.delta
+            if stopped:
+                delta.content = None
+                delta.tool_calls = None
+                delta.reasoning = None
+                if choice.finish_reason is not None:
+                    choice.finish_reason = "stop"
+                if choice.finish_reason is not None or chunk.usage is not None:
+                    yield chunk
+                continue
+            pending += delta.content or ""
+            # The text is over once a tool call starts or the choice finishes, so nothing held can grow.
+            text_over = bool(delta.tool_calls) or choice.finish_reason is not None
+            match = _earliest_stop(pending, stops)
+            settled = len(pending) if text_over else _undecided_tail(pending, stops)
+            if match is not None and match <= settled:
+                delta.content = pending[:match] or None
                 delta.tool_calls = None
                 pending = ""
                 stopped = True
@@ -172,14 +190,11 @@ async def _cut_stream_at_stop_sequence(
                     choice.finish_reason = "stop"
                 yield chunk
                 continue
-            cut = len(pending) - hold
-            delta.content = pending[:cut] if cut > 0 else None
-            pending = pending[cut:] if cut > 0 else pending
-        # The text is over once a tool call starts or the choice finishes, so what is held is said.
-        if pending and (delta.tool_calls or choice.finish_reason is not None):
-            delta.content = (delta.content or "") + pending
-            pending = ""
-        yield chunk
+            delta.content = pending[:settled] or None
+            pending = pending[settled:]
+            yield chunk
+    finally:
+        await aclose_quietly(stream)
 
 
 # The model families Bedrock prices prompt-cache reads and writes for. A cachePoint is sent only to
