@@ -1,10 +1,12 @@
 import base64
 import copy
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from time import time
 from typing import Any, Literal, cast
 from uuid import uuid4
+
+from typing_extensions import override
 
 from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
 from any_llm.logging import logger
@@ -148,10 +150,41 @@ def _undecided_tail(text: str, stops: list[str]) -> int:
     return len(text)
 
 
-async def _cut_stream_at_stop_sequence(
+class _StopSequenceCutStream(AsyncIterator[ChatCompletionChunk]):
+    """The stream `_cut_stream_at_stop_sequence` returns.
+
+    ``aclose`` also closes the source, since closing an async generator that has not started
+    skips its ``finally``, and the source would then stay open.
+    """
+
+    def __init__(self, stream: AsyncIterator[ChatCompletionChunk], stops: list[str]) -> None:
+        self._source = stream
+        self._chunks = _cut_chunks_at_stop_sequence(stream, stops)
+
+    @override
+    def __aiter__(self) -> "_StopSequenceCutStream":
+        return self
+
+    @override
+    async def __anext__(self) -> ChatCompletionChunk:
+        return await anext(self._chunks)
+
+    async def aclose(self) -> None:
+        await self._chunks.aclose()
+        await aclose_quietly(self._source)
+
+
+def _cut_stream_at_stop_sequence(
     stream: AsyncIterator[ChatCompletionChunk], stops: list[str]
-) -> AsyncIterator[ChatCompletionChunk]:
-    """Stream a completion cut at the earliest stop sequence, as `_cut_at_stop_sequence` cuts a whole one.
+) -> _StopSequenceCutStream:
+    """Stream a completion cut at the earliest stop sequence, as `_cut_at_stop_sequence` cuts a whole one."""
+    return _StopSequenceCutStream(stream, stops)
+
+
+async def _cut_chunks_at_stop_sequence(
+    stream: AsyncIterator[ChatCompletionChunk], stops: list[str]
+) -> AsyncGenerator[ChatCompletionChunk]:
+    """Yield the chunks of `stream` cut at the earliest stop sequence.
 
     Text that could still begin a stop sequence is held back until later text settles it, so a
     sequence split across chunks is found, and a match is only taken once no earlier sequence

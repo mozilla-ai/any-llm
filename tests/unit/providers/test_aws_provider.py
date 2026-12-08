@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, get_args
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import boto3
 import botocore.session
@@ -3792,6 +3792,19 @@ async def test_closing_a_cut_ergo_stream_closes_the_source() -> None:
 
     cut = _cut_stream_at_stop_sequence(source(), ["END"])
     await anext(cut)
-    await cut.aclose()  # type: ignore[attr-defined]
+    await cut.aclose()
 
     assert closed
+
+
+@pytest.mark.asyncio
+async def test_closing_a_cut_ergo_stream_before_reading_closes_the_source() -> None:
+    source = AsyncMock()
+    source.__aiter__.return_value = source
+
+    cut = _cut_stream_at_stop_sequence(source, ["END"])
+    assert aiter(cut) is cut
+    await cut.aclose()
+
+    source.aclose.assert_awaited_once()
+    source.__anext__.assert_not_called()
