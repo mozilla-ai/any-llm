@@ -278,8 +278,14 @@ def _decode_base64(encoded_data: str, field_name: str, provider_name: str) -> by
         raise InvalidRequestError(msg, exc, provider_name) from exc
 
 
+def _nested_dict(block: dict[str, Any], key: str) -> dict[str, Any]:
+    """Return ``block[key]`` if it is a dict, else an empty dict, so a null or malformed payload fails validation."""
+    value = block.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 def _convert_image_url_to_part(block: dict[str, Any], provider_name: str) -> types.Part:
-    url = block.get("image_url", {}).get("url")
+    url = _nested_dict(block, "image_url").get("url")
     if not isinstance(url, str) or not url:
         msg = "image_url.url is required for image content"
         raise InvalidRequestError(msg, provider_name=provider_name)
@@ -308,7 +314,8 @@ def _convert_input_audio_to_part(block: dict[str, Any], provider_name: str) -> t
 
 
 def _convert_file_to_part(block: dict[str, Any], provider_name: str) -> types.Part:
-    file_data = block.get("file", {}).get("file_data")
+    file = _nested_dict(block, "file")
+    file_data = file.get("file_data")
     if not isinstance(file_data, str) or not file_data:
         msg = "file.file_data is required for file content"
         raise InvalidRequestError(msg, provider_name=provider_name)
@@ -319,11 +326,29 @@ def _convert_file_to_part(block: dict[str, Any], provider_name: str) -> types.Pa
 
     # A provider-hosted file URI carries no extension, so the block's filename is the only
     # MIME hint available for a file referenced by URI, including one uploaded through the Files API.
-    filename = block.get("file", {}).get("filename")
+    filename = file.get("filename")
     guessed_type = mimetypes.guess_type(filename)[0] if isinstance(filename, str) and filename else None
     if guessed_type is None:
         guessed_type, _ = mimetypes.guess_type(file_data)
     return types.Part.from_uri(file_uri=file_data, mime_type=guessed_type or "application/octet-stream")
+
+
+def _convert_embedding_input(element: str | list[dict[str, Any]], provider_name: str) -> types.Content:
+    """Turn one embedding input (text, or content parts to fuse into one vector) into one Content."""
+    if isinstance(element, str):
+        return types.Content(parts=[types.Part(text=element)])
+    parts: list[types.Part] = []
+    for block in element:
+        block_type = block.get("type")
+        if block_type == "text":
+            parts.append(types.Part(text=block["text"]))
+        elif block_type == "image_url":
+            parts.append(_convert_image_url_to_part(block, provider_name))
+        elif block_type == "input_audio":
+            parts.append(_convert_input_audio_to_part(block, provider_name))
+        else:
+            parts.append(_convert_file_to_part(block, provider_name))
+    return types.Content(parts=parts)
 
 
 def _is_decodable_signature(signature: str) -> bool:

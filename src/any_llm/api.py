@@ -1,5 +1,5 @@
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from openresponses_types import ResponseResource
 
@@ -12,6 +12,7 @@ from any_llm.types.completion import (
     ChatCompletionChunk,
     ChatCompletionMessage,
     CreateEmbeddingResponse,
+    EmbeddingInputs,
     ReasoningEffort,
 )
 from any_llm.types.decide import DecideResponse, JSONContent, QuestionsInput
@@ -22,6 +23,7 @@ from any_llm.types.moderation import ModerationResponse
 from any_llm.types.rerank import RerankResponse
 from any_llm.types.responses import ParsedResponse, Response, ResponseInput, ResponseStreamEvent
 from any_llm.types.video import VideoJob, VideoOutput
+from any_llm.utils.embedding import check_embedding_inputs
 
 
 def completion(
@@ -826,7 +828,7 @@ async def amessages(
 
 def embedding(
     model: str,
-    inputs: str | list[str],
+    inputs: EmbeddingInputs,
     *,
     provider: str | LLMProvider | None = None,
     api_key: str | None = None,
@@ -842,7 +844,8 @@ def embedding(
             Legacy format 'provider/model' is also supported but deprecated.
         provider: **Recommended**: Provider name to use for the request (e.g., 'openai', 'mistral').
             When provided, the model parameter should contain only the model name.
-        inputs: The input text to embed
+        inputs: The input to embed: a string, or a list where each element is a string or a list of content parts
+            (text, image_url, input_audio, file) that is embedded as one vector
         api_key: API key for the provider
         api_base: Base URL for the provider API
         client_args: Additional provider-specific arguments that will be passed to the provider's client instantiation.
@@ -859,12 +862,13 @@ def embedding(
         model_name = model
 
     llm = AnyLLM.create(provider_key, api_key=api_key, api_base=api_base, **client_args or {})
-    return llm._embedding(model_name, inputs, **kwargs)
+    check_embedding_inputs(llm, inputs)
+    return llm._embedding(model_name, cast("str | list[str]", inputs), **kwargs)
 
 
 async def aembedding(
     model: str,
-    inputs: str | list[str],
+    inputs: EmbeddingInputs,
     *,
     provider: str | LLMProvider | None = None,
     api_key: str | None = None,
@@ -880,7 +884,8 @@ async def aembedding(
             Legacy format 'provider/model' is also supported but deprecated.
         provider: **Recommended**: Provider name to use for the request (e.g., 'openai', 'mistral').
             When provided, the model parameter should contain only the model name.
-        inputs: The input text to embed
+        inputs: The input to embed: a string, or a list where each element is a string or a list of content parts
+            (text, image_url, input_audio, file) that is embedded as one vector
         api_key: API key for the provider
         api_base: Base URL for the provider API
         client_args: Additional provider-specific arguments that will be passed to the provider's client instantiation.
@@ -897,7 +902,8 @@ async def aembedding(
         model_name = model
 
     llm = AnyLLM.create(provider_key, api_key=api_key, api_base=api_base, **client_args or {})
-    return await llm._aembedding(model_name, inputs, **kwargs)
+    check_embedding_inputs(llm, inputs)
+    return await llm._aembedding(model_name, cast("str | list[str]", inputs), **kwargs)
 
 
 def image_generation(
