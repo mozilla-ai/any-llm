@@ -202,6 +202,23 @@ async def test_gemini_embedding_invalid_image_part_is_rejected_before_http() -> 
             await provider.aembedding(model="gemini-embedding-2", inputs=[[no_url]])
 
 
+@pytest.mark.parametrize(
+    ("part", "message"),
+    [
+        ({"type": "image_url", "image_url": None}, r"image_url\.url is required"),
+        ({"type": "file", "file": None}, r"file\.file_data is required"),
+        ({"type": "file", "file": "gs://bucket/clip.mp4"}, r"file\.file_data is required"),
+    ],
+)
+def test_gemini_part_converters_reject_null_or_non_dict_payload(part: Any, message: str) -> None:
+    """The converters are shared with completions, which do not go through check_embedding_inputs."""
+    from any_llm.providers.gemini.utils import _convert_file_to_part, _convert_image_url_to_part
+
+    convert = _convert_image_url_to_part if part["type"] == "image_url" else _convert_file_to_part
+    with pytest.raises(InvalidRequestError, match=message):
+        convert(part, "gemini")
+
+
 @pytest.mark.asyncio
 async def test_gemini_embedding_rejects_bare_part_and_unknown_part_type() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
