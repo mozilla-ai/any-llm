@@ -333,3 +333,14 @@ async def test_tinfoil_aclose_closes_the_attested_client() -> None:
     await provider.aclose()
 
     attested.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_name", ["deepseek", "meta"])
+async def test_aclose_closes_openai_and_anthropic_clients(provider_name: str) -> None:
+    provider = AnyLLM.create(provider_name, api_key="test-key")
+
+    await provider.aclose()
+
+    assert provider.client.is_closed()  # type: ignore[attr-defined]
+    assert provider._anthropic_client.is_closed()  # type: ignore[attr-defined]
