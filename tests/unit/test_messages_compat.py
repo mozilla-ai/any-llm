@@ -2917,7 +2917,9 @@ def test_user_blocks_tool_result_base64_document_emitted_as_file_part() -> None:
             },
         ]
     )
-    assert result[1]["content"] == [{"type": "file", "file": {"file_data": "data:application/pdf;base64,cGRm"}}]
+    assert result[1]["content"] == [
+        {"type": "file", "file": {"file_data": "data:application/pdf;base64,cGRm", "filename": "document.pdf"}}
+    ]
 
 
 def test_user_blocks_tool_result_url_document_emitted_as_file_part() -> None:
@@ -2933,7 +2935,9 @@ def test_user_blocks_tool_result_url_document_emitted_as_file_part() -> None:
             },
         ]
     )
-    assert result[1]["content"] == [{"type": "file", "file": {"file_data": "https://example.test/a.pdf"}}]
+    assert result[1]["content"] == [
+        {"type": "file", "file": {"file_data": "https://example.test/a.pdf", "filename": "document.pdf"}}
+    ]
 
 
 def test_user_blocks_tool_result_unknown_block_type_dropped() -> None:
@@ -3004,6 +3008,58 @@ def test_image_block_url_source_conversion() -> None:
     assert result["messages"][0]["content"] == [
         {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}}
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="},
+            {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0=", "filename": "document.pdf"}},
+            id="base64",
+        ),
+        pytest.param(
+            {"type": "base64", "media_type": "text/csv", "data": "YSxi"},
+            {"type": "file", "file": {"file_data": "data:text/csv;base64,YSxi"}},
+            id="base64-non-pdf",
+        ),
+        pytest.param(
+            {"type": "url", "url": "https://example.test/a.pdf"},
+            {"type": "file", "file": {"file_data": "https://example.test/a.pdf", "filename": "document.pdf"}},
+            id="url",
+        ),
+        pytest.param(
+            {"type": "text", "media_type": "text/plain", "data": "DOCBODY"},
+            {"type": "text", "text": "DOCBODY"},
+            id="text",
+        ),
+    ],
+)
+def test_document_block_in_user_content_conversion(source: dict[str, Any], expected: dict[str, Any]) -> None:
+    """A document in plain user content becomes the same OpenAI part as a document in a tool result."""
+    params = MessagesParams(
+        model="claude-3-5-sonnet",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "document", "source": source},
+                    {"type": "text", "text": "Summarize this."},
+                ],
+            }
+        ],
+        max_tokens=1024,
+    )
+    result = messages_params_to_completion_params(params)
+    assert result["messages"][0]["content"] == [expected, {"type": "text", "text": "Summarize this."}]
+
+
+def test_document_block_in_user_content_without_payload_raises() -> None:
+    """A document in plain user content with no payload is rejected, like one in a tool result."""
+    with pytest.raises(InvalidRequestError, match="carries no data"):
+        _convert_user_blocks_to_openai(
+            [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf"}}]
+        )
 
 
 def test_assistant_blocks_multiple_thinking_blocks_emit_no_signature() -> None:

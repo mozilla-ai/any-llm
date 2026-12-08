@@ -461,12 +461,18 @@ def _convert_document_block_to_openai(block: dict[str, Any]) -> dict[str, Any]:
             msg = "document block base64 source carries no data"
             raise InvalidRequestError(msg)
         media_type = source.get("media_type", "application/pdf")
-        return {"type": "file", "file": {"file_data": f"data:{media_type};base64,{data}"}}
+        file_part: dict[str, Any] = {"file_data": f"data:{media_type};base64,{data}"}
+        # OpenAI Chat Completions rejects inline file_data that has no filename.
+        if media_type == "application/pdf":
+            file_part["filename"] = "document.pdf"
+        return {"type": "file", "file": file_part}
     url = source.get("url", "")
     if not url:
         msg = f"document block source carries no payload (source type {source_type!r})"
         raise InvalidRequestError(msg)
-    return {"type": "file", "file": {"file_data": url}}
+    # Anthropic URL documents are always PDFs. The filename carries that to backends that
+    # guess the MIME type, since the URL may have no extension.
+    return {"type": "file", "file": {"file_data": url, "filename": "document.pdf"}}
 
 
 def _flatten_document_content_source(content: Any) -> str:
@@ -541,7 +547,7 @@ def _convert_user_blocks_to_openai(
 ) -> list[dict[str, Any]]:
     """Convert Anthropic user content blocks to OpenAI format.
 
-    Handles tool_result blocks (→ role:tool messages) and content blocks (text, image).
+    Handles tool_result blocks (→ role:tool messages) and content blocks (text, image, document).
 
     A tool result marked ``is_error`` has its text prefixed with ``Error: ``, unless it already
     starts with one, rather than carrying the flag as a message key. OpenAI has no field for it, the OpenAI SDK forwards unknown message
@@ -599,6 +605,8 @@ def _convert_user_blocks_to_openai(
             content_blocks.append({"type": "text", "text": block.get("text", "")})
         elif block_type == "image":
             content_blocks.append(_convert_image_block_to_openai(block))
+        elif block_type == "document":
+            content_blocks.append(_convert_document_block_to_openai(block))
         else:
             content_blocks.append(block)
         content_marks.append(block.get("cache_control"))
