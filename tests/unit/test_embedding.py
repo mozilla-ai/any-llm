@@ -250,6 +250,8 @@ def test_check_embedding_inputs_rejects_malformed_elements() -> None:
         check_embedding_inputs(provider, [[unknown_part]])
     with pytest.raises(InvalidRequestError, match="unknown type None"):
         check_embedding_inputs(provider, [["not a dict"]])
+    with pytest.raises(InvalidRequestError, match=r"inputs\[1\] is an empty list of content parts"):
+        check_embedding_inputs(provider, ["text", []])
 
 
 def test_check_embedding_inputs_rejects_bare_part_as_the_whole_input() -> None:
