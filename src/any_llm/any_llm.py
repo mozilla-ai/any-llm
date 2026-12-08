@@ -734,8 +734,8 @@ class AnyLLM(FilesMixin, ABC):
         this (or use the provider as an ``async with`` block) before that loop ends; otherwise the
         clients are closed later by the garbage collector, on whatever loop is running then, which
         fails with ``RuntimeError: Event loop is closed``. Every client is closed even if one of
-        them fails, and the first failure is raised afterwards. The provider cannot send requests
-        once closed; create a new one instead.
+        them fails, and the first failure is raised afterwards. Do not send requests through the
+        provider once it is closed; create a new one instead.
         """
         first_error: Exception | None = None
         seen: set[int] = set()

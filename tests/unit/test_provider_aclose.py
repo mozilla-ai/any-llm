@@ -276,3 +276,60 @@ async def test_xai_aclose_without_a_client_on_this_loop_is_a_no_op() -> None:
         await provider.aclose()
 
     xai_client_class.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_xai_aclose_keeps_a_client_whose_close_failed_for_a_retry() -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with patch("any_llm.providers.xai.xai.XaiAsyncClient") as xai_client_class:
+        client = _sdk_mock(close=AsyncMock(side_effect=[RuntimeError("close failed"), None]))
+        xai_client_class.return_value = client
+        provider = XaiProvider(api_key="test-key")
+        assert provider.client is client
+
+        with pytest.raises(RuntimeError, match="close failed"):
+            await provider.aclose()
+        await provider.aclose()
+
+    assert client.close.await_count == 2
+    xai_client_class.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_fireworks_aclose_closes_openai_and_fireworks_clients() -> None:
+    from any_llm.providers.fireworks import FireworksProvider
+
+    provider = FireworksProvider(api_key="test-key")
+    fireworks_client = _sdk_mock(close=AsyncMock())
+    provider.fireworks_client = fireworks_client
+
+    await provider.aclose()
+
+    assert provider.client.is_closed()
+    fireworks_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tinfoil_aclose_before_first_use_verifies_no_enclave() -> None:
+    from any_llm.providers.tinfoil import TinfoilProvider
+
+    with patch("any_llm.providers.tinfoil.tinfoil.SecureClient") as secure_cls:
+        provider = TinfoilProvider(api_key="test-key")
+
+        await provider.aclose()
+
+    secure_cls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_tinfoil_aclose_closes_the_attested_client() -> None:
+    from any_llm.providers.tinfoil import TinfoilProvider
+
+    provider = TinfoilProvider(api_key="test-key")
+    attested = _sdk_mock(close=AsyncMock())
+    provider.client = attested
+
+    await provider.aclose()
+
+    attested.close.assert_awaited_once()

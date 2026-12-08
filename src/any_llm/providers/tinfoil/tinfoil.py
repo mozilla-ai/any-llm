@@ -157,6 +157,11 @@ class TinfoilProvider(BaseOpenAIProvider):
         self._attested_client: AsyncOpenAI | None = None
         self._attesting = threading.Lock()
 
+    @override
+    def _owned_clients(self) -> list[object]:
+        # Read the attribute, not the `client` property, which would verify an enclave just to close it.
+        return [] if self._attested_client is None else [self._attested_client]
+
     # The base class declares `client` as an attribute, which mypy cannot mark as overridden by a property.
     @property  # type: ignore[explicit-override]
     def client(self) -> AsyncOpenAI:

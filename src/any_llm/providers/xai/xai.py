@@ -148,8 +148,14 @@ class XaiProvider(AnyLLM):
         # Called from aclose(), so a loop is running. A client can only be awaited closed on its
         # own loop; clients of loops that already closed are released synchronously instead.
         self._discard_clients_for_closed_loops()
-        client = self._clients_by_loop.pop(asyncio.get_running_loop(), None)
+        client = self._clients_by_loop.get(asyncio.get_running_loop())
         return [] if client is None else [client]
+
+    @override
+    async def aclose(self) -> None:
+        await super().aclose()
+        # Forget the client only once it closed, so a failed close can be retried.
+        self._clients_by_loop.pop(asyncio.get_running_loop(), None)
 
     @property
     def client(self) -> XaiAsyncClient:
