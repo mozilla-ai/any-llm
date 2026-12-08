@@ -168,7 +168,7 @@ def _create_openai_chunk_from_ollama_chunk(
     prompt_tokens = ollama_chunk.prompt_eval_count
     completion_tokens = ollama_chunk.eval_count
     timing_details = _extract_ollama_timing_details(ollama_chunk)
-    if prompt_tokens or completion_tokens or timing_details:
+    if prompt_tokens is not None or completion_tokens is not None or timing_details:
         usage = CompletionUsage.model_validate(
             {
                 "prompt_tokens": prompt_tokens or 0,
