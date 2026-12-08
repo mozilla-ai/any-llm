@@ -398,3 +398,63 @@ def test_convert_completion_params_drops_stream_options_when_not_streaming() -> 
     )
 
     assert "stream_options" not in CerebrasProvider._convert_completion_params(params)
+
+
+def test_api_base_is_passed_to_client() -> None:
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key", api_base="https://proxy.example.com/v1")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://proxy.example.com")
+
+
+def test_env_api_base_is_passed_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CEREBRAS_API_BASE", "https://env.example.com/v1")
+
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://env.example.com")
+
+
+def test_client_args_base_url_is_passed_once() -> None:
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key", base_url="https://client-args.example.com/v1")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com")
+
+
+def test_client_args_base_url_takes_precedence_over_api_base() -> None:
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(
+            api_key="test-api-key",
+            api_base="https://api-base.example.com/v1",
+            base_url="https://client-args.example.com/v1",
+        )
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com")
+
+
+def test_empty_env_api_base_uses_sdk_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CEREBRAS_API_BASE", "")
+
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url=None)
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://proxy.example.com",
+        "https://proxy.example.com/",
+        "https://proxy.example.com/v1",
+        "https://proxy.example.com/v1/",
+    ],
+)
+def test_api_base_with_or_without_v1_gives_one_v1_in_request_path(api_base: str) -> None:
+    provider = CerebrasProvider(api_key="test-api-key", api_base=api_base)
+
+    url = provider.client._prepare_url("/v1/chat/completions")
+
+    assert str(url) == "https://proxy.example.com/v1/chat/completions"
