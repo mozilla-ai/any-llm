@@ -1107,12 +1107,9 @@ def _assert_valid_converse_request(result: dict[str, Any]) -> None:
     validate_parameters(result, service_model.operation_model("Converse").input_shape)  # type: ignore[no-untyped-call]
 
 
-@pytest.mark.parametrize(
-    "model_id", ["us.anthropic.claude-sonnet-4-5", "us.amazon.nova-pro-v1:0", "global.amazon.ergo-1.0"]
-)
-def test_convert_params_places_a_cache_point_after_each_marked_message(model_id: str) -> None:
+def _marked_tool_turn(model_id: str) -> CompletionParams:
     ephemeral = {"type": "ephemeral"}
-    params = CompletionParams(
+    return CompletionParams(
         model_id=model_id,
         messages=[
             {"role": "system", "content": "Be brief.", "extra_content": {"cache_control": ephemeral}},
@@ -1128,7 +1125,10 @@ def test_convert_params_places_a_cache_point_after_each_marked_message(model_id:
         ],
     )
 
-    result = _convert_params(params, {})
+
+@pytest.mark.parametrize("model_id", ["us.anthropic.claude-sonnet-4-5", "us.amazon.nova-pro-v1:0"])
+def test_convert_params_places_a_cache_point_after_each_marked_message(model_id: str) -> None:
+    result = _convert_params(_marked_tool_turn(model_id), {})
 
     cache_point = {"cachePoint": {"type": "default"}}
     assert result["system"] == [{"text": "Be brief."}, cache_point]
@@ -1146,6 +1146,43 @@ def test_convert_params_places_a_cache_point_after_each_marked_message(model_id:
         },
     ]
     _assert_valid_converse_request(result)
+
+
+def test_convert_params_places_ergo_cache_points_only_after_user_text() -> None:
+    result = _convert_params(_marked_tool_turn("global.amazon.ergo-1.0"), {})
+
+    cache_point = {"cachePoint": {"type": "default"}}
+    assert result["system"] == [{"text": "Be brief."}, cache_point]
+    assert result["messages"] == [
+        {"role": "user", "content": [{"text": "Weather?"}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "w", "input": {}}}]},
+        {
+            "role": "user",
+            "content": [
+                {"toolResult": {"toolUseId": "t1", "content": [{"text": "Sunny"}]}},
+                {"text": "Thanks"},
+                cache_point,
+            ],
+        },
+    ]
+    _assert_valid_converse_request(result)
+
+
+def test_convert_params_drops_an_ergo_cache_point_that_opens_a_user_message() -> None:
+    params = CompletionParams(
+        model_id="global.amazon.ergo-1.0",
+        messages=[
+            {
+                "role": "user",
+                "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}],
+                "cache_control": {"type": "ephemeral"},
+            },
+        ],
+    )
+
+    result = _convert_params(params, {})
+
+    assert all("cachePoint" not in block for block in result["messages"][0]["content"])
 
 
 @pytest.mark.parametrize("model_id", ["deepseek.v3-v1:0", "us.meta.llama3-3-70b-instruct-v1:0", "arn:aws:bedrock:x"])
@@ -1247,7 +1284,7 @@ def test_convert_params_ignores_a_cache_control_that_is_not_ephemeral() -> None:
 def test_convert_params_keeps_the_last_four_cache_points() -> None:
     ephemeral = {"cache_control": {"type": "ephemeral"}}
     params = CompletionParams(
-        model_id="global.amazon.ergo-1.0",
+        model_id="us.amazon.nova-pro-v1:0",
         messages=[
             {"role": "system", "content": "S", "extra_content": ephemeral},
             *(

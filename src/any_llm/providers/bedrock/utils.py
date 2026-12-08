@@ -136,6 +136,23 @@ def _cache_point(message: dict[str, Any], *, ttl: bool) -> dict[str, Any] | None
     return {"cachePoint": cache_point}
 
 
+def _drop_cache_points_not_after_user_text(messages: list[dict[str, Any]]) -> None:
+    """Remove the cachePoint blocks that do not directly follow text in a user message.
+
+    Ergo refuses a cachePoint on an assistant message ("This model doesn't support the cachePoint
+    field for assistant messages") and one after a tool result ("Cache point cannot be inserted
+    after the preceding content block for this model"), which a Claude Code client marks on every
+    turn. Dropping the breakpoint caches a shorter prefix instead of failing the request.
+    """
+    for message in messages:
+        kept: list[dict[str, Any]] = []
+        for block in message["content"]:
+            if "cachePoint" in block and (message["role"] != "user" or not kept or "text" not in kept[-1]):
+                continue
+            kept.append(block)
+        message["content"][:] = kept
+
+
 def _settle_cache_points(system: list[dict[str, Any]], messages: list[dict[str, Any]]) -> None:
     """Make the cachePoint blocks a request Bedrock accepts.
 
@@ -555,6 +572,7 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         params.messages,
         cache_points=_supports_prompt_caching(params.model_id),
         cache_ttl=_is_anthropic_model(params.model_id),
+        text_only_cache_points=ergo,
     )
     result_kwargs["messages"] = formatted_messages
     if "toolConfig" not in result_kwargs:
@@ -735,7 +753,11 @@ def _convert_system_content(content: Any) -> list[dict[str, Any]]:
 
 
 def _convert_messages(
-    messages: list[dict[str, Any]], *, cache_points: bool = False, cache_ttl: bool = False
+    messages: list[dict[str, Any]],
+    *,
+    cache_points: bool = False,
+    cache_ttl: bool = False,
+    text_only_cache_points: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Convert messages to AWS Bedrock format.
 
@@ -749,7 +771,9 @@ def _convert_messages(
 
     With ``cache_points``, a message carrying a ``cache_control`` breakpoint is followed by a
     cachePoint block, which caches the prompt up to the end of that message. Only with
-    ``cache_ttl`` does that block carry the TTL the breakpoint asked for.
+    ``cache_ttl`` does that block carry the TTL the breakpoint asked for. With
+    ``text_only_cache_points``, a conversation cachePoint survives only directly after text in a
+    user message (see `_drop_cache_points_not_after_user_text`).
     """
     system_message: list[dict[str, Any]] = []
 
@@ -810,6 +834,8 @@ def _convert_messages(
     flush_tool_results()
 
     if cache_points:
+        if text_only_cache_points:
+            _drop_cache_points_not_after_user_text(formatted_messages)
         _settle_cache_points(system_message, formatted_messages)
     return system_message, formatted_messages
 
