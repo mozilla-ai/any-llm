@@ -190,6 +190,11 @@ class OllamaProvider(AnyLLM):
         self.client = AsyncClient(host=api_base, **kwargs)
 
     @override
+    def _owned_clients(self) -> list[object]:
+        # AsyncClient has no close() before ollama 0.6.2, so close the httpx client it wraps.
+        return [self.client._client]
+
+    @override
     def _verify_and_set_api_key(self, api_key: str | None = None) -> str | None:
         return api_key
 
