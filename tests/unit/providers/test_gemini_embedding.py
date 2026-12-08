@@ -1,6 +1,7 @@
 import base64
 import json
 import struct
+from collections import UserList
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
@@ -116,6 +117,14 @@ def test_vertex_embedding_keeps_original_contents(inputs: str | list[str]) -> No
     converted = VertexaiProvider._convert_embedding_params(inputs, config=config)
     assert converted["contents"] is inputs
     assert converted["config"] is config
+
+
+def test_gemini_embedding_converts_any_non_string_sequence() -> None:
+    """A Sequence that is not a list or tuple still gets one Content per input."""
+    from any_llm.providers.gemini import GeminiProvider
+
+    converted = GeminiProvider._convert_embedding_params(UserList(["a", [{"type": "text", "text": "b"}]]))
+    assert [content.parts[0].text for content in converted["contents"]] == ["a", "b"]
 
 
 _IMAGE_B64 = base64.b64encode(b"\x89PNG fake image bytes").decode()

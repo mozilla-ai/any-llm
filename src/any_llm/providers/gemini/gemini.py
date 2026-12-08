@@ -3,7 +3,7 @@ import io
 import os
 import re
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any, ClassVar, cast
 from urllib.parse import urlparse
 
@@ -150,7 +150,7 @@ class GeminiProvider(GeminiFileMethods, GoogleProvider):
         A flat list is otherwise grouped into one Content by the SDK for models such as
         gemini-embedding-2. A list of content parts becomes one Content, so one vector.
         """
-        if isinstance(params, (list, tuple)):
+        if isinstance(params, Sequence) and not isinstance(params, (str, bytes)):
             params = [_convert_embedding_input(element, GeminiProvider.PROVIDER_NAME) for element in params]
         return GoogleProvider._convert_embedding_params(params, **kwargs)
 
