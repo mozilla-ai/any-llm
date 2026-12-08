@@ -917,7 +917,7 @@ def test_streaming_tool_call_id_repeated_reuses_the_same_block() -> None:
 
 
 def test_streaming_new_tool_call_on_a_used_index_gets_its_own_block() -> None:
-    """Some converters, such as Ollama's, give every call the same index; a new id and name is a new call."""
+    """Some converters, such as xAI's, number calls within a chunk, so a new id and name at a used index is a new call."""
     state = StreamingState()
     calls = [("call_a", "get_weather", '{"city":"Paris"}'), ("call_b", "get_time", '{"zone":"CET"}')]
     chunk = _tool_calls_chunk(
@@ -934,14 +934,65 @@ def test_streaming_new_tool_call_on_a_used_index_gets_its_own_block() -> None:
 
     events = [*chat_completion_chunk_to_message_stream_events(chunk, state), *close_open_blocks(state)]
 
-    starts = [e for e in events if e.type == "content_block_start"]
-    assert [(e.index, e.content_block.id, e.content_block.name) for e in starts] == [
+    starts = [
+        (e.index, e.content_block)
+        for e in events
+        if isinstance(e, ContentBlockStartEvent) and isinstance(e.content_block, ToolUseBlock)
+    ]
+    assert [(index, block.id, block.name) for index, block in starts] == [
         (0, "call_a", "get_weather"),
         (1, "call_b", "get_time"),
     ]
-    deltas = [e for e in events if e.type == "content_block_delta"]
-    assert [(e.index, e.delta.partial_json) for e in deltas] == [(0, '{"city":"Paris"}'), (1, '{"zone":"CET"}')]
-    assert [e.index for e in events if e.type == "content_block_stop"] == [0, 1]
+    deltas = [
+        (e.index, e.delta.partial_json)
+        for e in events
+        if isinstance(e, ContentBlockDeltaEvent) and isinstance(e.delta, InputJSONDelta)
+    ]
+    assert deltas == [(0, '{"city":"Paris"}'), (1, '{"zone":"CET"}')]
+    assert [e.index for e in events if isinstance(e, ContentBlockStopEvent)] == [0, 1]
+
+
+def test_streaming_new_id_without_a_name_on_a_used_index_stays_on_the_same_block() -> None:
+    """A fragment with a different id but no name continues the call at its index, as in the accumulator."""
+    state = StreamingState()
+    first = _tool_calls_chunk(
+        ChoiceDeltaToolCall(
+            index=0, id="call_a", function=ChoiceDeltaToolCallFunction(name="get_weather", arguments='{"city":')
+        )
+    )
+    chat_completion_chunk_to_message_stream_events(first, state)
+    second = _tool_calls_chunk(
+        ChoiceDeltaToolCall(index=0, id="call_other", function=ChoiceDeltaToolCallFunction(arguments='"Paris"}'))
+    )
+
+    events = chat_completion_chunk_to_message_stream_events(second, state)
+
+    assert len(events) == 1
+    assert [(e.type, e.index) for e in events if not isinstance(e, MessageStartEvent)] == [("content_block_delta", 0)]
+    assert state.tool_call_ids == {0: "call_a"}
+
+
+def test_streaming_new_tool_call_on_a_used_index_after_the_tool_section_closed() -> None:
+    """A new call at a used index whose block already closed opens a block without stopping one twice."""
+    state = StreamingState()
+    first = _tool_calls_chunk(
+        ChoiceDeltaToolCall(
+            index=0, id="call_a", function=ChoiceDeltaToolCallFunction(name="get_weather", arguments="{}")
+        )
+    )
+    chat_completion_chunk_to_message_stream_events(first, state)
+    close_open_blocks(state)
+    second = _tool_calls_chunk(
+        ChoiceDeltaToolCall(index=0, id="call_b", function=ChoiceDeltaToolCallFunction(name="get_time", arguments="{}"))
+    )
+
+    events = chat_completion_chunk_to_message_stream_events(second, state)
+
+    assert [(e.type, e.index) for e in events if not isinstance(e, MessageStartEvent)] == [
+        ("content_block_start", 1),
+        ("content_block_delta", 1),
+    ]
+    assert len(events) == 2
 
 
 def test_streaming_tool_call_arguments_without_a_known_index_are_dropped() -> None:

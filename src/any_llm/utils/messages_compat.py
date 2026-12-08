@@ -1150,8 +1150,8 @@ def chat_completion_chunk_to_message_stream_events(
     if delta.tool_calls:
         for tc in delta.tool_calls:
             # An id repeated on later fragments of the same tool call must not open a second block.
-            # Several converters give separate calls the same index, so a different id that comes
-            # with a name is a new call, as in ``ChatCompletionAccumulator``.
+            # Several converters number calls within a chunk, so separate calls can share an index;
+            # a different id that comes with a name is a new call, as in ``ChatCompletionAccumulator``.
             is_new_call = tc.index not in state.tool_call_blocks or bool(
                 tc.id != state.tool_call_ids[tc.index] and tc.function and tc.function.name
             )
