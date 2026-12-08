@@ -246,14 +246,14 @@ def test_stream_request_body_asks_the_container_to_stream() -> None:
 def test_stream_parses_server_sent_events_split_across_payload_parts() -> None:
     chunks, _ = _stream_with_body(
         [
-            b'data: {"choices": [{"index": 0, "delta": {"content": "Hel"}}]}\n\ndata: {"choices": [{"ind',
-            b'ex": 0, "delta": {"content": "lo"}, "finish_reason": "stop"}]}\n\n',
+            b'data: {"choices": [{"index": 0, "delta": {"content": "Good"}}]}\n\ndata: {"choices": [{"ind',
+            b'ex": 0, "delta": {"content": " day"}, "finish_reason": "stop"}]}\n\n',
             b'data: {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}\n\n',
             b"data: [DONE]\n\n",
         ]
     )
 
-    assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == "Hello"
+    assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == "Good day"
     assert chunks[1].choices[0].finish_reason == "stop"
     assert chunks[-1].usage is not None
     assert chunks[-1].usage.total_tokens == 5
@@ -308,3 +308,20 @@ def test_stream_resumes_after_malformed_lines_and_ignores_incomplete_eof() -> No
     chunks, _ = _stream_with_body([b'data: n/a\n{"generated_text":"ok"}{"generated_text":'])
 
     assert [chunk.choices[0].delta.content for chunk in chunks] == ["ok"]
+
+
+def test_stream_parses_server_sent_events_without_a_space_after_data() -> None:
+    chunks, _ = _stream_with_body([b'data:{"generated_text":"ok"}\n\n'])
+
+    assert [chunk.choices[0].delta.content for chunk in chunks] == ["ok"]
+
+
+def test_stream_skips_a_record_that_is_not_valid_utf8() -> None:
+    chunks, _ = _stream_with_body([b'{"generated_text":"\xff"}\n{"generated_text":"ok"}\n'])
+
+    assert [chunk.choices[0].delta.content for chunk in chunks] == ["ok"]
+
+
+@pytest.mark.parametrize("payload", [b"not json", b"[1, 2]", b"data: [DONE]"])
+def test_chunk_conversion_ignores_payloads_that_are_not_json_objects(payload: bytes) -> None:
+    assert _create_openai_chunk_from_sagemaker_chunk({"PayloadPart": {"Bytes": payload}}, model="model-id") is None
