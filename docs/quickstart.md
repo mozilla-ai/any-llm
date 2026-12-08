@@ -267,7 +267,7 @@ result = embedding(
         ],
     ],
 )
-assert len(result.data) == 4
+print(len(result.data))  # 4: one vector per element of inputs
 ```
 
 A provider advertises what it accepts through `embedding_image`, `embedding_audio` and `embedding_video` in its provider metadata (`SUPPORTS_EMBEDDING_IMAGE`, `SUPPORTS_EMBEDDING_AUDIO` and `SUPPORTS_EMBEDDING_VIDEO` on the class). Passing a modality the provider does not support raises `UnsupportedParameterError` before any request is sent. Today only the `gemini` provider supports non-text embedding inputs; whether a given model accepts a modality (for example `gemini-embedding-001` is text only) is checked by the provider's API.
