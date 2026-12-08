@@ -248,7 +248,7 @@ That row is the whole change. There is no provider class, no folder, no `__init_
 - [ ] Disclose it in the PR if you work on the gateway.
 - [ ] Paste live verification output in the PR (see below).
 
-Two things you may notice in the tree that do *not* apply to a new row. The registry providers already there carry a package directory and an `LLMProvider` member; those are compatibility shims from before they were migrated to rows, kept so their deep-import paths and `LLMProvider.<NAME>` references keep working. And a row is not added to the `tests/conftest.py` model maps, because a community gateway has no CI key.
+Two things you may notice in the tree that do *not* apply to a new row. The registry providers already there carry a package directory and an `LLMProvider` member; those are compatibility shims from before they were migrated to rows, kept so their deep-import paths and `LLMProvider.<NAME>` references keep working. And a row gets no `tests/provider_config.py` entry, because a community gateway has no CI key.
 
 **Promotion to the verified tier** is a maintainer change, and it is the one case where a row does need the rest of the scaffolding:
 
@@ -321,7 +321,7 @@ Providers must inherit from the `AnyLLM` class found in `any_llm.any_llm`. All a
 - [ ] Test suite in `tests/unit/providers`
 - [ ] Minimum 85% coverage for provider code
 
-Unit tests are required in both tiers. Integration tests depend on the tier. A **verified**-tier provider needs an entry in `tests/provider_config.py` (see below), so that it exercises the CI matrix, and only for the capabilities the provider actually supports. A **community**-tier provider has no CI key, so it skips those maps and pastes live verification output in the PR instead; use the commands in [2a](#2a-config-only-gateways-add-a-registry-row), substituting your provider name and dropping any operation the provider does not support.
+Unit tests are required in both tiers. Integration tests depend on the tier. A **verified**-tier provider needs an entry in `tests/provider_config.py` (see below), so that it exercises the CI matrix, and only for the capabilities the provider actually supports. A **community**-tier provider has no CI key, so it gets no entry there and pastes live verification output in the PR instead; use the commands in [2a](#2a-config-only-gateways-add-a-registry-row), substituting your provider name and dropping any operation the provider does not support.
 
 For verified providers, add one `ProviderTestConfig` entry in
 [`tests/provider_config.py`](tests/provider_config.py). Keep all test models and client
