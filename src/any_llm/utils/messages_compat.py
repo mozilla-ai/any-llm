@@ -547,7 +547,8 @@ def _convert_user_blocks_to_openai(
 ) -> list[dict[str, Any]]:
     """Convert Anthropic user content blocks to OpenAI format.
 
-    Handles tool_result blocks (→ role:tool messages) and content blocks (text, image, document).
+    Handles tool_result blocks (→ role:tool messages) and content blocks (text, image, document,
+    and search_result, which has no OpenAI part and is rendered as text).
 
     A tool result marked ``is_error`` has its text prefixed with ``Error: ``, unless it already
     starts with one, rather than carrying the flag as a message key. OpenAI has no field for it, the OpenAI SDK forwards unknown message
