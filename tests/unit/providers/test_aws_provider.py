@@ -3600,11 +3600,11 @@ def test_convert_params_leaves_stop_sequences_out_for_ergo() -> None:
     assert "stopSequences" not in result.get("inferenceConfig", {})
 
 
-def _ergo_provider(content: list[dict[str, Any]]) -> tuple[BedrockProvider, Mock]:
+def _ergo_provider(content: list[dict[str, Any]], stop_reason: str = "end_turn") -> tuple[BedrockProvider, Mock]:
     client = Mock()
     client.converse.return_value = {
         "output": {"message": {"role": "assistant", "content": content}},
-        "stopReason": "end_turn",
+        "stopReason": stop_reason,
         "usage": {"inputTokens": 3, "outputTokens": 9, "totalTokens": 12},
     }
     return BedrockProvider(client=client), client
@@ -3616,7 +3616,8 @@ async def test_ergo_completion_is_cut_at_the_earliest_stop_sequence() -> None:
         [
             {"text": "<block>no</block> then <severity>low</severity> and more"},
             {"toolUse": {"toolUseId": "t1", "name": "f", "input": {}}},
-        ]
+        ],
+        stop_reason="tool_use",
     )
 
     completion = await provider.acompletion(
