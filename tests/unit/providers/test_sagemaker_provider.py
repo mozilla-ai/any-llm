@@ -218,3 +218,110 @@ def test_embedding_rejects_unknown_encoding_format() -> None:
             provider._embedding("my-endpoint", "hi", encoding_format="int8")
 
     mock_client.invoke_endpoint.assert_not_called()
+
+
+def _stream_with_body(parts: list[bytes], **params: Any) -> tuple[list[Any], dict[str, Any]]:
+    """Run a streaming completion against a mocked runtime; return the chunks and the request body."""
+    with patch.object(SagemakerProvider, "_verify_and_set_api_key", return_value=None), patch("boto3.client"):
+        provider = SagemakerProvider()
+    provider.client.invoke_endpoint_with_response_stream.return_value = {
+        "Body": [{"PayloadPart": {"Bytes": part}} for part in parts]
+    }
+
+    result = provider._completion(
+        CompletionParams(model_id="model-id", messages=[{"role": "user", "content": "hi"}], stream=True, **params)
+    )
+    chunks = list(result)
+    body = json.loads(provider.client.invoke_endpoint_with_response_stream.call_args.kwargs["Body"])
+    return chunks, body
+
+
+def test_stream_request_body_asks_the_container_to_stream() -> None:
+    _, body = _stream_with_body([], stream_options={"include_usage": True})
+
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+
+
+def test_stream_parses_server_sent_events_split_across_payload_parts() -> None:
+    chunks, _ = _stream_with_body(
+        [
+            b'data: {"choices": [{"index": 0, "delta": {"content": "Good"}}]}\n\ndata: {"choices": [{"ind',
+            b'ex": 0, "delta": {"content": " day"}, "finish_reason": "stop"}]}\n\n',
+            b'data: {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+    )
+
+    assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == "Good day"
+    assert chunks[1].choices[0].finish_reason == "stop"
+    assert chunks[-1].usage is not None
+    assert chunks[-1].usage.total_tokens == 5
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [b'{"outputs": [{"text": "a"}]}\n{"outputs": [{"text": "b"}]}\n'],
+        [b'{"outputs": ', b'[{"text": "a"}]}\n{"outputs": [{"text": "b"}]}'],
+        [b'{"outputs": [{"text": "a"}]}', b'{"outputs": [{"text": "b"}]}'],
+    ],
+)
+def test_stream_parses_json_lines(parts: list[bytes]) -> None:
+    chunks, _ = _stream_with_body(parts)
+
+    assert [chunk.choices[0].delta.content for chunk in chunks] == ["a", "b"]
+
+
+@pytest.mark.parametrize("separator", [b"", b" ", b"\n"])
+def test_stream_consumes_every_object_at_any_payload_boundary(separator: bytes) -> None:
+    first = '{"generated_text":"café"}'.encode()
+    second = b'{"generated_text":"b"}'
+    stream = first + separator + second
+
+    for boundary in range(len(stream) + 1):
+        chunks, _ = _stream_with_body([stream[:boundary], stream[boundary:]])
+        assert [chunk.choices[0].delta.content for chunk in chunks] == ["café", "b"], boundary
+
+
+@pytest.mark.parametrize("terminated", [False, True])
+def test_stream_rejects_oversized_messages(terminated: bool) -> None:
+    # Exercise both a growing unfinished message and a complete record in one PayloadPart.
+    prefix = b'{"generated_text":"'
+    content = "é".encode() * (512 * 1024)
+    parts = [prefix + content + b'"}\n'] if terminated else [prefix, content]
+
+    with pytest.raises(ValueError, match=r"SageMaker stream message exceeds .* bytes"):
+        _stream_with_body(parts)
+
+
+def test_stream_limit_applies_to_each_object_in_a_payload_part() -> None:
+    content = b"a" * (600 * 1024)
+    record = b'{"generated_text":"' + content + b'"}'
+
+    chunks, _ = _stream_with_body([record + record])
+
+    assert [len(chunk.choices[0].delta.content) for chunk in chunks] == [len(content), len(content)]
+
+
+def test_stream_resumes_after_malformed_lines_and_ignores_incomplete_eof() -> None:
+    chunks, _ = _stream_with_body([b'data: n/a\n{"generated_text":"ok"}{"generated_text":'])
+
+    assert [chunk.choices[0].delta.content for chunk in chunks] == ["ok"]
+
+
+def test_stream_parses_server_sent_events_without_a_space_after_data() -> None:
+    chunks, _ = _stream_with_body([b'data:{"generated_text":"ok"}\n\n'])
+
+    assert [chunk.choices[0].delta.content for chunk in chunks] == ["ok"]
+
+
+def test_stream_skips_a_record_that_is_not_valid_utf8() -> None:
+    chunks, _ = _stream_with_body([b'{"generated_text":"\xff"}\n{"generated_text":"ok"}\n'])
+
+    assert [chunk.choices[0].delta.content for chunk in chunks] == ["ok"]
+
+
+@pytest.mark.parametrize("payload", [b"not json", b"[1, 2]", b"data: [DONE]"])
+def test_chunk_conversion_ignores_payloads_that_are_not_json_objects(payload: bytes) -> None:
+    assert _create_openai_chunk_from_sagemaker_chunk({"PayloadPart": {"Bytes": payload}}, model="model-id") is None
