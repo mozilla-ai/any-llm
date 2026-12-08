@@ -1542,8 +1542,26 @@ def test_messages_params_to_responses_params_documents() -> None:
     parts = converted.input[1]["content"]
     assert parts == [
         {"type": "input_file", "file_url": "https://example.com/a.pdf"},
-        {"type": "input_file", "file_data": "data:application/pdf;base64,JVBERi0="},
+        {"type": "input_file", "file_data": "data:application/pdf;base64,JVBERi0=", "filename": "document.pdf"},
     ]
+
+
+def test_messages_params_to_responses_params_inline_file_without_filename() -> None:
+    params = MessagesParams(
+        model="gpt-4o",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "document", "source": {"type": "base64", "media_type": "text/csv", "data": "YSxi"}}
+                ],
+            }
+        ],
+        max_tokens=1024,
+    )
+    converted = messages_params_to_responses_params(params)
+    assert isinstance(converted.input, list)
+    assert converted.input[0]["content"] == [{"type": "input_file", "file_data": "data:text/csv;base64,YSxi"}]
 
 
 def test_response_to_message_response_separates_summary_parts() -> None:

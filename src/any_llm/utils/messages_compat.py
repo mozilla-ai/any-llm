@@ -461,7 +461,11 @@ def _convert_document_block_to_openai(block: dict[str, Any]) -> dict[str, Any]:
             msg = "document block base64 source carries no data"
             raise InvalidRequestError(msg)
         media_type = source.get("media_type", "application/pdf")
-        return {"type": "file", "file": {"file_data": f"data:{media_type};base64,{data}"}}
+        file_part: dict[str, Any] = {"file_data": f"data:{media_type};base64,{data}"}
+        # OpenAI Chat Completions rejects inline file_data that has no filename.
+        if media_type == "application/pdf":
+            file_part["filename"] = "document.pdf"
+        return {"type": "file", "file": file_part}
     url = source.get("url", "")
     if not url:
         msg = f"document block source carries no payload (source type {source_type!r})"

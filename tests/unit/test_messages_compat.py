@@ -2917,7 +2917,9 @@ def test_user_blocks_tool_result_base64_document_emitted_as_file_part() -> None:
             },
         ]
     )
-    assert result[1]["content"] == [{"type": "file", "file": {"file_data": "data:application/pdf;base64,cGRm"}}]
+    assert result[1]["content"] == [
+        {"type": "file", "file": {"file_data": "data:application/pdf;base64,cGRm", "filename": "document.pdf"}}
+    ]
 
 
 def test_user_blocks_tool_result_url_document_emitted_as_file_part() -> None:
@@ -3013,8 +3015,13 @@ def test_image_block_url_source_conversion() -> None:
     [
         pytest.param(
             {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="},
-            {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0="}},
+            {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0=", "filename": "document.pdf"}},
             id="base64",
+        ),
+        pytest.param(
+            {"type": "base64", "media_type": "text/csv", "data": "YSxi"},
+            {"type": "file", "file": {"file_data": "data:text/csv;base64,YSxi"}},
+            id="base64-non-pdf",
         ),
         pytest.param(
             {"type": "url", "url": "https://example.test/a.pdf"},
