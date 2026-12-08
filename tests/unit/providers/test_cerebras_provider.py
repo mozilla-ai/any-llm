@@ -333,7 +333,7 @@ def test_convert_chunk_keeps_every_choice() -> None:
     assert [(choice.index, choice.delta.content) for choice in result.choices] == [(0, "first"), (1, "second")]
 
 
-def test_convert_chunk_without_choices_keeps_one_empty_choice() -> None:
+def test_convert_chunk_without_choices_keeps_choices_empty() -> None:
     from unittest.mock import Mock
 
     mock_chunk = Mock(id="chunk-id", model="llama-3.3-70b", created=1, usage=None)
@@ -341,9 +341,40 @@ def test_convert_chunk_without_choices_keeps_one_empty_choice() -> None:
 
     result = _create_openai_chunk_from_cerebras_chunk(mock_chunk)
 
-    assert len(result.choices) == 1
-    assert result.choices[0].index == 0
-    assert result.choices[0].delta.content is None
+    assert result.choices == []
+
+
+def test_convert_chunk_without_choices_attribute_keeps_choices_empty() -> None:
+    from unittest.mock import Mock
+
+    mock_chunk = Mock(spec=["id"])
+
+    result = _create_openai_chunk_from_cerebras_chunk(mock_chunk)
+
+    assert result.choices == []
+
+
+@pytest.mark.asyncio
+async def test_stream_of_choiceless_chunks_ends_normally() -> None:
+    from cerebras.cloud.sdk.types.chat.chat_completion import ChatChunkResponse
+
+    raw = ChatChunkResponse.model_construct(
+        id="c", created=1, model="m", object="chat.completion.chunk", choices=[], usage=None
+    )
+
+    async def sdk_stream() -> AsyncIterator[ChatChunkResponse]:
+        yield raw
+
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as client_class:
+        client_class.return_value.chat.completions.create = AsyncMock(return_value=sdk_stream())
+        provider = CerebrasProvider(api_key="test-api-key")
+
+    result = await provider._acompletion(
+        CompletionParams(model_id="m", messages=[{"role": "user", "content": "Hi"}], stream=True)
+    )
+    chunks = [chunk async for chunk in result]  # type: ignore[union-attr]
+
+    assert [chunk.choices for chunk in chunks] == [[]]
 
 
 _CEREBRAS_CACHED_USAGE = {

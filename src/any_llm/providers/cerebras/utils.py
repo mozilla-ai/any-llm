@@ -26,7 +26,7 @@ def _create_openai_chunk_from_cerebras_chunk(chunk: ChatChunkResponse) -> ChatCo
                 "object": "chat.completion.chunk",
                 "created": 0,
                 "model": "cerebras-model",
-                "choices": [{"index": 0, "delta": {}, "finish_reason": None, "logprobs": None}],
+                "choices": [],
                 "usage": None,
             }
         )
@@ -92,7 +92,7 @@ def _create_openai_chunk_from_cerebras_chunk(chunk: ChatChunkResponse) -> ChatCo
     if usage:
         chunk_dict["usage"] = completion_usage_from_dict(usage.model_dump())
 
-    chunk_dict["choices"] = choice_dicts or [{"index": 0, "delta": {}, "finish_reason": None, "logprobs": None}]
+    chunk_dict["choices"] = choice_dicts
 
     return ChatCompletionChunk.model_validate(chunk_dict)
 
