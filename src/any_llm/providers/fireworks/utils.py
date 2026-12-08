@@ -3,6 +3,7 @@ from typing import Any
 
 from fireworks.types.chat import ChatCompletionChunk as FireworksChatCompletionChunk
 from fireworks.types.chat import CompletionCreateResponse as FireworksChatCompletion
+from openai.types.responses import ResponseOutputText
 
 from any_llm.providers.openai.utils import _normalize_openai_dict_response
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, Reasoning
@@ -29,16 +30,15 @@ def extract_reasoning_from_response(response: Response) -> Response:
     if response.reasoning:
         return response
 
-    # Only a message item has content; a response ending in a tool call or refusal has no text.
+    # Only a message item has content; a response ending in a tool call has none, and a refusal has no text.
     if not response.output or not hasattr(response.output[-1], "content") or not response.output[-1].content:
         return response
 
     content_item = response.output[-1].content[0]
-    text = getattr(content_item, "text", None)
-    if not isinstance(text, str):
+    if not isinstance(content_item, ResponseOutputText):
         return response
 
-    message: dict[str, Any] = {"content": text}
+    message: dict[str, Any] = {"content": content_item.text}
     normalize_reasoning_from_provider_fields_and_xml_tags(message)
 
     reasoning = message.get("reasoning")

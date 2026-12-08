@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from openai.types.responses import ResponseOutputRefusal
+from openai.types.responses import ResponseOutputRefusal, ResponseOutputText
 from pydantic import BaseModel
 
 from any_llm.exceptions import ModelNotFoundError, ProviderError, UnsupportedParameterError
@@ -25,7 +25,7 @@ from any_llm.types.responses import Response, ResponseOutputMessage
 def test_extract_reasoning_from_response_with_think_tags() -> None:
     """Test that <think> content is correctly extracted into reasoning field."""
     # Create a mock Response with <think> tags in content
-    mock_content = Mock()
+    mock_content = Mock(spec=ResponseOutputText)
     mock_content.text = "<think>This is my reasoning process</think>This is the actual response"
 
     mock_output_item = Mock()
@@ -45,7 +45,7 @@ def test_extract_reasoning_from_response_with_think_tags() -> None:
 
 def test_extract_reasoning_from_response_preserves_content_before_the_tag() -> None:
     """Content emitted before the opening tag is part of the answer, not reasoning."""
-    mock_content = Mock()
+    mock_content = Mock(spec=ResponseOutputText)
     mock_content.text = "Preamble text. <think>my reasoning</think>The answer"
 
     mock_output_item = Mock()
@@ -65,7 +65,7 @@ def test_extract_reasoning_from_response_preserves_content_before_the_tag() -> N
 
 def test_extract_reasoning_from_response_handles_multiple_tagged_blocks() -> None:
     """Every tagged block is collected, and no tag is left behind in the content."""
-    mock_content = Mock()
+    mock_content = Mock(spec=ResponseOutputText)
     mock_content.text = "<think>first</think>middle<think>second</think>end"
 
     mock_output_item = Mock()
@@ -85,7 +85,7 @@ def test_extract_reasoning_from_response_handles_multiple_tagged_blocks() -> Non
 
 
 def test_extract_reasoning_from_response_keeps_mixed_tags_in_textual_order() -> None:
-    mock_content = Mock()
+    mock_content = Mock(spec=ResponseOutputText)
     mock_content.text = "<think>first</think>middle<thinking>second</thinking>end"
     mock_output_item = Mock()
     mock_output_item.content = [mock_content]
@@ -102,7 +102,7 @@ def test_extract_reasoning_from_response_keeps_mixed_tags_in_textual_order() -> 
 
 def test_extract_reasoning_from_response_handles_alternate_tag_names() -> None:
     """Reasoning tags other than <think> are recognised, matching the shared normalizer."""
-    mock_content = Mock()
+    mock_content = Mock(spec=ResponseOutputText)
     mock_content.text = "<thinking>alt tag reasoning</thinking>The answer"
 
     mock_output_item = Mock()
@@ -122,7 +122,7 @@ def test_extract_reasoning_from_response_handles_alternate_tag_names() -> None:
 
 def test_extract_reasoning_from_response_leaves_existing_reasoning_alone() -> None:
     """A response that already carries reasoning is returned untouched."""
-    mock_content = Mock()
+    mock_content = Mock(spec=ResponseOutputText)
     mock_content.text = "<think>ignored</think>The answer"
 
     mock_output_item = Mock()
@@ -142,7 +142,7 @@ def test_extract_reasoning_from_response_leaves_existing_reasoning_alone() -> No
 
 def test_extract_reasoning_from_response_without_think_tags() -> None:
     """Test that responses without <think> tags are returned unchanged."""
-    mock_content = Mock()
+    mock_content = Mock(spec=ResponseOutputText)
     mock_content.text = "This is just a regular response"
 
     mock_output_item = Mock()
@@ -160,7 +160,7 @@ def test_extract_reasoning_from_response_without_think_tags() -> None:
 
 def test_extract_reasoning_from_response_empty_reasoning() -> None:
     """Test that empty reasoning content is handled correctly."""
-    mock_content = Mock()
+    mock_content = Mock(spec=ResponseOutputText)
     mock_content.text = "<think></think>This is the actual response"
 
     mock_output_item = Mock()
