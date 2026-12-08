@@ -254,6 +254,22 @@ def test_check_embedding_inputs_rejects_malformed_elements() -> None:
         check_embedding_inputs(provider, ["text", []])
 
 
+@pytest.mark.parametrize(
+    ("part", "message"),
+    [
+        ({"type": "image_url", "image_url": None}, "image_url content part"),
+        ({"type": "image_url", "image_url": {"detail": "low"}}, "image_url content part"),
+        ({"type": "file", "file": None}, "file content part"),
+    ],
+)
+def test_check_embedding_inputs_rejects_malformed_payloads(part: dict[str, Any], message: str) -> None:
+    provider = _stub_provider(
+        SUPPORTS_EMBEDDING_IMAGE=True, SUPPORTS_EMBEDDING_AUDIO=True, SUPPORTS_EMBEDDING_VIDEO=True
+    )
+    with pytest.raises(InvalidRequestError, match=message):
+        check_embedding_inputs(provider, [[part]])
+
+
 def test_check_embedding_inputs_rejects_bare_part_as_the_whole_input() -> None:
     bare: Any = {"type": "text", "text": "hi"}
     with pytest.raises(InvalidRequestError, match="inputs must be a string or a list"):

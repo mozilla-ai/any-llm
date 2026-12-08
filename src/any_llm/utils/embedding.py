@@ -96,12 +96,18 @@ def _part_modality(part: Any, index: int, provider_name: str) -> str | None:
             raise InvalidRequestError(msg, provider_name=provider_name)
         return None
     if part_type == "image_url":
+        image_url = part.get("image_url")
+        if not isinstance(image_url, dict) or not isinstance(image_url.get("url"), str):
+            msg = f"inputs[{index}] has an image_url content part: image_url.url is required"
+            raise InvalidRequestError(msg, provider_name=provider_name)
         return "image"
     if part_type == "input_audio":
         return "audio"
     if part_type == "file":
         file = part.get("file")
-        file = file if isinstance(file, dict) else {}
+        if not isinstance(file, dict):
+            msg = f"inputs[{index}] has a file content part without a 'file' object"
+            raise InvalidRequestError(msg, provider_name=provider_name)
         file_data = file.get("file_data")
         if isinstance(file_data, str) and file_data.startswith("data:"):
             mime_type = file_data[5:].split(";", 1)[0].split(",", 1)[0]
