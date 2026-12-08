@@ -421,3 +421,23 @@ def test_client_args_base_url_is_passed_once() -> None:
         CerebrasProvider(api_key="test-api-key", base_url="https://client-args.example.com/v1")
 
     mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com/v1")
+
+
+def test_client_args_base_url_takes_precedence_over_api_base() -> None:
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(
+            api_key="test-api-key",
+            api_base="https://api-base.example.com/v1",
+            base_url="https://client-args.example.com/v1",
+        )
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com/v1")
+
+
+def test_empty_env_api_base_uses_sdk_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CEREBRAS_API_BASE", "")
+
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url=None)

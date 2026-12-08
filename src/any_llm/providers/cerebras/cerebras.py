@@ -104,7 +104,7 @@ class CerebrasProvider(AnyLLM):
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
         base_url = kwargs.pop("base_url", None)
-        self.client = cerebras.AsyncCerebras(api_key=api_key, base_url=base_url or api_base, **kwargs)
+        self.client = cerebras.AsyncCerebras(api_key=api_key, base_url=base_url or api_base or None, **kwargs)
 
     async def _stream_completion_async(
         self,
