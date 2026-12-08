@@ -1,9 +1,12 @@
 import base64
 import copy
 import json
+from collections.abc import AsyncGenerator, AsyncIterator
 from time import time
 from typing import Any, Literal, cast
 from uuid import uuid4
+
+from typing_extensions import override
 
 from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
 from any_llm.logging import logger
@@ -27,6 +30,7 @@ from any_llm.types.completion import (
     Reasoning,
     Usage,
 )
+from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 from any_llm.utils.token_limit import resolve_output_token_limit
 
@@ -97,6 +101,135 @@ def _is_llama_model(model_id: str) -> bool:
     return "meta.llama" in model_id
 
 
+def _client_side_stop_sequences(params: CompletionParams) -> list[str]:
+    """Return the stop sequences applied here rather than sent, which is all of them for Ergo.
+
+    Ergo refuses the Converse `stopSequences` field ("This model doesn't support the
+    stopSequences field"), so its answer is cut at the earliest one instead.
+    """
+    if not params.stop or not _is_ergo_model(params.model_id):
+        return []
+    stops = [params.stop] if isinstance(params.stop, str) else params.stop
+    return [stop for stop in stops if stop]
+
+
+def _earliest_stop(text: str, stops: list[str]) -> int | None:
+    """Return where the first of ``stops`` to occur in ``text`` begins, or None."""
+    positions = [index for stop in stops if (index := text.find(stop)) != -1]
+    return min(positions) if positions else None
+
+
+def _cut_at_stop_sequence(completion: ChatCompletion, stops: list[str]) -> ChatCompletion:
+    """Cut a completion's text at the earliest stop sequence, as the model would have stopped there.
+
+    Nothing the model said past that point is kept, tool calls included. Usage is left as
+    billed, since the model did generate those tokens.
+    """
+    choice = completion.choices[0]
+    content = choice.message.content
+    index = _earliest_stop(content, stops) if content else None
+    if index is None:
+        return completion
+    choice.message.content = content[:index] if content else content
+    choice.message.tool_calls = None
+    choice.finish_reason = "stop"
+    return completion
+
+
+def _undecided_tail(text: str, stops: list[str]) -> int:
+    """Return where the tail of ``text`` that could still grow into a stop sequence begins.
+
+    That is the earliest index whose remaining text is a proper prefix of some stop sequence,
+    or ``len(text)`` when no stop sequence could begin in the tail.
+    """
+    longest = max(len(stop) for stop in stops)
+    for start in range(max(0, len(text) - longest + 1), len(text)):
+        tail = text[start:]
+        if any(len(tail) < len(stop) and stop.startswith(tail) for stop in stops):
+            return start
+    return len(text)
+
+
+class _StopSequenceCutStream(AsyncIterator[ChatCompletionChunk]):
+    """The stream `_cut_stream_at_stop_sequence` returns.
+
+    ``aclose`` also closes the source, since closing an async generator that has not started
+    skips its ``finally``, and the source would then stay open.
+    """
+
+    def __init__(self, stream: AsyncIterator[ChatCompletionChunk], stops: list[str]) -> None:
+        self._source = stream
+        self._chunks = _cut_chunks_at_stop_sequence(stream, stops)
+
+    @override
+    def __aiter__(self) -> "_StopSequenceCutStream":
+        return self
+
+    @override
+    async def __anext__(self) -> ChatCompletionChunk:
+        return await anext(self._chunks)
+
+    async def aclose(self) -> None:
+        await self._chunks.aclose()
+        await aclose_quietly(self._source)
+
+
+def _cut_stream_at_stop_sequence(
+    stream: AsyncIterator[ChatCompletionChunk], stops: list[str]
+) -> _StopSequenceCutStream:
+    """Stream a completion cut at the earliest stop sequence, as `_cut_at_stop_sequence` cuts a whole one."""
+    return _StopSequenceCutStream(stream, stops)
+
+
+async def _cut_chunks_at_stop_sequence(
+    stream: AsyncIterator[ChatCompletionChunk], stops: list[str]
+) -> AsyncGenerator[ChatCompletionChunk]:
+    """Yield the chunks of `stream` cut at the earliest stop sequence.
+
+    Text that could still begin a stop sequence is held back until later text settles it, so a
+    sequence split across chunks is found, and a match is only taken once no earlier sequence
+    could still complete. Past a match nothing more is said, but the stream is read to its end
+    so its finish and usage chunks still arrive.
+    """
+    pending = ""
+    stopped = False
+    try:
+        async for chunk in stream:
+            if not chunk.choices:
+                yield chunk
+                continue
+            choice = chunk.choices[0]
+            delta = choice.delta
+            if stopped:
+                delta.content = None
+                delta.tool_calls = None
+                delta.reasoning = None
+                if choice.finish_reason is not None:
+                    choice.finish_reason = "stop"
+                if choice.finish_reason is not None or chunk.usage is not None:
+                    yield chunk
+                continue
+            pending += delta.content or ""
+            # The text is over once a tool call starts or the choice finishes, so nothing held can grow.
+            text_over = bool(delta.tool_calls) or choice.finish_reason is not None
+            match = _earliest_stop(pending, stops)
+            settled = len(pending) if text_over else _undecided_tail(pending, stops)
+            if match is not None and match <= settled:
+                delta.content = pending[:match] or None
+                delta.tool_calls = None
+                pending = ""
+                stopped = True
+                if choice.finish_reason is not None:
+                    choice.finish_reason = "stop"
+                yield chunk
+                continue
+            delta.content = pending[:settled] or None
+            pending = pending[settled:]
+            yield chunk
+    finally:
+        await aclose_quietly(stream)
+
+
 # The model families Bedrock prices prompt-cache reads and writes for. A cachePoint is sent only to
 # these, since a Claude Code client marks every request and most Bedrock models do not cache.
 _PROMPT_CACHING_MODEL_FAMILIES = ("anthropic.", "amazon.nova", "amazon.ergo")
@@ -134,6 +267,23 @@ def _cache_point(message: dict[str, Any], *, ttl: bool) -> dict[str, Any] | None
     elif ttl and "5m" in ttls:
         cache_point["ttl"] = "5m"
     return {"cachePoint": cache_point}
+
+
+def _drop_cache_points_not_after_user_text(messages: list[dict[str, Any]]) -> None:
+    """Remove the cachePoint blocks that do not directly follow text in a user message.
+
+    Ergo refuses a cachePoint on an assistant message ("This model doesn't support the cachePoint
+    field for assistant messages") and one after a tool result ("Cache point cannot be inserted
+    after the preceding content block for this model"), which a Claude Code client marks on every
+    turn. Dropping the breakpoint caches a shorter prefix instead of failing the request.
+    """
+    for message in messages:
+        kept: list[dict[str, Any]] = []
+        for block in message["content"]:
+            if "cachePoint" in block and (message["role"] != "user" or not kept or "text" not in kept[-1]):
+                continue
+            kept.append(block)
+        message["content"][:] = kept
 
 
 def _settle_cache_points(system: list[dict[str, Any]], messages: list[dict[str, Any]]) -> None:
@@ -517,7 +667,7 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         inference_config["temperature"] = params.temperature
     if params.top_p is not None:
         inference_config["topP"] = params.top_p
-    if params.stop:
+    if params.stop and not ergo:
         inference_config["stopSequences"] = [params.stop] if isinstance(params.stop, str) else params.stop
 
     if inference_config:
@@ -555,6 +705,7 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         params.messages,
         cache_points=_supports_prompt_caching(params.model_id),
         cache_ttl=_is_anthropic_model(params.model_id),
+        text_only_cache_points=ergo,
     )
     result_kwargs["messages"] = formatted_messages
     if "toolConfig" not in result_kwargs:
@@ -735,7 +886,11 @@ def _convert_system_content(content: Any) -> list[dict[str, Any]]:
 
 
 def _convert_messages(
-    messages: list[dict[str, Any]], *, cache_points: bool = False, cache_ttl: bool = False
+    messages: list[dict[str, Any]],
+    *,
+    cache_points: bool = False,
+    cache_ttl: bool = False,
+    text_only_cache_points: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Convert messages to AWS Bedrock format.
 
@@ -749,7 +904,9 @@ def _convert_messages(
 
     With ``cache_points``, a message carrying a ``cache_control`` breakpoint is followed by a
     cachePoint block, which caches the prompt up to the end of that message. Only with
-    ``cache_ttl`` does that block carry the TTL the breakpoint asked for.
+    ``cache_ttl`` does that block carry the TTL the breakpoint asked for. With
+    ``text_only_cache_points``, a conversation cachePoint survives only directly after text in a
+    user message (see `_drop_cache_points_not_after_user_text`).
     """
     system_message: list[dict[str, Any]] = []
 
@@ -810,6 +967,8 @@ def _convert_messages(
     flush_tool_results()
 
     if cache_points:
+        if text_only_cache_points:
+            _drop_cache_points_not_after_user_text(formatted_messages)
         _settle_cache_points(system_message, formatted_messages)
     return system_message, formatted_messages
 
