@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import struct
+import threading
 import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from typing import Any, cast
@@ -905,3 +906,19 @@ async def test_claude_native_body_drops_safeguards() -> None:
     )
 
     assert "safeguards" not in _sent_body(client.invoke_model)
+
+
+@pytest.mark.asyncio
+async def test_claude_messages_builds_the_timeout_client_off_the_event_loop() -> None:
+    provider, _ = _custom_client_provider(_CLAUDE_MESSAGE)
+    on_main_thread: list[bool] = []
+    build_client = provider._client_for_timeout
+
+    def record(timeout: float | None) -> Any:
+        on_main_thread.append(threading.current_thread() is threading.main_thread())
+        return build_client(timeout)
+
+    with patch.object(provider, "_client_for_timeout", side_effect=record):
+        await provider.amessages(model=CLAUDE_MODEL, messages=_THINKING_HISTORY, max_tokens=64)
+
+    assert on_main_thread == [False]
