@@ -635,6 +635,30 @@ def test_embedding_list_of_strings() -> None:
         assert response.usage.total_tokens == 11
 
 
+@pytest.mark.parametrize(("encoding_format", "expected"), [("float", [0.25, -0.5]), ("base64", "AACAPgAAAL8=")])
+def test_embedding_applies_encoding_format(encoding_format: str, expected: list[float] | str) -> None:
+    model_id = "amazon.titan-embed-text-v2:0"
+    mock_response_body = {"embedding": [0.25, -0.5], "inputTextTokenCount": 1}
+
+    with mock_aws_embedding_provider() as (_, mock_client):
+        mock_client.invoke_model.return_value = {"body": Mock(read=Mock(return_value=json.dumps(mock_response_body)))}
+
+        provider = BedrockProvider(api_key="test_key")
+        response = provider._embedding(model_id, "hi", encoding_format=encoding_format)
+
+    mock_client.invoke_model.assert_called_once_with(modelId=model_id, body=json.dumps({"inputText": "hi"}))
+    assert response.data[0].embedding == expected
+
+
+def test_embedding_rejects_unknown_encoding_format() -> None:
+    with mock_aws_embedding_provider() as (_, mock_client):
+        provider = BedrockProvider(api_key="test_key")
+        with pytest.raises(UnsupportedParameterError, match="encoding_format='int8'"):
+            provider._embedding("amazon.titan-embed-text-v2:0", "hi", encoding_format="int8")
+
+    mock_client.invoke_model.assert_not_called()
+
+
 def test_streaming_chunk_with_tool_use_start() -> None:
     """Test streaming chunk with tool use in contentBlockStart."""
     chunk = {

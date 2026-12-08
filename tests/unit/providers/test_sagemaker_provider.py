@@ -1,8 +1,10 @@
 import json
 from typing import Any
+from unittest.mock import Mock, patch
 
 import pytest
 
+from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.sagemaker.sagemaker import SagemakerProvider
 from any_llm.providers.sagemaker.utils import _convert_params, _create_openai_chunk_from_sagemaker_chunk
 from any_llm.types.completion import CompletionParams
@@ -188,3 +190,31 @@ def test_convert_params_keeps_system_messages_in_messages() -> None:
 
     assert result["messages"] == messages
     assert "system" not in result
+
+
+@pytest.mark.parametrize(("encoding_format", "expected"), [("float", [0.25, -0.5]), ("base64", "AACAPgAAAL8=")])
+def test_embedding_applies_encoding_format(encoding_format: str, expected: list[float] | str) -> None:
+    mock_client = Mock()
+    mock_client.invoke_endpoint.return_value = {
+        "Body": Mock(read=Mock(return_value=json.dumps({"embedding": [0.25, -0.5]})))
+    }
+
+    with patch("any_llm.providers.sagemaker.sagemaker.boto3") as mock_boto3:
+        mock_boto3.client.return_value = mock_client
+        provider = SagemakerProvider()
+        response = provider._embedding("my-endpoint", "hi", encoding_format=encoding_format)
+
+    assert json.loads(mock_client.invoke_endpoint.call_args.kwargs["Body"]) == {"inputs": "hi"}
+    assert response.data[0].embedding == expected
+
+
+def test_embedding_rejects_unknown_encoding_format() -> None:
+    mock_client = Mock()
+
+    with patch("any_llm.providers.sagemaker.sagemaker.boto3") as mock_boto3:
+        mock_boto3.client.return_value = mock_client
+        provider = SagemakerProvider()
+        with pytest.raises(UnsupportedParameterError, match="encoding_format='int8'"):
+            provider._embedding("my-endpoint", "hi", encoding_format="int8")
+
+    mock_client.invoke_endpoint.assert_not_called()
