@@ -29,7 +29,9 @@ if TYPE_CHECKING:
     from openai.types.chat.chat_completion_token_logprob import ChatCompletionTokenLogprob
 
 
-async def raise_on_incomplete_stream(chunks: AsyncIterable[ChatCompletionChunk]) -> AsyncIterator[ChatCompletionChunk]:
+async def raise_on_incomplete_stream(
+    chunks: AsyncIterable[ChatCompletionChunk], provider_name: str | None = None
+) -> AsyncIterator[ChatCompletionChunk]:
     """Yield ``chunks``, then raise if a choice that started never got a ``finish_reason``.
 
     A stream that sent no choices ends normally. A choice stays finished once it has a ``finish_reason``,
@@ -48,7 +50,7 @@ async def raise_on_incomplete_stream(chunks: AsyncIterable[ChatCompletionChunk])
             "The stream ended before the provider sent a finish_reason for choice(s) "
             f"{sorted(unfinished)}; the response is incomplete."
         )
-        raise ProviderError(msg)
+        raise ProviderError(msg, provider_name=provider_name)
 
 
 def _merge_extra_content(target: dict[str, Any], update: dict[str, Any]) -> None:

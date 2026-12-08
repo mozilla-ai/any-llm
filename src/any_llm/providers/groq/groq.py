@@ -149,7 +149,7 @@ class GroqProvider(AnyLLM):
             async for chunk in stream:
                 yield self._convert_completion_chunk_response(chunk)
 
-        return raise_on_incomplete_stream(_stream())
+        return raise_on_incomplete_stream(_stream(), self.PROVIDER_NAME)
 
     @override
     async def _acompletion(

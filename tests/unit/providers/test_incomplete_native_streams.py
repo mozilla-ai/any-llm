@@ -60,8 +60,9 @@ async def test_stream_raises_when_it_ends_before_finish_reason(provider_name: st
     chunks = [_chunk(None), _chunk(None)]
     stream = _stream(provider_name, chunks)
     assert [await anext(stream), await anext(stream)] == chunks
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]") as exc_info:
         await anext(stream)
+    assert exc_info.value.provider_name == provider_name
 
 
 @pytest.mark.asyncio

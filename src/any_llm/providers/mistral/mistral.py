@@ -193,7 +193,7 @@ class MistralProvider(AnyLLM):
         mistral_stream = await self.client.chat.stream_async(model=model, messages=messages, **kwargs)  # type: ignore[arg-type]
 
         chunks = (self._convert_completion_chunk_response(event) async for event in mistral_stream)
-        async for chunk in raise_on_incomplete_stream(chunks):
+        async for chunk in raise_on_incomplete_stream(chunks, self.PROVIDER_NAME):
             yield chunk
 
     @override

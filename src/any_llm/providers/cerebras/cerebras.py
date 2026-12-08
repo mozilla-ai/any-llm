@@ -125,7 +125,7 @@ class CerebrasProvider(AnyLLM):
 
         stream = cast("cerebras.AsyncStream[ChatCompletion]", cerebras_stream)
         chunks = (self._convert_completion_chunk_response(chunk) async for chunk in stream)
-        async for converted in raise_on_incomplete_stream(chunks):
+        async for converted in raise_on_incomplete_stream(chunks, self.PROVIDER_NAME):
             yield converted
 
     @override
