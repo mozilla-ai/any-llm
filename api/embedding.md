@@ -10,7 +10,7 @@ The `embedding` and `aembedding` functions create vector embeddings from text us
 ```
 def embedding(
     model: str,
-    inputs: str | list[str],
+    inputs: str | Sequence[str | list[ChatCompletionContentPartTextParam | ChatCompletionContentPartImageParam | ChatCompletionContentPartInputAudioParam | File]],
     *,
     provider: str | LLMProvider | None = None,
     api_key: str | None = None,
@@ -27,7 +27,7 @@ Async variant with the same parameters.
 ```
 async def aembedding(
     model: str,
-    inputs: str | list[str],
+    inputs: str | Sequence[str | list[ChatCompletionContentPartTextParam | ChatCompletionContentPartImageParam | ChatCompletionContentPartInputAudioParam | File]],
     *,
     provider: str | LLMProvider | None = None,
     api_key: str | None = None,
@@ -42,7 +42,7 @@ async def aembedding(
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `model` | `str` | *required* | Model identifier. **Recommended**: Use with separate `provider` parameter (e.g., model='gpt-4', provider='openai'). **Alternative**: Combined format 'provider:model' (e.g., 'openai:gpt-4'). Legacy format 'provider/model' is also supported but deprecated. |
-| `inputs` | `str \| list[str]` | *required* | The input text to embed |
+| `inputs` | `str \| Sequence[str \| list[ChatCompletionContentPartTextParam | ChatCompletionContentPartImageParam | ChatCompletionContentPartInputAudioParam | File]]` | *required* | The input to embed: a string, or a list where each element is a string or a list of content parts (text, image_url, input_audio, file) that is embedded as one vector |
 | `provider` | `str \| LLMProvider \| None` | None | **Recommended**: Provider name to use for the request (e.g., 'openai', 'mistral'). When provided, the model parameter should contain only the model name. |
 | `api_key` | `str \| None` | None | API key for the provider |
 | `api_base` | `str \| None` | None | Base URL for the provider API |

@@ -22,6 +22,9 @@ A Pydantic `BaseModel` containing provider information and feature flags.
 | `reasoning` | `bool` |  |
 | `completion` | `bool` |  |
 | `embedding` | `bool` |  |
+| `embedding_image` | `bool` |  |
+| `embedding_audio` | `bool` |  |
+| `embedding_video` | `bool` |  |
 | `moderation` | `bool` |  |
 | `responses` | `bool` |  |
 | `image` | `bool` |  |
