@@ -532,10 +532,24 @@ class BedrockProvider(AnyLLM):
     async def _stream_pegasus(event_stream: Any, model_id: str, request_id: str) -> AsyncIterator[ChatCompletionChunk]:
         """Yield the chunks of a Pegasus response stream, reading each event off the event loop."""
         events = iter(event_stream)
+        # Pegasus puts its stopReason (1.5) or finishReason (1.2) on the last event, so a stream cut
+        # before it is incomplete.
+        started: set[int] = set()
+        finished: set[int] = set()
         try:
             while (event := await asyncio.to_thread(next, events, None)) is not None:
                 for chunk in convert_pegasus_stream_event(json.loads(event["chunk"]["bytes"]), model_id, request_id):
+                    for choice in chunk.choices:
+                        started.add(choice.index)
+                        if choice.finish_reason is not None:
+                            finished.add(choice.index)
                     yield chunk
+            if unfinished := started - finished:
+                msg = (
+                    "The stream ended before the provider sent a finish_reason for choice(s) "
+                    f"{sorted(unfinished)}; the response is incomplete."
+                )
+                raise ProviderError(msg, provider_name=BedrockProvider.PROVIDER_NAME)
         finally:
             event_stream.close()
 
