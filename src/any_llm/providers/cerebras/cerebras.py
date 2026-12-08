@@ -103,8 +103,11 @@ class CerebrasProvider(AnyLLM):
 
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
-        base_url = kwargs.pop("base_url", None)
-        self.client = cerebras.AsyncCerebras(api_key=api_key, base_url=base_url or api_base or None, **kwargs)
+        base_url = kwargs.pop("base_url", None) or api_base or None
+        if base_url:
+            # The SDK adds /v1 to every request path, so accept bases given with or without it.
+            base_url = str(base_url).rstrip("/").removesuffix("/v1")
+        self.client = cerebras.AsyncCerebras(api_key=api_key, base_url=base_url, **kwargs)
 
     async def _stream_completion_async(
         self,
