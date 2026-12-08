@@ -344,3 +344,14 @@ async def test_aclose_closes_openai_and_anthropic_clients(provider_name: str) ->
 
     assert provider.client.is_closed()  # type: ignore[attr-defined]
     assert provider._anthropic_client.is_closed()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_ollama_aclose_closes_the_httpx_client() -> None:
+    from any_llm.providers.ollama import OllamaProvider
+
+    provider = OllamaProvider()
+
+    await provider.aclose()
+
+    assert provider.client._client.is_closed
