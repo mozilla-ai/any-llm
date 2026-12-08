@@ -40,6 +40,7 @@ from any_llm.providers.bedrock.utils import (
 )
 from any_llm.types.completion import (
     ChatCompletion,
+    ChatCompletionChunk,
     ChatCompletionMessageFunctionToolCall,
     CompletionParams,
     ReasoningEffort,
@@ -3585,3 +3586,150 @@ async def test_llama_tool_use_block_is_returned_as_converse_gave_it() -> None:
     assert choice.finish_reason == "tool_calls"
     assert choice.message.tool_calls is not None
     assert [call.id for call in choice.message.tool_calls] == ["tooluse_1"]
+
+
+_ERGO = "global.amazon.ergo-1.0"
+
+
+def test_convert_params_leaves_stop_sequences_out_for_ergo() -> None:
+    result = _convert_params(
+        CompletionParams(model_id=_ERGO, messages=[{"role": "user", "content": "Hi"}], stop=["</block>"]), {}
+    )
+
+    assert "stopSequences" not in result.get("inferenceConfig", {})
+
+
+def _ergo_provider(content: list[dict[str, Any]]) -> tuple[BedrockProvider, Mock]:
+    client = Mock()
+    client.converse.return_value = {
+        "output": {"message": {"role": "assistant", "content": content}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 3, "outputTokens": 9, "totalTokens": 12},
+    }
+    return BedrockProvider(client=client), client
+
+
+@pytest.mark.asyncio
+async def test_ergo_completion_is_cut_at_the_earliest_stop_sequence() -> None:
+    provider, client = _ergo_provider(
+        [
+            {"text": "<block>no</block> then <severity>low</severity> and more"},
+            {"toolUse": {"toolUseId": "t1", "name": "f", "input": {}}},
+        ]
+    )
+
+    completion = await provider.acompletion(
+        model=_ERGO, messages=[{"role": "user", "content": "Hi"}], stop=["</severity>", "</block>"]
+    )
+
+    assert "stopSequences" not in client.converse.call_args.kwargs.get("inferenceConfig", {})
+    assert isinstance(completion, ChatCompletion)
+    choice = completion.choices[0]
+    assert choice.message.content == "<block>no"
+    assert choice.message.tool_calls is None
+    assert choice.finish_reason == "stop"
+    assert completion.usage is not None
+    assert completion.usage.completion_tokens == 9
+
+
+@pytest.mark.asyncio
+async def test_ergo_completion_without_a_stop_sequence_in_its_text_is_kept() -> None:
+    provider, _ = _ergo_provider([{"text": "all of it"}])
+
+    completion = await provider.acompletion(model=_ERGO, messages=[{"role": "user", "content": "Hi"}], stop="END")
+
+    assert isinstance(completion, ChatCompletion)
+    assert completion.choices[0].message.content == "all of it"
+
+
+@pytest.mark.asyncio
+async def test_other_models_send_stop_sequences_and_are_not_cut() -> None:
+    client = Mock()
+    client.converse.return_value = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "a END b"}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 3, "outputTokens": 3, "totalTokens": 6},
+    }
+    provider = BedrockProvider(client=client)
+
+    completion = await provider.acompletion(
+        model="us.amazon.nova-pro-v1:0", messages=[{"role": "user", "content": "Hi"}], stop="END"
+    )
+
+    assert client.converse.call_args.kwargs["inferenceConfig"]["stopSequences"] == ["END"]
+    assert isinstance(completion, ChatCompletion)
+    assert completion.choices[0].message.content == "a END b"
+
+
+def _text_event(text: str) -> dict[str, Any]:
+    return {"contentBlockDelta": {"delta": {"text": text}, "contentBlockIndex": 0}}
+
+
+async def _ergo_stream(events: list[dict[str, Any]], stop: list[str]) -> list[ChatCompletionChunk]:
+    event_stream = Mock()
+    event_stream.__iter__ = Mock(
+        return_value=iter(
+            [
+                {"messageStart": {"role": "assistant"}},
+                *events,
+                {"messageStop": {"stopReason": "end_turn"}},
+                {"metadata": {"usage": {"inputTokens": 3, "outputTokens": 9, "totalTokens": 12}}},
+            ]
+        )
+    )
+    client = Mock()
+    client.converse_stream.return_value = {"stream": event_stream, "ResponseMetadata": {"RequestId": "r1"}}
+    provider = BedrockProvider(client=client)
+    stream = await provider.acompletion(
+        model=_ERGO, messages=[{"role": "user", "content": "Hi"}], stop=stop, stream=True
+    )
+    assert "stopSequences" not in client.converse_stream.call_args.kwargs.get("inferenceConfig", {})
+    return [chunk async for chunk in stream]
+
+
+def _streamed_text(chunks: list[ChatCompletionChunk]) -> str:
+    return "".join(chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices)
+
+
+def _finish_reasons(chunks: list[ChatCompletionChunk]) -> list[str]:
+    return [chunk.choices[0].finish_reason for chunk in chunks if chunk.choices and chunk.choices[0].finish_reason]
+
+
+@pytest.mark.asyncio
+async def test_ergo_stream_is_cut_at_a_stop_sequence_split_across_chunks() -> None:
+    chunks = await _ergo_stream(
+        [_text_event("<block>yes</bl"), _text_event("ock> trailing"), _text_event(" text")], ["</block>"]
+    )
+
+    assert _streamed_text(chunks) == "<block>yes"
+    assert _finish_reasons(chunks) == ["stop"]
+    assert any(chunk.usage is not None and chunk.usage.completion_tokens == 9 for chunk in chunks)
+
+
+@pytest.mark.asyncio
+async def test_ergo_stream_without_a_stop_sequence_says_everything_it_held() -> None:
+    chunks = await _ergo_stream([_text_event("hello wor"), _text_event("ld")], ["</block>"])
+
+    assert _streamed_text(chunks) == "hello world"
+    assert _finish_reasons(chunks) == ["stop"]
+
+
+@pytest.mark.asyncio
+async def test_ergo_stream_says_held_text_before_a_tool_call() -> None:
+    tool_start = {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "f"}}, "contentBlockIndex": 1}}
+    chunks = await _ergo_stream([_text_event("Calling it"), tool_start], ["</block>"])
+
+    tool_chunk = next(i for i, chunk in enumerate(chunks) if chunk.choices and chunk.choices[0].delta.tool_calls)
+    assert _streamed_text(chunks[: tool_chunk + 1]) == "Calling it"
+
+
+@pytest.mark.asyncio
+async def test_ergo_messages_with_stop_sequences_answer_up_to_the_stop() -> None:
+    provider, client = _ergo_provider([{"text": "<block>no</block> because"}])
+
+    response = await provider.amessages(
+        model=_ERGO, messages=[{"role": "user", "content": "Hi"}], max_tokens=64, stop_sequences=["</block>"]
+    )
+
+    assert "stopSequences" not in client.converse.call_args.kwargs.get("inferenceConfig", {})
+    assert [block.text for block in response.content if block.type == "text"] == ["<block>no"]  # type: ignore[union-attr]

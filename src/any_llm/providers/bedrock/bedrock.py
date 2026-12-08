@@ -51,12 +51,15 @@ try:
     from botocore.tokens import ScopedEnvTokenProvider
 
     from .utils import (
+        _client_side_stop_sequences,
         _convert_bedrock_batch_output_to_result,
         _convert_bedrock_job_to_openai_batch,
         _convert_params,
         _convert_response,
         _create_openai_chunk_from_aws_chunk,
         _create_openai_embedding_response_from_aws,
+        _cut_at_stop_sequence,
+        _cut_stream_at_stop_sequence,
         _is_llama_model,
         _parse_s3_uri,
         _recover_text_tool_call,
@@ -613,11 +616,15 @@ class BedrockProvider(AnyLLM):
         if is_pegasus_model(model_id):
             return await self._apegasus_completion(params, model_id, **kwargs)
         result = await asyncio.to_thread(self._completion, params, **kwargs)
+        stops = _client_side_stop_sequences(params)
         if isinstance(result, ChatCompletion):
+            if stops:
+                result = _cut_at_stop_sequence(result, stops)
             if params.tools and params.tool_choice != "none" and _is_llama_model(model_id):
                 return _recover_text_tool_call(result, {tool["function"]["name"] for tool in params.tools})
             return result
-        return self._stream_converse(result["stream"], params.model_id, _response_id(result))
+        stream = self._stream_converse(result["stream"], params.model_id, _response_id(result))
+        return _cut_stream_at_stop_sequence(stream, stops) if stops else stream
 
     @staticmethod
     def _stream_converse(event_stream: Any, model_id: str, response_id: str) -> _ConverseAsyncStream:

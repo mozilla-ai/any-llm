@@ -1,6 +1,7 @@
 import base64
 import copy
 import json
+from collections.abc import AsyncIterator
 from time import time
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -95,6 +96,90 @@ def _is_ergo_model(model_id: str) -> bool:
 def _is_llama_model(model_id: str) -> bool:
     """Return True if the Bedrock model id refers to one of Meta's Llama models."""
     return "meta.llama" in model_id
+
+
+def _client_side_stop_sequences(params: CompletionParams) -> list[str]:
+    """Return the stop sequences applied here rather than sent, which is all of them for Ergo.
+
+    Ergo refuses the Converse `stopSequences` field ("This model doesn't support the
+    stopSequences field"), so its answer is cut at the earliest one instead.
+    """
+    if not params.stop or not _is_ergo_model(params.model_id):
+        return []
+    stops = [params.stop] if isinstance(params.stop, str) else params.stop
+    return [stop for stop in stops if stop]
+
+
+def _earliest_stop(text: str, stops: list[str]) -> int | None:
+    """Return where the first of ``stops`` to occur in ``text`` begins, or None."""
+    positions = [index for stop in stops if (index := text.find(stop)) != -1]
+    return min(positions) if positions else None
+
+
+def _cut_at_stop_sequence(completion: ChatCompletion, stops: list[str]) -> ChatCompletion:
+    """Cut a completion's text at the earliest stop sequence, as the model would have stopped there.
+
+    Nothing the model said past that point is kept, tool calls included. Usage is left as
+    billed, since the model did generate those tokens.
+    """
+    choice = completion.choices[0]
+    content = choice.message.content
+    index = _earliest_stop(content, stops) if content else None
+    if index is None:
+        return completion
+    choice.message.content = content[:index] if content else content
+    choice.message.tool_calls = None
+    choice.finish_reason = "stop"
+    return completion
+
+
+async def _cut_stream_at_stop_sequence(
+    stream: AsyncIterator[ChatCompletionChunk], stops: list[str]
+) -> AsyncIterator[ChatCompletionChunk]:
+    """Stream a completion cut at the earliest stop sequence.
+
+    Text is held back by one character less than the longest stop sequence, so a sequence
+    split across chunks is still found. Past a match nothing more is said, but the stream is
+    read to its end so its finish and usage chunks still arrive.
+    """
+    hold = max(len(stop) for stop in stops) - 1
+    pending = ""
+    stopped = False
+    async for chunk in stream:
+        if not chunk.choices:
+            yield chunk
+            continue
+        choice = chunk.choices[0]
+        delta = choice.delta
+        if stopped:
+            delta.content = None
+            delta.tool_calls = None
+            delta.reasoning = None
+            if choice.finish_reason is not None:
+                choice.finish_reason = "stop"
+            if choice.finish_reason is not None or chunk.usage is not None:
+                yield chunk
+            continue
+        if delta.content:
+            pending += delta.content
+            index = _earliest_stop(pending, stops)
+            if index is not None:
+                delta.content = pending[:index] or None
+                delta.tool_calls = None
+                pending = ""
+                stopped = True
+                if choice.finish_reason is not None:
+                    choice.finish_reason = "stop"
+                yield chunk
+                continue
+            cut = len(pending) - hold
+            delta.content = pending[:cut] if cut > 0 else None
+            pending = pending[cut:] if cut > 0 else pending
+        # The text is over once a tool call starts or the choice finishes, so what is held is said.
+        if pending and (delta.tool_calls or choice.finish_reason is not None):
+            delta.content = (delta.content or "") + pending
+            pending = ""
+        yield chunk
 
 
 # The model families Bedrock prices prompt-cache reads and writes for. A cachePoint is sent only to
@@ -534,7 +619,7 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         inference_config["temperature"] = params.temperature
     if params.top_p is not None:
         inference_config["topP"] = params.top_p
-    if params.stop:
+    if params.stop and not ergo:
         inference_config["stopSequences"] = [params.stop] if isinstance(params.stop, str) else params.stop
 
     if inference_config:
