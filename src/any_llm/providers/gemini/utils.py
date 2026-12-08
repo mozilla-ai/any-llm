@@ -334,7 +334,7 @@ def _convert_embedding_input(element: str | list[dict[str, Any]], provider_name:
     for block in element:
         block_type = block.get("type")
         if block_type == "text":
-            parts.append(types.Part(text=block.get("text", "")))
+            parts.append(types.Part(text=block["text"]))
         elif block_type == "image_url":
             parts.append(_convert_image_url_to_part(block, provider_name))
         elif block_type == "input_audio":

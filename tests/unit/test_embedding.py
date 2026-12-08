@@ -265,8 +265,9 @@ def test_check_embedding_inputs_unknown_part_type_wins_over_missing_capability()
 
 
 def test_embedding_forwards_valid_inputs_to_the_provider() -> None:
-    with patch.object(OpenaiProvider, "_embedding", return_value="sent") as sent:
-        assert embedding("openai/text-embedding-3-small", ["a", "b"], api_key="test_key") == "sent"
+    response = _embedding_response()
+    with patch.object(OpenaiProvider, "_embedding", return_value=response) as sent:
+        assert embedding("openai/text-embedding-3-small", ["a", "b"], api_key="test_key") is response
     sent.assert_called_once_with("text-embedding-3-small", ["a", "b"])
 
 
@@ -286,3 +287,9 @@ async def test_aembedding_rejects_image_for_text_only_provider_before_any_reques
         with pytest.raises(UnsupportedParameterError, match="plain text only"):
             await aembedding("openai/text-embedding-3-small", [[_IMAGE]], api_key="test_key")
     sent.assert_not_called()
+
+
+@pytest.mark.parametrize("part", [{"type": "text"}, {"type": "text", "text": 1}])
+def test_check_embedding_inputs_rejects_text_part_without_string_text(part: dict[str, Any]) -> None:
+    with pytest.raises(InvalidRequestError, match=r"inputs\[0\] has a text content part without a string 'text'"):
+        check_embedding_inputs(_stub_provider(SUPPORTS_EMBEDDING_IMAGE=True), [[part]])

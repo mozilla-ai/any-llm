@@ -88,6 +88,9 @@ def _part_modality(part: Any, index: int, provider_name: str) -> str | None:
     """Return the modality a content part needs, or None for text and for files of an unrecognised type."""
     part_type = part.get("type") if isinstance(part, dict) else None
     if part_type == "text":
+        if not isinstance(part.get("text"), str):
+            msg = f"inputs[{index}] has a text content part without a string 'text' field"
+            raise InvalidRequestError(msg, provider_name=provider_name)
         return None
     if part_type == "image_url":
         return "image"
