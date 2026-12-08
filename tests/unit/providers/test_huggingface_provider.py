@@ -486,6 +486,25 @@ async def test_stream_ends_normally(chunks: list[Any]) -> None:
     assert len([chunk async for chunk in _hf_completion_stream(chunks)]) == len(chunks)
 
 
+@pytest.mark.asyncio
+async def test_streamed_chunks_share_one_id() -> None:
+    """OpenAI clients group a stream by id, so every chunk must reuse the stream's id."""
+
+    first = [
+        chunk
+        async for chunk in _hf_completion_stream(
+            [_hf_stream_chunk(None), _hf_stream_chunk(None), _hf_stream_chunk("stop")]
+        )
+    ]
+    second = [chunk async for chunk in _hf_completion_stream([_hf_stream_chunk(None), _hf_stream_chunk("stop")])]
+
+    assert len(first) == 3
+    assert len({chunk.id for chunk in first}) == 1
+    assert first[0].id.startswith("chatcmpl-")
+    # Separate completions keep separate ids.
+    assert second[0].id != first[0].id
+
+
 def _make_openai_response(text: str):  # type: ignore[no-untyped-def]
     from openai.types.responses import ResponseOutputMessage, ResponseOutputText
 
