@@ -262,7 +262,7 @@ def make_hf_chunk(
     role: str = "assistant",
     tool_calls: list[Any] | None = None,
     reasoning: dict[str, str] | None = None,
-    finish_reason: str = "stop",
+    finish_reason: str | None = "stop",
     usage: dict[str, int] | None = None,
 ) -> Mock:
     """Create a mock HuggingFace streaming chunk for testing."""
@@ -297,7 +297,7 @@ def make_hf_chunk(
 def make_tool_call_mock(
     tc_id: str | None = "call-123",
     index: int | None = 0,
-    name: str = "function",
+    name: str | None = "function",
     arguments: str = "{}",
     has_function: bool = True,
 ) -> Mock:
@@ -362,6 +362,24 @@ def test_create_openai_chunk_with_tool_calls_missing_function() -> None:
     assert tc.function is not None
     assert tc.function.name == ""
     assert tc.function.arguments == ""
+
+
+def test_create_openai_chunk_keeps_streamed_tool_call_id_on_first_delta_only() -> None:
+    """Argument deltas after a call's first delta carry no id, so clients joining deltas by id see one call."""
+    first = make_tool_call_mock(tc_id="call_01a1", index=0, name="get_weather", arguments="")
+    second = make_tool_call_mock(tc_id=None, index=0, name=None, arguments="{")
+    third = make_tool_call_mock(tc_id=None, index=0, name=None, arguments='"location":"Paris"}')
+
+    deltas = [
+        _create_openai_chunk_from_huggingface_chunk(make_hf_chunk(tool_calls=[tc], finish_reason=None))
+        .choices[0]
+        .delta.tool_calls[0]  # type: ignore[index]
+        for tc in (first, second, third)
+    ]
+
+    assert [delta.id for delta in deltas] == ["call_01a1", None, None]
+    assert [delta.type for delta in deltas] == ["function", None, None]
+    assert "".join(delta.function.arguments or "" for delta in deltas) == '{"location":"Paris"}'  # type: ignore[union-attr]
 
 
 def test_create_openai_chunk_with_reasoning_dict() -> None:
