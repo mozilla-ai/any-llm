@@ -1815,3 +1815,56 @@ async def test_aembedding_cancels_pending_batches_when_one_fails() -> None:
             await provider._aembedding("embed-v4.0", [str(i) for i in range(200)], input_type="search_query")
 
     assert cancelled == ["96", "192"]
+
+
+def test_api_base_is_passed_to_client() -> None:
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("cohere.AsyncClientV2") as mock_client:
+        CohereProvider(api_key="test-api-key", api_base="https://proxy.example.com")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://proxy.example.com")
+
+
+def test_env_api_base_is_passed_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    monkeypatch.setenv("COHERE_BASE_URL", "https://env.example.com")
+
+    with patch("cohere.AsyncClientV2") as mock_client:
+        CohereProvider(api_key="test-api-key")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://env.example.com")
+
+
+def test_client_args_base_url_is_passed_once() -> None:
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("cohere.AsyncClientV2") as mock_client:
+        CohereProvider(api_key="test-api-key", base_url="https://client-args.example.com")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com")
+
+
+def test_client_args_base_url_takes_precedence_over_api_base() -> None:
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    with patch("cohere.AsyncClientV2") as mock_client:
+        CohereProvider(
+            api_key="test-api-key",
+            api_base="https://api-base.example.com",
+            base_url="https://client-args.example.com",
+        )
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com")
+
+
+def test_no_base_url_is_not_passed_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    from any_llm.providers.cohere.cohere import CohereProvider
+
+    monkeypatch.delenv("COHERE_BASE_URL", raising=False)
+
+    with patch("cohere.AsyncClientV2") as mock_client:
+        CohereProvider(api_key="test-api-key")
+
+    mock_client.assert_called_once_with(api_key="test-api-key")
