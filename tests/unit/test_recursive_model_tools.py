@@ -111,12 +111,12 @@ def test_model_expansion_state_is_reset_after_an_error(model: type, monkeypatch:
     def fail_type_hints(obj: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         if obj is model:
             message = "unresolvable model field"
-            raise NameError(message)
+            raise TypeError(message)
         return original(obj, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(tools, "get_type_hints", fail_type_hints)
-        with pytest.raises(NameError, match="unresolvable model field"):
+        with pytest.raises(TypeError, match="unresolvable model field"):
             _schema(model)
 
     assert "properties" in _schema(model)

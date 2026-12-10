@@ -257,10 +257,15 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         return schema_dc
 
     if inspect.isclass(python_type) and issubclass(python_type, PydanticBaseModel):
-        model_type_hints = get_type_hints(python_type)
+        model_fields = getattr(python_type, "model_fields", {})
+        try:
+            model_type_hints = get_type_hints(python_type)
+        except NameError:
+            # A model defined inside a function can name another class from that function, which
+            # get_type_hints cannot find. Pydantic has already resolved those fields, so use them.
+            model_type_hints = {name: field_info.annotation for name, field_info in model_fields.items()}
         pd_properties: dict[str, Any] = {}
         pd_required: list[str] = []
-        model_fields = getattr(python_type, "model_fields", {})
         for name, field_info in model_fields.items():
             schema_name = _pydantic_input_name(name, field_info, python_type.model_config)
             field_type = model_type_hints.get(name, Any)

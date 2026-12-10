@@ -122,3 +122,21 @@ def test_generic_field_with_an_unresolved_forward_reference_reads_the_type_hints
 
 def test_field_typed_as_the_base_model_class_stays_an_empty_object() -> None:
     assert _schema(Message)["properties"]["payload"] == {"type": "object", "properties": {}}
+
+
+def _local_model() -> type[BaseModel]:
+    class Leaf(BaseModel):
+        x: int
+
+    class Node(BaseModel):
+        leaf: "Leaf"
+
+    Node.model_rebuild(_types_namespace={"Leaf": Leaf})
+    return Node
+
+
+def test_generic_model_of_a_model_defined_in_a_function_uses_its_resolved_fields() -> None:
+    node = _local_model()
+    leaf = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
+    node_schema = {"type": "object", "properties": {"leaf": leaf}, "required": ["leaf"]}
+    assert _schema(Page[node])["properties"]["items"] == {"type": "array", "items": node_schema}
