@@ -1084,7 +1084,12 @@ def _create_openai_embedding_response_from_google(
         if embedding.values
     ]
 
-    usage = Usage(prompt_tokens=0, total_tokens=0)
+    prompt_tokens = result.usage_metadata.prompt_token_count if result.usage_metadata else None
+    if prompt_tokens is None:
+        prompt_tokens = sum(
+            int(embedding.statistics.token_count or 0) for embedding in result.embeddings or [] if embedding.statistics
+        )
+    usage = Usage(prompt_tokens=prompt_tokens, total_tokens=prompt_tokens)
 
     return CreateEmbeddingResponse(
         data=data,

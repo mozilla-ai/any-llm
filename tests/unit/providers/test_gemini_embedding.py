@@ -13,6 +13,7 @@ from google.genai.errors import ClientError
 
 from any_llm import AnyLLM
 from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
+from any_llm.providers.gemini.utils import _create_openai_embedding_response_from_google
 from any_llm.providers.vertexai import VertexaiProvider
 
 if TYPE_CHECKING:
@@ -242,3 +243,57 @@ async def test_vertex_embedding_rejects_non_text_parts() -> None:
     image: Any = {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}}
     with pytest.raises(UnsupportedParameterError, match="plain text only"):
         await provider.aembedding(model="gemini-embedding-2", inputs=[[image]])
+
+
+def test_gemini_embedding_usage_prefers_usage_metadata_prompt_tokens() -> None:
+    """Report the response-level prompt token count when the service provides it."""
+    result = types.EmbedContentResponse(
+        embeddings=[
+            types.ContentEmbedding(values=[0.1, 0.2], statistics=types.ContentEmbeddingStatistics(token_count=99))
+        ],
+        usage_metadata=types.UsageMetadata(prompt_token_count=42),
+    )
+
+    usage = _create_openai_embedding_response_from_google("gemini-embedding-2", result).usage
+
+    assert usage.prompt_tokens == 42
+    assert usage.total_tokens == 42
+
+
+def test_gemini_embedding_usage_sums_embedding_statistics() -> None:
+    """Fall back to the sum of per-embedding statistics without usage metadata."""
+    result = types.EmbedContentResponse(
+        embeddings=[
+            types.ContentEmbedding(values=[0.1], statistics=types.ContentEmbeddingStatistics(token_count=12)),
+            types.ContentEmbedding(values=[0.2], statistics=types.ContentEmbeddingStatistics(token_count=8)),
+            types.ContentEmbedding(values=[0.3]),
+        ]
+    )
+
+    usage = _create_openai_embedding_response_from_google("gemini-embedding-2", result).usage
+
+    assert usage.prompt_tokens == 20
+    assert usage.total_tokens == 20
+
+
+def test_gemini_embedding_usage_falls_back_to_statistics_when_metadata_count_is_missing() -> None:
+    """Treat a usage metadata block without a prompt count as unusable."""
+    result = types.EmbedContentResponse(
+        embeddings=[types.ContentEmbedding(values=[0.1], statistics=types.ContentEmbeddingStatistics(token_count=7))],
+        usage_metadata=types.UsageMetadata(),
+    )
+
+    usage = _create_openai_embedding_response_from_google("gemini-embedding-2", result).usage
+
+    assert usage.prompt_tokens == 7
+    assert usage.total_tokens == 7
+
+
+def test_gemini_embedding_usage_is_zero_without_any_counts() -> None:
+    """Report zero when the response carries no token information at all."""
+    result = types.EmbedContentResponse(embeddings=[types.ContentEmbedding(values=[0.1])])
+
+    usage = _create_openai_embedding_response_from_google("gemini-embedding-2", result).usage
+
+    assert usage.prompt_tokens == 0
+    assert usage.total_tokens == 0
