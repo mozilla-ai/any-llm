@@ -4645,7 +4645,7 @@ async def test_functions_or_built_in_tools_alone_leave_server_side_tool_invocati
     ],
 )
 def test_convert_models_list_strips_resource_prefix(name: str | None, expected_id: str) -> None:
-    models = _convert_models_list(cast("Any", [types.Model(name=name)]))
+    models = _convert_models_list([types.Model(name=name)])
 
     assert [model.id for model in models] == [expected_id]
     assert models[0].owned_by == "google"
