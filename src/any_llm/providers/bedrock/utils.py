@@ -101,6 +101,11 @@ def _is_nova_2_lite_model(model_id: str) -> bool:
     return "amazon.nova-2-lite" in model_id
 
 
+def _is_grok_reasoning_model(model_id: str) -> bool:
+    """Return True if the Bedrock model id refers to an xAI Grok model whose reasoning level can be set."""
+    return any(family in model_id for family in _GROK_REASONING_MODEL_FAMILIES)
+
+
 def _is_llama_model(model_id: str) -> bool:
     """Return True if the Bedrock model id refers to one of Meta's Llama models."""
     return "meta.llama" in model_id
@@ -381,6 +386,14 @@ _ERGO_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _NOVA_2_REASONING_EFFORTS = ("low", "medium", "high")
 _NOVA_2_UNSET_AT_HIGH_EFFORT = ("maxTokens", "temperature", "topP")
 
+# Grok 4.6 and 4.7 take `reasoning.effort`. Converse ignores a flat `reasoning_effort` for them
+# without an error, so the request would run at the default level. They always reason, so an
+# effort that disables reasoning is left out and the model's default applies.
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-7.html
+_GROK_REASONING_MODEL_FAMILIES = ("xai.grok-4.6", "xai.grok-4.7")
+_GROK_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
+
 
 def _response_format_schema(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
     """Return the JSON schema ``response_format`` names, refusing the shapes Bedrock cannot carry."""
@@ -567,6 +580,7 @@ def _build_tool_config(params: CompletionParams) -> dict[str, Any] | None:
             and not _is_gpt_oss_model(params.model_id)
             and not _is_ergo_model(params.model_id)
             and not _is_nova_2_lite_model(params.model_id)
+            and not _is_grok_reasoning_model(params.model_id)
         ):
             msg = "tool_choice with reasoning_effort"
             raise UnsupportedParameterError(
@@ -652,6 +666,7 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
     gpt_oss = _is_gpt_oss_model(params.model_id)
     ergo = _is_ergo_model(params.model_id)
     nova_2 = _is_nova_2_lite_model(params.model_id)
+    grok = _is_grok_reasoning_model(params.model_id)
     if reasoning_enabled and gpt_oss and params.reasoning_effort not in _GPT_OSS_REASONING_EFFORTS:
         msg = f"reasoning_effort '{params.reasoning_effort}'"
         raise UnsupportedParameterError(
@@ -667,9 +682,14 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         raise UnsupportedParameterError(
             msg, "bedrock", f"Amazon Nova 2 Lite on Bedrock takes one of: {', '.join(_NOVA_2_REASONING_EFFORTS)}."
         )
+    if reasoning_enabled and grok and params.reasoning_effort not in _GROK_REASONING_EFFORTS:
+        msg = f"reasoning_effort '{params.reasoning_effort}'"
+        raise UnsupportedParameterError(
+            msg, "bedrock", f"xAI Grok on Bedrock takes one of: {', '.join(_GROK_REASONING_EFFORTS)}."
+        )
     if (
         reasoning_enabled
-        and not (gpt_oss or ergo or nova_2)
+        and not (gpt_oss or ergo or nova_2 or grok)
         and not _is_anthropic_model(params.model_id)
         and not opaque_arn
     ):
@@ -727,6 +747,14 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         result_kwargs["additionalModelRequestFields"] = {
             **result_kwargs.get("additionalModelRequestFields", {}),
             "reasoningConfig": {"type": "enabled", "maxReasoningEffort": params.reasoning_effort},
+        }
+    elif reasoning_enabled and grok:
+        grok_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
+        caller_grok_reasoning = grok_fields.get("reasoning")
+        caller_grok_reasoning = caller_grok_reasoning if isinstance(caller_grok_reasoning, dict) else {}
+        result_kwargs["additionalModelRequestFields"] = {
+            **grok_fields,
+            "reasoning": {**caller_grok_reasoning, "effort": params.reasoning_effort},
         }
     elif reasoning_enabled:
         additional_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
