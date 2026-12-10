@@ -66,3 +66,24 @@ async def test_grok_streams_with_reasoning_effort(
     assert not isinstance(stream, ChatCompletion)
     content = "".join([chunk.choices[0].delta.content or "" async for chunk in stream if chunk.choices])
     assert "391" in content
+
+
+@pytest.mark.parametrize("model", GROK_MODELS)
+async def test_grok_validates_the_effort_in_its_reasoning_object(
+    provider: LLMProvider, provider_client_config: dict[LLMProvider, dict[str, Any]], model: str
+) -> None:
+    """A level Grok has no name for is refused here, so Bedrock reads this field rather than ignoring it.
+
+    The flat `reasoning_effort` key is accepted and ignored, so passing only shows that a request
+    went through; this shows the level reaches the model.
+    """
+    client = _client(provider, provider_client_config)
+    with pytest.raises(Exception, match=r"(?i)effort|supported values"):
+        await _call(
+            client.acompletion(
+                model=model,
+                messages=PROMPT,
+                max_tokens=4000,
+                additionalModelRequestFields={"reasoning": {"effort": "not-a-level"}},
+            )
+        )
