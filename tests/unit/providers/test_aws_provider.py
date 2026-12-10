@@ -1953,7 +1953,7 @@ def test_convert_params_response_format_json_schema_non_dict_schema_raises() -> 
         )
 
 
-@pytest.mark.parametrize("model_id", ["xai.grok-4-fast", "deepseek.v3-v1:0"])
+@pytest.mark.parametrize("model_id", ["xai.grok-4-fast", "deepseek.v3-v1:0", "us.amazon.nova-lite-v1:0"])
 def test_convert_params_reasoning_effort_on_non_claude_model_raises(model_id: str) -> None:
     """Non-Claude models reject Claude's `reasoning_config` object, so it is never sent to them."""
     with pytest.raises(UnsupportedParameterError, match="reasoning_effort"):
@@ -2302,6 +2302,141 @@ def test_convert_params_ergo_refuses_an_effort_it_has_no_level_for() -> None:
             ),
             {},
         )
+
+
+NOVA_2_LITE_MODEL_IDS = ["amazon.nova-2-lite-v1:0", "us.amazon.nova-2-lite-v1:0", "global.amazon.nova-2-lite-v1:0"]
+
+
+@pytest.mark.parametrize("model_id", NOVA_2_LITE_MODEL_IDS)
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+def test_convert_params_nova_2_lite_sends_reasoning_effort_as_its_reasoning_config(model_id: str, effort: str) -> None:
+    result = _convert_params(
+        CompletionParams(model_id=model_id, messages=[{"role": "user", "content": "hi"}], reasoning_effort=effort),  # type: ignore[arg-type]
+        {},
+    )
+
+    assert result["additionalModelRequestFields"] == {
+        "reasoningConfig": {"type": "enabled", "maxReasoningEffort": effort}
+    }
+    _validate_converse(result)
+
+
+@pytest.mark.parametrize("effort", ["none", "auto"])
+def test_convert_params_nova_2_lite_sends_nothing_for_an_effort_that_disables_reasoning(effort: str) -> None:
+    """Nova 2 Lite reasons only when asked, so leaving the field out keeps reasoning off."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="us.amazon.nova-2-lite-v1:0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort=effort,  # type: ignore[arg-type]
+        ),
+        {},
+    )
+
+    assert "additionalModelRequestFields" not in result
+
+
+@pytest.mark.parametrize("effort", ["minimal", "xhigh", "max"])
+def test_convert_params_nova_2_lite_refuses_an_effort_it_has_no_level_for(effort: str) -> None:
+    with pytest.raises(UnsupportedParameterError, match=f"reasoning_effort '{effort}'"):
+        _convert_params(
+            CompletionParams(
+                model_id="us.amazon.nova-2-lite-v1:0",
+                messages=[{"role": "user", "content": "hi"}],
+                reasoning_effort=effort,  # type: ignore[arg-type]
+            ),
+            {},
+        )
+
+
+def test_convert_params_nova_2_lite_keeps_an_additional_field_the_caller_sent() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="us.amazon.nova-2-lite-v1:0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="medium",
+        ),
+        {"additionalModelRequestFields": {"inferenceConfig": {"topK": 5}}},
+    )
+
+    assert result["additionalModelRequestFields"] == {
+        "inferenceConfig": {"topK": 5},
+        "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "medium"},
+    }
+
+
+@pytest.mark.parametrize("effort", ["low", "medium"])
+def test_convert_params_nova_2_lite_keeps_sampling_and_the_token_limit_below_high_effort(effort: str) -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="us.amazon.nova-2-lite-v1:0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort=effort,  # type: ignore[arg-type]
+            max_tokens=3000,
+            temperature=0.5,
+            top_p=0.9,
+        ),
+        {},
+    )
+
+    assert result["inferenceConfig"] == {"maxTokens": 3000, "temperature": 0.5, "topP": 0.9}
+
+
+def test_convert_params_nova_2_lite_leaves_out_what_high_effort_refuses(caplog: pytest.LogCaptureFixture) -> None:
+    """At high effort Nova 2 Lite refuses maxTokens, temperature and topP, so they are not sent."""
+    with caplog.at_level(logging.WARNING, logger="any_llm"):
+        result = _convert_params(
+            CompletionParams(
+                model_id="us.amazon.nova-2-lite-v1:0",
+                messages=[{"role": "user", "content": "hi"}],
+                reasoning_effort="high",
+                max_tokens=3000,
+                temperature=0.5,
+                top_p=0.9,
+                stop=["END"],
+            ),
+            {},
+        )
+
+    assert result["inferenceConfig"] == {"stopSequences": ["END"]}
+    assert "maxTokens, temperature, topP" in caplog.text
+    _validate_converse(result)
+
+
+def test_convert_params_nova_2_lite_warns_about_nothing_at_high_effort_when_nothing_was_set(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="any_llm"):
+        result = _convert_params(
+            CompletionParams(
+                model_id="us.amazon.nova-2-lite-v1:0",
+                messages=[{"role": "user", "content": "hi"}],
+                reasoning_effort="high",
+            ),
+            {},
+        )
+
+    assert "inferenceConfig" not in result
+    assert "Nova 2 Lite" not in caplog.text
+
+
+def test_convert_params_nova_2_lite_keeps_a_forced_tool_with_reasoning_effort() -> None:
+    """The forced-tool refusal is Claude's extended thinking; Nova 2 Lite takes both, checked live."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="us.amazon.nova-2-lite-v1:0",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}}],
+            tool_choice="required",
+            reasoning_effort="low",
+        ),
+        {},
+    )
+
+    assert result["toolConfig"]["toolChoice"] == {"any": {}}
+    assert result["additionalModelRequestFields"] == {
+        "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "low"}
+    }
 
 
 @pytest.mark.parametrize(
