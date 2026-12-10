@@ -4,7 +4,9 @@ import struct
 from collections import UserList
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -18,6 +20,11 @@ from any_llm.providers.vertexai import VertexaiProvider
 
 if TYPE_CHECKING:
     from any_llm.providers.gemini import GeminiProvider
+
+# google-genai before 3.1 has no EmbedContentResponse.usage_metadata, and its base model forbids
+# unknown fields, so fixtures that pass it cannot be built on the versions pyproject still allows.
+_SUPPORTS_USAGE_METADATA = "usage_metadata" in types.EmbedContentResponse.model_fields
+_USAGE_METADATA_REASON = "google-genai before 3.1 has no EmbedContentResponse.usage_metadata"
 
 
 @asynccontextmanager
@@ -245,6 +252,7 @@ async def test_vertex_embedding_rejects_non_text_parts() -> None:
         await provider.aembedding(model="gemini-embedding-2", inputs=[[image]])
 
 
+@pytest.mark.skipif(not _SUPPORTS_USAGE_METADATA, reason=_USAGE_METADATA_REASON)
 def test_gemini_embedding_usage_prefers_usage_metadata_prompt_tokens() -> None:
     """Report the response-level prompt token count when the service provides it."""
     result = types.EmbedContentResponse(
@@ -276,6 +284,7 @@ def test_gemini_embedding_usage_sums_embedding_statistics() -> None:
     assert usage.total_tokens == 20
 
 
+@pytest.mark.skipif(not _SUPPORTS_USAGE_METADATA, reason=_USAGE_METADATA_REASON)
 def test_gemini_embedding_usage_falls_back_to_statistics_when_metadata_count_is_missing() -> None:
     """Treat a usage metadata block without a prompt count as unusable."""
     result = types.EmbedContentResponse(
@@ -297,3 +306,48 @@ def test_gemini_embedding_usage_is_zero_without_any_counts() -> None:
 
     assert usage.prompt_tokens == 0
     assert usage.total_tokens == 0
+
+
+def test_gemini_embedding_usage_tolerates_response_without_usage_metadata() -> None:
+    """Read usage from a response whose SDK predates the usage_metadata field."""
+    result = cast(
+        "types.EmbedContentResponse",
+        SimpleNamespace(embeddings=[SimpleNamespace(values=[0.1], statistics=SimpleNamespace(token_count=5))]),
+    )
+
+    usage = _create_openai_embedding_response_from_google("gemini-embedding-001", result).usage
+
+    assert usage.prompt_tokens == 5
+    assert usage.total_tokens == 5
+
+
+def test_gemini_embedding_usage_is_zero_without_usage_metadata_or_statistics() -> None:
+    """Report zero when a response carries neither usage metadata nor statistics."""
+    result = cast(
+        "types.EmbedContentResponse",
+        SimpleNamespace(embeddings=[SimpleNamespace(values=[0.1], statistics=None)]),
+    )
+
+    usage = _create_openai_embedding_response_from_google("gemini-embedding-001", result).usage
+
+    assert usage.prompt_tokens == 0
+    assert usage.total_tokens == 0
+
+
+@pytest.mark.asyncio
+async def test_gemini_aembedding_reports_usage_from_sdk_response() -> None:
+    """Report token usage through the public embedding call, as in the issue repro."""
+    provider = cast("GeminiProvider", AnyLLM.create("gemini", api_key="test-api-key", vertexai=False))
+    response = types.EmbedContentResponse(
+        embeddings=[
+            types.ContentEmbedding(values=[0.1, 0.2], statistics=types.ContentEmbeddingStatistics(token_count=4))
+        ]
+    )
+    try:
+        with patch.object(provider.client.aio.models, "embed_content", AsyncMock(return_value=response)):
+            result = await provider.aembedding(model="gemini-embedding-001", inputs="hello")
+    finally:
+        await provider.client.aio.aclose()
+
+    assert result.usage.prompt_tokens == 4
+    assert result.usage.total_tokens == 4
