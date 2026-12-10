@@ -264,6 +264,9 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
             # A model defined inside a function can name another class from that function, which
             # get_type_hints cannot find. Pydantic has already resolved those fields, so use them.
             model_type_hints = {name: field_info.annotation for name, field_info in model_fields.items()}
+            # A field Pydantic has not resolved either would only become a string schema, so keep the error.
+            if any(_has_forward_reference(annotation) for annotation in model_type_hints.values()):
+                raise
         pd_properties: dict[str, Any] = {}
         pd_required: list[str] = []
         for name, field_info in model_fields.items():

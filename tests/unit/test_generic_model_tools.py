@@ -136,7 +136,24 @@ def _local_model() -> type[BaseModel]:
 
 
 def test_generic_model_of_a_model_defined_in_a_function_uses_its_resolved_fields() -> None:
-    node = _local_model()
+    node: Any = _local_model()
     leaf = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
     node_schema = {"type": "object", "properties": {"leaf": leaf}, "required": ["leaf"]}
     assert _schema(Page[node])["properties"]["items"] == {"type": "array", "items": node_schema}
+
+
+def _partly_resolved_local_model() -> type[BaseModel]:
+    class Leaf(BaseModel):
+        x: int
+
+    class Node(BaseModel):
+        leaf: "Leaf"
+        other: "Missing"  # type: ignore[name-defined]  # noqa: F821
+
+    return Node
+
+
+def test_model_defined_in_a_function_with_an_unresolved_field_still_raises() -> None:
+    node: Any = _partly_resolved_local_model()
+    with pytest.raises(NameError):
+        _schema(Page[node])
