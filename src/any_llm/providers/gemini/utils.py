@@ -1089,6 +1089,22 @@ def _extract_embedding_prompt_tokens(result: types.EmbedContentResponse) -> int 
     return sum(statistics_counts) if statistics_counts else None
 
 
+def _count_tokens_config(embed_config: Any) -> types.CountTokensConfig | None:
+    """Carry the caller's per-request HTTP options over to the countTokens request.
+
+    Only ``http_options`` transfers: a timeout and extra headers apply to every request of the
+    call, while the rest of an embedding config (output dimensionality, task type) means nothing
+    to countTokens.
+    """
+    if isinstance(embed_config, types.EmbedContentConfig):
+        http_options = embed_config.http_options
+    elif isinstance(embed_config, dict):
+        http_options = embed_config.get("http_options")
+    else:
+        http_options = None
+    return types.CountTokensConfig(http_options=http_options) if http_options else None
+
+
 def _create_openai_embedding_response_from_google(
     model: str, result: types.EmbedContentResponse, prompt_tokens: int | None = None
 ) -> CreateEmbeddingResponse:

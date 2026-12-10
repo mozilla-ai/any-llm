@@ -423,6 +423,42 @@ async def test_gemini_aembedding_counts_tokens_when_response_reports_none() -> N
     assert count_tokens.await_args is not None
     assert count_tokens.await_args.kwargs["model"] == "gemini-embedding-001"
     assert count_tokens.await_args.kwargs["contents"] is embed.await_args.kwargs["contents"]
+    assert count_tokens.await_args.kwargs["config"] is None
+
+
+@pytest.mark.parametrize(
+    ("embed_config", "expected_headers"),
+    [
+        (
+            types.EmbedContentConfig(http_options=types.HttpOptions(timeout=1250, headers={"x-route": "any-llm"})),
+            {"x-route": "any-llm"},
+        ),
+        ({"http_options": {"timeout": 1250, "headers": {"x-route": "any-llm"}}}, {"x-route": "any-llm"}),
+        (types.EmbedContentConfig(output_dimensionality=2), None),
+        ({"output_dimensionality": 2}, None),
+        (None, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_gemini_aembedding_counts_tokens_with_the_callers_http_options(
+    embed_config: Any, expected_headers: dict[str, str] | None
+) -> None:
+    """Keep a per-request timeout and headers on the counting request, and nothing else of the embed config."""
+    embed = AsyncMock(return_value=types.EmbedContentResponse(embeddings=[types.ContentEmbedding(values=[0.1])]))
+    count_tokens = AsyncMock(return_value=types.CountTokensResponse(total_tokens=3))
+
+    async with _mocked_embedding_models(embed, count_tokens) as provider:
+        await provider.aembedding(model="gemini-embedding-001", inputs="hello", config=embed_config)
+
+    assert count_tokens.await_args is not None
+    config = count_tokens.await_args.kwargs["config"]
+    if expected_headers is None:
+        assert config is None
+    else:
+        assert isinstance(config, types.CountTokensConfig)
+        assert config.http_options is not None
+        assert config.http_options.timeout == 1250
+        assert config.http_options.headers == expected_headers
 
 
 @pytest.mark.asyncio

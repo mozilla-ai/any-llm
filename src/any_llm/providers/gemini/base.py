@@ -42,6 +42,7 @@ try:
         _convert_response_to_response_dict,
         _convert_tool_choice,
         _convert_tool_spec,
+        _count_tokens_config,
         _create_openai_chunk_from_google_chunk,
         _create_openai_embedding_response_from_google,
         _enable_server_side_tool_invocations,
@@ -446,6 +447,7 @@ class GoogleProvider(AnyLLM):
             counted = await self.client.aio.models.count_tokens(
                 model=model,
                 contents=embedding_kwargs["contents"],
+                config=_count_tokens_config(embedding_kwargs.get("config")),
             )
             prompt_tokens = counted.total_tokens or 0
 
