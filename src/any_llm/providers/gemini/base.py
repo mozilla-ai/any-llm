@@ -42,9 +42,11 @@ try:
         _convert_response_to_response_dict,
         _convert_tool_choice,
         _convert_tool_spec,
+        _count_tokens_config,
         _create_openai_chunk_from_google_chunk,
         _create_openai_embedding_response_from_google,
         _enable_server_side_tool_invocations,
+        _extract_embedding_prompt_tokens,
         _has_additional_properties,
         _prompt_was_blocked,
     )
@@ -417,7 +419,7 @@ class GoogleProvider(AnyLLM):
         """Convert Google embedding response to OpenAI format."""
         # We need the model parameter for conversion
         model = response.get("model", "google-model")
-        return _create_openai_embedding_response_from_google(model, response["result"])
+        return _create_openai_embedding_response_from_google(model, response["result"], response.get("prompt_tokens"))
 
     @staticmethod
     @override
@@ -438,8 +440,18 @@ class GoogleProvider(AnyLLM):
             model=model,
             **embedding_kwargs,
         )
+        prompt_tokens = _extract_embedding_prompt_tokens(result)
+        if prompt_tokens is None:
+            # batchEmbedContents reports neither usage metadata nor per-embedding statistics, so
+            # counting the contents that were just embedded is the only count left to report.
+            counted = await self.client.aio.models.count_tokens(
+                model=model,
+                contents=embedding_kwargs["contents"],
+                config=_count_tokens_config(embedding_kwargs.get("config")),
+            )
+            prompt_tokens = counted.total_tokens or 0
 
-        response_data = {"model": model, "result": result}
+        response_data = {"model": model, "result": result, "prompt_tokens": prompt_tokens}
         return apply_encoding_format(self._convert_embedding_response(response_data), encoding_format)
 
     @override
