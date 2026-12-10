@@ -186,7 +186,6 @@ PROVIDER_TEST_CONFIGS: dict[LLMProvider, ProviderTestConfig] = {
         reasoning_model="openai/gpt-oss-120b",
         image_model="google/gemma-3-27b-it",
         embedding_model="Qwen/Qwen3-Embedding-8B",
-        client_config={"api_base": "https://api.studio.nebius.com/v1/"},
     ),
     LLMProvider.NEOSANTARA: ProviderTestConfig(
         completion_model="gemini-3-flash-preview",
