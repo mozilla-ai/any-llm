@@ -130,6 +130,9 @@ class VoyageProvider(AnyLLM):
 
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
+        base_url = kwargs.pop("base_url", None) or api_base or None
+        if base_url:
+            kwargs["base_url"] = base_url
         self.client = AsyncClient(api_key=api_key, **kwargs)
 
     @override

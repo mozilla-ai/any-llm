@@ -136,3 +136,51 @@ def test_convert_embedding_response_default_model() -> None:
     ) as mock_convert:
         VoyageProvider._convert_embedding_response({"result": mock_result})
         mock_convert.assert_called_once_with("voyage-model", mock_result)
+
+
+@_SKIP_PYTHON_314
+def test_api_base_is_passed_to_client() -> None:
+    with mock_voyage_provider() as mock_async_client:
+        VoyageProvider(api_key="test-api-key", api_base="https://proxy.example.com")
+
+    mock_async_client.assert_called_once_with(api_key="test-api-key", base_url="https://proxy.example.com")
+
+
+@_SKIP_PYTHON_314
+def test_env_api_base_is_passed_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VOYAGE_API_BASE", "https://env.example.com")
+
+    with mock_voyage_provider() as mock_async_client:
+        VoyageProvider(api_key="test-api-key")
+
+    mock_async_client.assert_called_once_with(api_key="test-api-key", base_url="https://env.example.com")
+
+
+@_SKIP_PYTHON_314
+def test_client_args_base_url_is_passed_once() -> None:
+    with mock_voyage_provider() as mock_async_client:
+        VoyageProvider(api_key="test-api-key", base_url="https://client-args.example.com")
+
+    mock_async_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com")
+
+
+@_SKIP_PYTHON_314
+def test_client_args_base_url_takes_precedence_over_api_base() -> None:
+    with mock_voyage_provider() as mock_async_client:
+        VoyageProvider(
+            api_key="test-api-key",
+            api_base="https://api-base.example.com",
+            base_url="https://client-args.example.com",
+        )
+
+    mock_async_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com")
+
+
+@_SKIP_PYTHON_314
+def test_no_base_url_is_not_passed_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("VOYAGE_API_BASE", raising=False)
+
+    with mock_voyage_provider() as mock_async_client:
+        VoyageProvider(api_key="test-api-key")
+
+    mock_async_client.assert_called_once_with(api_key="test-api-key")
