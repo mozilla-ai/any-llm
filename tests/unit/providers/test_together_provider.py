@@ -743,6 +743,51 @@ async def test_together_aembedding_converts_response(mock_together_class: MagicM
     assert result.usage.total_tokens == 9
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding_format", ["float", "base64"])
+@patch("any_llm.providers.together.together.together.AsyncTogether")
+async def test_together_aembedding_handles_encoding_format(
+    mock_together_class: MagicMock, encoding_format: str
+) -> None:
+    from together.types import Embedding as TogetherEmbedding
+
+    from any_llm.providers.together.together import TogetherProvider
+    from any_llm.utils.embedding import _encode_vector
+
+    mock_client = AsyncMock()
+    mock_client.embeddings.create.return_value = TogetherEmbedding.construct(
+        object="list",
+        model="intfloat/multilingual-e5-large-instruct",
+        data=[SimpleNamespace(embedding=[0.25, -0.5], index=0, object="embedding")],
+        usage={"prompt_tokens": 3, "total_tokens": 3},
+    )
+    mock_together_class.return_value = mock_client
+
+    provider = TogetherProvider(api_key="test-api-key")
+    result = await provider.aembedding(
+        model="intfloat/multilingual-e5-large-instruct", inputs="a", encoding_format=encoding_format
+    )
+
+    mock_client.embeddings.create.assert_called_once_with(model="intfloat/multilingual-e5-large-instruct", input="a")
+    expected: list[float] | str = [0.25, -0.5] if encoding_format == "float" else _encode_vector([0.25, -0.5])
+    assert result.data[0].embedding == expected
+
+
+@pytest.mark.asyncio
+@patch("any_llm.providers.together.together.together.AsyncTogether")
+async def test_together_aembedding_rejects_unknown_encoding_format(mock_together_class: MagicMock) -> None:
+    from any_llm.providers.together.together import TogetherProvider
+
+    mock_client = AsyncMock()
+    mock_together_class.return_value = mock_client
+
+    provider = TogetherProvider(api_key="test-api-key")
+    with pytest.raises(UnsupportedParameterError, match="encoding_format='bogus'"):
+        await provider.aembedding(model="m", inputs="a", encoding_format="bogus")
+
+    mock_client.embeddings.create.assert_not_called()
+
+
 def test_together_embedding_response_without_usage_zero_fills() -> None:
     from together.types import Embedding as TogetherEmbedding
 
