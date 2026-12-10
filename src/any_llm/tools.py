@@ -9,7 +9,7 @@ import types as _types
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import date, datetime, time
-from typing import TYPE_CHECKING, Any, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Any, ForwardRef, TypeVar, get_args, get_origin, get_type_hints
 from typing import Annotated as _Annotated
 from typing import Literal as _Literal
 from typing import NotRequired as _NotRequired
@@ -126,11 +126,15 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
     - TypedDict -> object with properties/required per annotations; Required/NotRequired/ReadOnly
       qualifiers are unwrapped
     - dataclass/Pydantic BaseModel -> object with nested properties inferred from fields;
-      Pydantic fields are named the way Pydantic validates them (see _pydantic_input_name)
+      Pydantic fields are named the way Pydantic validates them (see _pydantic_input_name), and
+      a parametrized generic model (Page[Item]) uses its type arguments
     - A TypedDict, dataclass or model that references itself, directly or through another type,
       becomes a bare object at the point of recursion
     """
     unwrapped = get_args(python_type)[0] if get_origin(python_type) is _Annotated else python_type
+    # Pydantic leaves this private placeholder where a parametrized generic model refers back to itself.
+    if type(unwrapped).__name__ == "PydanticRecursiveRef":
+        return {"type": "object"}
     if not _is_typeddict(unwrapped) and not (
         inspect.isclass(unwrapped) and (dataclasses.is_dataclass(unwrapped) or issubclass(unwrapped, PydanticBaseModel))
     ):
@@ -259,7 +263,12 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         model_fields = getattr(python_type, "model_fields", {})
         for name, field_info in model_fields.items():
             schema_name = _pydantic_input_name(name, field_info, python_type.model_config)
-            pd_properties[schema_name] = _python_type_to_json_schema(model_type_hints.get(name, Any))
+            field_type = model_type_hints.get(name, Any)
+            # The hints of a parametrized generic model still name its type variables; Pydantic holds the
+            # substituted type on the field. A forward reference it has not resolved is only resolved in the hints.
+            if _names_type_variable(field_type) and not _has_forward_reference(field_info.annotation):
+                field_type = field_info.annotation
+            pd_properties[schema_name] = _python_type_to_json_schema(field_type)
             is_required = getattr(field_info, "is_required", None)
             if callable(is_required) and is_required():
                 pd_required.append(schema_name)
@@ -306,6 +315,23 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         return {"type": "string"}
 
     return {"type": "string"}
+
+
+def _names_type_variable(python_type: Any) -> bool:
+    """Whether a type hint names a type variable, directly or through a generic model left unparametrized."""
+    if isinstance(python_type, TypeVar):
+        return True
+    # BaseModel itself carries no generic metadata; only its subclasses do.
+    if inspect.isclass(python_type) and issubclass(python_type, PydanticBaseModel):
+        return python_type is not PydanticBaseModel and bool(python_type.__pydantic_generic_metadata__["parameters"])
+    return any(_names_type_variable(arg) for arg in get_args(python_type))
+
+
+def _has_forward_reference(python_type: Any) -> bool:
+    """Whether a field annotation holds a forward reference that Pydantic has not resolved."""
+    if isinstance(python_type, str | ForwardRef):
+        return True
+    return get_origin(python_type) is not _Literal and any(_has_forward_reference(arg) for arg in get_args(python_type))
 
 
 def _resolve_typed_dict_annotations(typed_dict: Any) -> dict[str, Any]:
