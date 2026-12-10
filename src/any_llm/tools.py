@@ -331,7 +331,14 @@ def _has_forward_reference(python_type: Any) -> bool:
     """Whether a field annotation holds a forward reference that Pydantic has not resolved."""
     if isinstance(python_type, str | ForwardRef):
         return True
-    return get_origin(python_type) is not _Literal and any(_has_forward_reference(arg) for arg in get_args(python_type))
+    origin = get_origin(python_type)
+    if origin is _Literal:
+        return False
+    args = get_args(python_type)
+    # The metadata of Annotated is not a type, so a string there is not a forward reference.
+    if origin is _Annotated:
+        args = args[:1]
+    return any(_has_forward_reference(arg) for arg in args)
 
 
 def _resolve_typed_dict_annotations(typed_dict: Any) -> dict[str, Any]:

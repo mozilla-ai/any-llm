@@ -1,4 +1,4 @@
-from typing import Any, Generic, Literal, TypeVar, get_args
+from typing import Annotated, Any, Generic, Literal, TypeVar, get_args
 
 import pytest
 from pydantic import BaseModel, Field
@@ -75,6 +75,7 @@ def _schema(model: Any) -> dict[str, Any]:
         (ItemPage, ITEM_SCHEMA),
         (Page[int], {"type": "integer"}),
         (Page[Literal["a", "b"]], {"enum": ["a", "b"], "type": "string"}),
+        (Page[Annotated[int, "count"]], {"type": "integer"}),
     ],
 )
 def test_parametrized_generic_model_fields_use_the_type_arguments(model: type, item_schema: dict[str, Any]) -> None:
