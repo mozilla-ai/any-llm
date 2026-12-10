@@ -2439,6 +2439,93 @@ def test_convert_params_nova_2_lite_keeps_a_forced_tool_with_reasoning_effort() 
     }
 
 
+GROK_REASONING_MODEL_IDS = ["us.xai.grok-4.6", "global.xai.grok-4.6", "us.xai.grok-4.7", "global.xai.grok-4.7"]
+
+
+@pytest.mark.parametrize("model_id", GROK_REASONING_MODEL_IDS)
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh"])
+def test_convert_params_grok_sends_reasoning_effort_as_its_reasoning_object(model_id: str, effort: str) -> None:
+    """Converse ignores a flat `reasoning_effort` for Grok, so the level goes in `reasoning.effort`."""
+    result = _convert_params(
+        CompletionParams(model_id=model_id, messages=[{"role": "user", "content": "hi"}], reasoning_effort=effort),  # type: ignore[arg-type]
+        {},
+    )
+
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": effort}}
+    _validate_converse(result)
+
+
+@pytest.mark.parametrize("effort", ["none", "auto"])
+def test_convert_params_grok_sends_nothing_for_an_effort_that_disables_reasoning(effort: str) -> None:
+    """Grok always reasons, so these leave the level to the model's default."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="us.xai.grok-4.6",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort=effort,  # type: ignore[arg-type]
+        ),
+        {},
+    )
+
+    assert "additionalModelRequestFields" not in result
+
+
+@pytest.mark.parametrize("effort", ["minimal", "max"])
+def test_convert_params_grok_refuses_an_effort_it_has_no_level_for(effort: str) -> None:
+    with pytest.raises(UnsupportedParameterError, match=f"reasoning_effort '{effort}'"):
+        _convert_params(
+            CompletionParams(
+                model_id="us.xai.grok-4.7",
+                messages=[{"role": "user", "content": "hi"}],
+                reasoning_effort=effort,  # type: ignore[arg-type]
+            ),
+            {},
+        )
+
+
+def test_convert_params_grok_keeps_the_callers_additional_fields_and_reasoning_keys() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="us.xai.grok-4.6",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="high",
+        ),
+        {"additionalModelRequestFields": {"search": True, "reasoning": {"effort": "low", "extra": 1}}},
+    )
+
+    assert result["additionalModelRequestFields"] == {"search": True, "reasoning": {"effort": "high", "extra": 1}}
+
+
+def test_convert_params_grok_replaces_a_reasoning_field_that_is_not_an_object() -> None:
+    result = _convert_params(
+        CompletionParams(
+            model_id="us.xai.grok-4.6",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="medium",
+        ),
+        {"additionalModelRequestFields": {"reasoning": "on"}},
+    )
+
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": "medium"}}
+
+
+def test_convert_params_grok_keeps_a_forced_tool_with_reasoning_effort() -> None:
+    """The forced-tool refusal is Claude's extended thinking; Grok takes every toolChoice beside reasoning."""
+    result = _convert_params(
+        CompletionParams(
+            model_id="us.xai.grok-4.7",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}}],
+            tool_choice="required",
+            reasoning_effort="low",
+        ),
+        {},
+    )
+
+    assert result["toolConfig"]["toolChoice"] == {"any": {}}
+    assert result["additionalModelRequestFields"] == {"reasoning": {"effort": "low"}}
+
+
 @pytest.mark.parametrize(
     "response_format",
     [
