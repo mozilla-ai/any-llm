@@ -5,8 +5,10 @@ from openai.types import CreateEmbeddingResponse, Embedding
 from openai.types.create_embedding_response import Usage
 from pydantic import BaseModel
 
+from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.sambanova.sambanova import SambanovaProvider
 from any_llm.types.completion import CompletionParams
+from any_llm.utils.embedding import apply_encoding_format
 
 
 class PersonSchema(BaseModel):
@@ -233,3 +235,39 @@ async def test_sambanova_embedding_without_dimensions(mock_openai_class: MagicMo
     assert "dimensions" not in body
     assert body["input"] == "Hello world"
     assert body["model"] == "test-model"
+
+
+@pytest.mark.parametrize("encoding_format", ["float", "base64"])
+@patch("any_llm.providers.openai.base.AsyncOpenAI")
+@pytest.mark.asyncio
+async def test_sambanova_embedding_honors_encoding_format(mock_openai_class: MagicMock, encoding_format: str) -> None:
+    """encoding_format is not sent to SambaNova but is applied to the returned vectors."""
+    mock_client = AsyncMock()
+    mock_openai_class.return_value = mock_client
+    mock_client.post = AsyncMock(return_value=_make_embedding_response())
+
+    provider = SambanovaProvider(api_key="test-key")
+    result = await provider._aembedding("test-model", "Hello world", encoding_format=encoding_format)
+
+    body = mock_client.post.call_args.kwargs["body"]
+    assert "encoding_format" not in body
+    expected = apply_encoding_format(_make_embedding_response(), encoding_format)  # type: ignore[arg-type]
+    assert result.data[0].embedding == expected.data[0].embedding
+    if encoding_format == "base64":
+        assert isinstance(result.data[0].embedding, str)
+    else:
+        assert result.data[0].embedding == [0.1, 0.2, 0.3]
+
+
+@patch("any_llm.providers.openai.base.AsyncOpenAI")
+@pytest.mark.asyncio
+async def test_sambanova_embedding_rejects_invalid_encoding_format(mock_openai_class: MagicMock) -> None:
+    mock_client = AsyncMock()
+    mock_openai_class.return_value = mock_client
+    mock_client.post = AsyncMock(return_value=_make_embedding_response())
+
+    provider = SambanovaProvider(api_key="test-key")
+    with pytest.raises(UnsupportedParameterError):
+        await provider._aembedding("test-model", "Hello world", encoding_format="bogus")
+
+    mock_client.post.assert_not_called()
