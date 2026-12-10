@@ -98,7 +98,7 @@ ollama = [
 ]
 
 voyage = [
-  "voyageai; python_version < '3.14'",
+  "voyageai>=0.3.7; python_version < '3.14'",
 ]
 
 xai = [

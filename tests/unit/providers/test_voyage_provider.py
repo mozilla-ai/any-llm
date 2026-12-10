@@ -184,3 +184,11 @@ def test_no_base_url_is_not_passed_to_client(monkeypatch: pytest.MonkeyPatch) ->
         VoyageProvider(api_key="test-api-key")
 
     mock_async_client.assert_called_once_with(api_key="test-api-key")
+
+
+@_SKIP_PYTHON_314
+def test_api_base_trailing_slash_is_stripped() -> None:
+    with mock_voyage_provider() as mock_async_client:
+        VoyageProvider(api_key="test-api-key", api_base="https://proxy.example.com/v1/")
+
+    mock_async_client.assert_called_once_with(api_key="test-api-key", base_url="https://proxy.example.com/v1")

@@ -130,9 +130,10 @@ class VoyageProvider(AnyLLM):
 
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
-        base_url = kwargs.pop("base_url", None) or api_base or None
+        base_url = kwargs.pop("base_url", None) or api_base
         if base_url:
-            kwargs["base_url"] = base_url
+            # The SDK appends paths such as "/embeddings" verbatim, so a trailing slash yields "//embeddings".
+            kwargs["base_url"] = base_url.rstrip("/")
         self.client = AsyncClient(api_key=api_key, **kwargs)
 
     @override
