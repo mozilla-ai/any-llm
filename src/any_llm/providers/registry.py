@@ -161,10 +161,10 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
     ),
     "nebius": OpenAICompatibleProviderConfig(
         name="nebius",
-        api_base="https://api.studio.nebius.ai/v1",
+        api_base="https://api.tokenfactory.nebius.com/v1",
         env_api_key_name="NEBIUS_API_KEY",
         env_api_base_name="NEBIUS_API_BASE",
-        provider_documentation_url="https://studio.nebius.ai/",
+        provider_documentation_url="https://docs.tokenfactory.nebius.com/",
         supports_completion_n=True,
         supports_completion_reasoning=True,
         supports_completion_image=True,
