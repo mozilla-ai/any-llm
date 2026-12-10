@@ -5,6 +5,7 @@ import mimetypes
 import re
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
@@ -13,7 +14,6 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 
 from google.genai import types
-from google.genai.pagers import Pager
 from pydantic import ValidationError
 
 from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
@@ -1182,7 +1182,7 @@ def _create_openai_chunk_from_google_chunk(
     )
 
 
-def _convert_models_list(models_list: Pager[types.Model]) -> list[Model]:
+def _convert_models_list(models_list: Iterable[types.Model]) -> list[Model]:
     return [
         Model(
             id=_MODEL_RESOURCE_PREFIX.sub("", model.name) if model.name else "Unknown",

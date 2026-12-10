@@ -4651,6 +4651,51 @@ def test_convert_models_list_strips_resource_prefix(name: str | None, expected_i
     assert models[0].owned_by == "google"
 
 
+@pytest.mark.asyncio
+async def test_alist_models_follows_every_page() -> None:
+    requested_tokens: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        page_token = request.url.params.get("pageToken")
+        requested_tokens.append(page_token)
+        start, count = (0, 50) if page_token is None else (50, 15)
+        body: dict[str, object] = {"models": [{"name": f"models/fake-{start + i}"} for i in range(count)]}
+        if page_token is None:
+            body["nextPageToken"] = "page-2"
+        return httpx.Response(200, json=body)
+
+    provider = GeminiProvider(
+        api_key="test-api-key",
+        http_options=types.HttpOptions(async_client_args={"transport": httpx.MockTransport(handler)}),
+    )
+    models = await provider.alist_models()
+    await provider.client.aio.aclose()
+
+    assert len(models) == 65
+    assert models[0].id == "fake-0"
+    assert models[-1].id == "fake-64"
+    assert requested_tokens == [None, "page-2"]
+
+
+@pytest.mark.asyncio
+async def test_alist_models_stops_after_last_page() -> None:
+    requested_tokens: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested_tokens.append(request.url.params.get("pageToken"))
+        return httpx.Response(200, json={"models": [{"name": "models/fake-0"}]})
+
+    provider = GeminiProvider(
+        api_key="test-api-key",
+        http_options=types.HttpOptions(async_client_args={"transport": httpx.MockTransport(handler)}),
+    )
+    models = await provider.alist_models()
+    await provider.client.aio.aclose()
+
+    assert [model.id for model in models] == ["fake-0"]
+    assert requested_tokens == [None]
+
+
 PCM_FRAMES = b"\x00\x01\x02\x03\x04\x05\x06\x07"
 
 

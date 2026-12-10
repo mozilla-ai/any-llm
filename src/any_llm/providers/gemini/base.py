@@ -537,7 +537,8 @@ class GoogleProvider(AnyLLM):
     @override
     async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:
         models_list = await self.client.aio.models.list(**kwargs)
-        return self._convert_list_models_response(models_list)
+        # The async pager only follows nextPageToken when iterated with `async for`, so drain it first.
+        return _convert_models_list([model async for model in models_list])
 
     @override
     async def _acreate_batch(
