@@ -4678,6 +4678,31 @@ async def test_alist_models_follows_every_page() -> None:
 
 
 @pytest.mark.asyncio
+async def test_alist_models_skips_past_a_page_with_no_models() -> None:
+    pages: dict[str | None, dict[str, object]] = {
+        None: {"models": [{"name": "models/fake-1"}], "nextPageToken": "page-2"},
+        "page-2": {"models": [], "nextPageToken": "page-3"},
+        "page-3": {"models": [{"name": "models/fake-3"}]},
+    }
+    requested_tokens: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        page_token = request.url.params.get("pageToken")
+        requested_tokens.append(page_token)
+        return httpx.Response(200, json=pages[page_token])
+
+    provider = GeminiProvider(
+        api_key="test-api-key",
+        http_options=types.HttpOptions(async_client_args={"transport": httpx.MockTransport(handler)}),
+    )
+    models = await provider.alist_models()
+    await provider.client.aio.aclose()
+
+    assert [model.id for model in models] == ["fake-1", "fake-3"]
+    assert requested_tokens == [None, "page-2", "page-3"]
+
+
+@pytest.mark.asyncio
 async def test_alist_models_stops_after_last_page() -> None:
     requested_tokens: list[str | None] = []
 
