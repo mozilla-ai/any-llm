@@ -1069,10 +1069,35 @@ def _convert_response_to_response_dict(
     return response_dict
 
 
+def _extract_embedding_prompt_tokens(result: types.EmbedContentResponse) -> int | None:
+    """Return the prompt token count an embedding response reports, or None when it reports none.
+
+    ``usage_metadata.prompt_token_count`` is authoritative when the service sends it. A response
+    that only carries per-embedding statistics sums them, and one that carries neither returns
+    None so the caller can count the tokens itself instead of reporting zero.
+    """
+    # google-genai before 3.1 has no EmbedContentResponse.usage_metadata field.
+    usage_metadata = getattr(result, "usage_metadata", None)
+    if usage_metadata is not None and usage_metadata.prompt_token_count is not None:
+        return int(usage_metadata.prompt_token_count)
+
+    statistics_counts = [
+        int(statistics.token_count)
+        for embedding in result.embeddings or []
+        if (statistics := embedding.statistics) is not None and statistics.token_count is not None
+    ]
+    return sum(statistics_counts) if statistics_counts else None
+
+
 def _create_openai_embedding_response_from_google(
-    model: str, result: types.EmbedContentResponse
+    model: str, result: types.EmbedContentResponse, prompt_tokens: int | None = None
 ) -> CreateEmbeddingResponse:
-    """Convert a Google embedding response to an OpenAI-compatible format."""
+    """Convert a Google embedding response to an OpenAI-compatible format.
+
+    ``prompt_tokens`` is the count the caller resolved for a response that reports none of its
+    own, as the Developer API's ``batchEmbedContents`` does. Left out, the count comes from the
+    response.
+    """
 
     data = [
         Embedding(
@@ -1084,13 +1109,8 @@ def _create_openai_embedding_response_from_google(
         if embedding.values
     ]
 
-    # google-genai before 3.1 has no EmbedContentResponse.usage_metadata field.
-    usage_metadata = getattr(result, "usage_metadata", None)
-    prompt_tokens = usage_metadata.prompt_token_count if usage_metadata else None
     if prompt_tokens is None:
-        prompt_tokens = sum(
-            int(embedding.statistics.token_count or 0) for embedding in result.embeddings or [] if embedding.statistics
-        )
+        prompt_tokens = _extract_embedding_prompt_tokens(result) or 0
     usage = Usage(prompt_tokens=prompt_tokens, total_tokens=prompt_tokens)
 
     return CreateEmbeddingResponse(

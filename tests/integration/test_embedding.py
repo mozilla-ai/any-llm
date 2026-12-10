@@ -39,11 +39,7 @@ async def test_embedding_providers_async(
     assert len(result.data) > 0
     for entry in result.data:
         assert all(isinstance(v, float) for v in entry.embedding)
-    # The Gemini Developer API serves embeddings through batchEmbedContents, whose live response
-    # for gemini-embedding-001 carries neither usage metadata nor per-embedding statistics, so a
-    # positive count there would need the extra count_tokens request this PR avoids. Vertex keeps
-    # the same exemption until its usage is verified live.
-    if provider not in (LLMProvider.GEMINI, LLMProvider.VERTEXAI, LLMProvider.LMSTUDIO):
+    if provider not in (LLMProvider.VERTEXAI, LLMProvider.LMSTUDIO):
         assert result.usage.prompt_tokens > 0
         assert result.usage.total_tokens > 0
 

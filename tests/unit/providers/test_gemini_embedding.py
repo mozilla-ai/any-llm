@@ -27,12 +27,25 @@ _SUPPORTS_USAGE_METADATA = "usage_metadata" in types.EmbedContentResponse.model_
 _USAGE_METADATA_REASON = "google-genai before 3.1 has no EmbedContentResponse.usage_metadata"
 
 
+_COUNTED_TOKENS = 9
+
+
 @asynccontextmanager
 async def _gemini_provider(
     handler: Callable[[httpx.Request], Coroutine[Any, Any, httpx.Response]],
 ) -> AsyncIterator["GeminiProvider"]:
-    """Build a Developer API provider whose real SDK sends requests to ``handler``."""
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    """Build a Developer API provider whose real SDK sends requests to ``handler``.
+
+    The synthetic embed responses here carry no token count, so the provider asks countTokens for
+    one; that request is answered here to keep each handler about the request it asserts on.
+    """
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(":countTokens"):
+            return httpx.Response(200, json={"totalTokens": _COUNTED_TOKENS})
+        return await handler(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as client:
         provider = cast(
             "GeminiProvider",
             AnyLLM.create(
@@ -81,6 +94,7 @@ async def test_gemini_embedding_text_elements_reach_official_sdk_wire(
     assert all(request["model"] == f"models/{model}" for request in requests)
     assert all(request["outputDimensionality"] == 2 for request in requests)
     assert result.model == model
+    assert result.usage.prompt_tokens == _COUNTED_TOKENS
     assert [entry.index for entry in result.data] == list(range(len(texts)))
     for index, entry in enumerate(result.data):
         if encoding_format == "base64":
@@ -334,20 +348,107 @@ def test_gemini_embedding_usage_is_zero_without_usage_metadata_or_statistics() -
     assert usage.total_tokens == 0
 
 
-@pytest.mark.asyncio
-async def test_gemini_aembedding_reports_usage_from_sdk_response() -> None:
-    """Report token usage through the public embedding call, as in the issue repro."""
+@asynccontextmanager
+async def _mocked_embedding_models(embed: AsyncMock, count_tokens: AsyncMock) -> AsyncIterator["GeminiProvider"]:
+    """Build a Developer API provider with both SDK embedding calls mocked, so call counts are observable."""
     provider = cast("GeminiProvider", AnyLLM.create("gemini", api_key="test-api-key", vertexai=False))
-    response = types.EmbedContentResponse(
-        embeddings=[
-            types.ContentEmbedding(values=[0.1, 0.2], statistics=types.ContentEmbeddingStatistics(token_count=4))
-        ]
-    )
     try:
-        with patch.object(provider.client.aio.models, "embed_content", AsyncMock(return_value=response)):
-            result = await provider.aembedding(model="gemini-embedding-001", inputs="hello")
+        with (
+            patch.object(provider.client.aio.models, "embed_content", embed),
+            patch.object(provider.client.aio.models, "count_tokens", count_tokens),
+        ):
+            yield provider
     finally:
         await provider.client.aio.aclose()
 
+
+@pytest.mark.asyncio
+async def test_gemini_aembedding_reports_usage_from_sdk_response() -> None:
+    """Report token usage through the public embedding call, as in the issue repro."""
+    embed = AsyncMock(
+        return_value=types.EmbedContentResponse(
+            embeddings=[
+                types.ContentEmbedding(values=[0.1, 0.2], statistics=types.ContentEmbeddingStatistics(token_count=4))
+            ]
+        )
+    )
+    count_tokens = AsyncMock(return_value=types.CountTokensResponse(total_tokens=99))
+
+    async with _mocked_embedding_models(embed, count_tokens) as provider:
+        result = await provider.aembedding(model="gemini-embedding-001", inputs="hello")
+
     assert result.usage.prompt_tokens == 4
     assert result.usage.total_tokens == 4
+    embed.assert_awaited_once()
+    count_tokens.assert_not_awaited()
+
+
+@pytest.mark.skipif(not _SUPPORTS_USAGE_METADATA, reason=_USAGE_METADATA_REASON)
+@pytest.mark.asyncio
+async def test_gemini_aembedding_prefers_usage_metadata_over_counting_tokens() -> None:
+    """Report the response-level count as is, without a countTokens request."""
+    embed = AsyncMock(
+        return_value=types.EmbedContentResponse(
+            embeddings=[types.ContentEmbedding(values=[0.1, 0.2])],
+            usage_metadata=types.UsageMetadata(prompt_token_count=42),
+        )
+    )
+    count_tokens = AsyncMock(return_value=types.CountTokensResponse(total_tokens=99))
+
+    async with _mocked_embedding_models(embed, count_tokens) as provider:
+        result = await provider.aembedding(model="gemini-embedding-001", inputs="hello")
+
+    assert result.usage.prompt_tokens == 42
+    assert result.usage.total_tokens == 42
+    count_tokens.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gemini_aembedding_counts_tokens_when_response_reports_none() -> None:
+    """Count the same inputs once when the embed response, as batchEmbedContents does, carries no count."""
+    embed = AsyncMock(
+        return_value=types.EmbedContentResponse(
+            embeddings=[types.ContentEmbedding(values=[0.1]), types.ContentEmbedding(values=[0.2])]
+        )
+    )
+    count_tokens = AsyncMock(return_value=types.CountTokensResponse(total_tokens=7))
+
+    async with _mocked_embedding_models(embed, count_tokens) as provider:
+        result = await provider.aembedding(model="gemini-embedding-001", inputs=["hello", "world"])
+
+    assert result.usage.prompt_tokens == 7
+    assert result.usage.total_tokens == 7
+    assert embed.await_args is not None
+    count_tokens.assert_awaited_once()
+    assert count_tokens.await_args is not None
+    assert count_tokens.await_args.kwargs["model"] == "gemini-embedding-001"
+    assert count_tokens.await_args.kwargs["contents"] is embed.await_args.kwargs["contents"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_aembedding_reports_zero_when_count_tokens_reports_no_total() -> None:
+    """Report zero for a count response that carries no total instead of leaking None into usage."""
+    embed = AsyncMock(return_value=types.EmbedContentResponse(embeddings=[types.ContentEmbedding(values=[0.1])]))
+    count_tokens = AsyncMock(return_value=types.CountTokensResponse(total_tokens=None))
+
+    async with _mocked_embedding_models(embed, count_tokens) as provider:
+        result = await provider.aembedding(model="gemini-embedding-001", inputs="hello")
+
+    assert result.usage.prompt_tokens == 0
+    assert result.usage.total_tokens == 0
+    count_tokens.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_gemini_aembedding_does_not_hide_a_count_tokens_failure() -> None:
+    """Surface a failed count request: a swallowed one would report a silently wrong zero."""
+    embed = AsyncMock(return_value=types.EmbedContentResponse(embeddings=[types.ContentEmbedding(values=[0.1])]))
+    count_tokens = AsyncMock(
+        side_effect=ClientError(
+            400, {"error": {"code": 400, "message": "countTokens unsupported", "status": "INVALID_ARGUMENT"}}
+        )
+    )
+
+    async with _mocked_embedding_models(embed, count_tokens) as provider:
+        with pytest.raises(ClientError, match="countTokens unsupported"):
+            await provider.aembedding(model="gemini-embedding-001", inputs="hello")
