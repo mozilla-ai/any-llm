@@ -5,6 +5,7 @@ import contextlib
 import dataclasses
 import json
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from typing_extensions import override
 
@@ -140,6 +141,11 @@ class XaiProvider(AnyLLM):
         # built here would belong to neither, and every call would fail with "attached to a
         # different loop". Defer construction instead, keyed by loop, so the channel always
         # belongs to the loop that will use it.
+        if api_base and "api_host" not in kwargs:
+            # The SDK takes a grpc host (optionally host:port), not a URL.
+            parsed = urlparse(api_base if "://" in api_base else f"//{api_base}")
+            if parsed.netloc:
+                kwargs["api_host"] = parsed.netloc
         self._client_kwargs: dict[str, Any] = {"api_key": api_key, **kwargs}
         self._clients_by_loop: dict[asyncio.AbstractEventLoop, XaiAsyncClient] = {}
 
