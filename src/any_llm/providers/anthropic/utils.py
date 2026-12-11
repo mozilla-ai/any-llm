@@ -7,6 +7,7 @@ from anthropic.lib.streaming import MessageStreamEvent
 from anthropic.types import (
     ContentBlockDeltaEvent,
     ContentBlockStartEvent,
+    ContentBlockStopEvent,
     Message,
     MessageDeltaEvent,
     MessageStopEvent,
@@ -339,9 +340,11 @@ def _convert_messages_for_anthropic(
 
 
 def _create_openai_chunk_from_anthropic_chunk(
-    chunk: RawMessageStreamEvent | MessageStreamEvent, model_id: str
+    chunk: RawMessageStreamEvent | MessageStreamEvent,
+    model_id: str,
+    content_block_types: dict[int, str] | None = None,
 ) -> ChatCompletionChunk:
-    """Convert Anthropic streaming chunk to OpenAI ChatCompletionChunk format."""
+    """Convert an Anthropic streaming chunk, tracking content block types across a stream."""
     chunk_dict = {
         "id": f"chatcmpl-{hash(str(chunk))}",
         "object": "chat.completion.chunk",
@@ -351,7 +354,7 @@ def _create_openai_chunk_from_anthropic_chunk(
         "usage": None,
     }
 
-    delta = _convert_content_block_event(chunk)
+    delta = _convert_content_block_event(chunk, content_block_types)
     finish_reason = None
 
     if isinstance(chunk, MessageDeltaEvent):
@@ -386,11 +389,22 @@ def _create_openai_chunk_from_anthropic_chunk(
     return ChatCompletionChunk.model_validate(chunk_dict)
 
 
-def _convert_content_block_event(chunk: RawMessageStreamEvent | MessageStreamEvent) -> dict[str, Any]:
-    """Convert content-bearing stream events to an OpenAI delta payload."""
+def _raw_content_block_event(chunk: RawMessageStreamEvent | MessageStreamEvent) -> dict[str, Any]:
+    """Keep provider-specific content in the Anthropic event's original shape."""
+    return {"extra_content": {"anthropic": {"content_block_event": chunk.model_dump(mode="json", exclude_none=True)}}}
+
+
+def _convert_content_block_event(
+    chunk: RawMessageStreamEvent | MessageStreamEvent,
+    content_block_types: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Convert client-visible events and preserve other content as raw Anthropic events."""
     payload: dict[str, Any] = {}
+    if content_block_types is None:
+        content_block_types = {}
 
     if isinstance(chunk, ContentBlockStartEvent):
+        content_block_types[chunk.index] = chunk.content_block.type
         if chunk.content_block.type == "text":
             payload = {"content": ""}
         elif chunk.content_block.type == "tool_use":
@@ -406,19 +420,27 @@ def _convert_content_block_event(chunk: RawMessageStreamEvent | MessageStreamEve
             }
         elif chunk.content_block.type == "thinking":
             payload = {"reasoning": {"content": ""}}
+        elif chunk.content_block.type != "redacted_thinking":
+            payload = _raw_content_block_event(chunk)
 
     elif isinstance(chunk, ContentBlockDeltaEvent):
-        if chunk.delta.type == "text_delta":
+        delta_block_type = content_block_types.get(chunk.index)
+        if delta_block_type not in (None, "text", "tool_use", "thinking", "redacted_thinking"):
+            payload = _raw_content_block_event(chunk)
+        elif chunk.delta.type == "text_delta":
             payload = {"content": chunk.delta.text}
         elif chunk.delta.type == "input_json_delta":
-            payload = {
-                "tool_calls": [
-                    {
-                        "index": chunk.index,
-                        "function": {"arguments": chunk.delta.partial_json},
-                    }
-                ]
-            }
+            if delta_block_type == "tool_use":
+                payload = {
+                    "tool_calls": [
+                        {
+                            "index": chunk.index,
+                            "function": {"arguments": chunk.delta.partial_json},
+                        }
+                    ]
+                }
+            else:
+                payload = _raw_content_block_event(chunk)
         elif chunk.delta.type == "thinking_delta":
             payload = {"reasoning": {"content": chunk.delta.thinking}}
         elif chunk.delta.type == "signature_delta":
@@ -426,6 +448,11 @@ def _convert_content_block_event(chunk: RawMessageStreamEvent | MessageStreamEve
             # and passed back to Anthropic on subsequent turns (e.g. alongside tool results)
             # to maintain reasoning continuity. See https://docs.claude.com/en/docs/build-with-claude/extended-thinking
             payload = {"extra_content": {"anthropic": {"signature": chunk.delta.signature}}}
+
+    elif isinstance(chunk, ContentBlockStopEvent):
+        stop_block_type = content_block_types.pop(chunk.index, None)
+        if stop_block_type not in (None, "text", "tool_use", "thinking", "redacted_thinking"):
+            payload = _raw_content_block_event(chunk)
 
     return payload
 
@@ -473,6 +500,7 @@ def _convert_response(response: Message) -> ChatCompletion:
     tool_calls: list[ChatCompletionMessageFunctionToolCall | ChatCompletionMessageToolCall] = []
     reasoning_content: str | None = None
     thinking_signature: str | None = None
+    provider_content_blocks: list[dict[str, Any]] = []
     for content_block in response.content:
         if content_block.type == "text":
             content_parts.append(content_block.text)
@@ -502,12 +530,13 @@ def _convert_response(response: Message) -> ChatCompletion:
             # no readable text to surface. The rest of the turn is a normal response.
             logger.debug("Skipping redacted_thinking block with no readable content.")
         else:
-            # Server-side tool blocks (web search, code execution, ...) have no Chat
-            # Completions equivalent. Dropping them keeps the answer the model did return,
-            # which is what the streaming converter already does for the same block types.
-            logger.warning("Skipping unsupported Anthropic content block type: %s", content_block.type)
+            # Server-side tool invocations and results have no Chat Completions equivalent.
+            # Keep their raw forms so callers do not mistake provider-executed tools for their own.
+            provider_content_blocks.append(content_block.model_dump(mode="json", exclude_none=True))
 
     anthropic_extra_content: dict[str, Any] = {}
+    if provider_content_blocks:
+        anthropic_extra_content["content_blocks"] = provider_content_blocks
     if thinking_signature:
         anthropic_extra_content["signature"] = thinking_signature
     if stop_details := _refusal_stop_details(response):

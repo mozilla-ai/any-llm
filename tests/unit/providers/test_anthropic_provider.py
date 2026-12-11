@@ -1,12 +1,11 @@
 import asyncio
 import dataclasses
 import json
-import logging
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Self, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, Self, cast, get_args
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx2
@@ -1527,12 +1526,13 @@ def test_streaming_tool_chunks_preserve_parallel_tool_index() -> None:
 
     from any_llm.providers.anthropic.utils import _create_openai_chunk_from_anthropic_chunk
 
+    content_block_types: dict[int, str] = {}
     start_chunk = ContentBlockStartEvent(
         type="content_block_start",
         index=1,
         content_block=ToolUseBlock(type="tool_use", id="toolu_456", name="get_weather", input={}),
     )
-    start_result = _create_openai_chunk_from_anthropic_chunk(start_chunk, "claude-3-haiku")
+    start_result = _create_openai_chunk_from_anthropic_chunk(start_chunk, "claude-3-haiku", content_block_types)
 
     assert start_result.choices[0].delta.tool_calls is not None
     assert start_result.choices[0].delta.tool_calls[0].index == 1
@@ -1545,12 +1545,104 @@ def test_streaming_tool_chunks_preserve_parallel_tool_index() -> None:
         index=1,
         delta=InputJSONDelta(type="input_json_delta", partial_json='{"city":"Rome"}'),
     )
-    delta_result = _create_openai_chunk_from_anthropic_chunk(delta_chunk, "claude-3-haiku")
+    delta_result = _create_openai_chunk_from_anthropic_chunk(delta_chunk, "claude-3-haiku", content_block_types)
 
     assert delta_result.choices[0].delta.tool_calls is not None
     assert delta_result.choices[0].delta.tool_calls[0].index == 1
     assert delta_result.choices[0].delta.tool_calls[0].function is not None
     assert delta_result.choices[0].delta.tool_calls[0].function.arguments == '{"city":"Rome"}'
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "web_search",
+        "web_fetch",
+        "code_execution",
+        "bash_code_execution",
+        "text_editor_code_execution",
+        "tool_search_tool_regex",
+        "tool_search_tool_bm25",
+    ],
+)
+def test_streaming_server_tool_chunks_stay_provider_specific(
+    tool_name: Literal[
+        "web_search",
+        "web_fetch",
+        "code_execution",
+        "bash_code_execution",
+        "text_editor_code_execution",
+        "tool_search_tool_regex",
+        "tool_search_tool_bm25",
+    ],
+) -> None:
+    from anthropic.types import InputJSONDelta, ServerToolUseBlock
+
+    content_block_types: dict[int, str] = {}
+    events: list[RawMessageStreamEvent] = [
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=0,
+            content_block=ServerToolUseBlock(type="server_tool_use", id="srvtoolu_1", name=tool_name, input={}),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=0,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='{"query":"any-llm"}'),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=0),
+    ]
+
+    results = [
+        _create_openai_chunk_from_anthropic_chunk(event, "claude-3-haiku", content_block_types) for event in events
+    ]
+
+    for event, result in zip(events, results, strict=True):
+        delta = result.choices[0].delta
+        assert delta.tool_calls is None
+        assert delta.extra_content == {
+            "anthropic": {
+                "content_block_event": event.model_dump(mode="json", exclude_none=True),
+            }
+        }
+
+
+def test_streaming_redacted_thinking_blocks_remain_hidden() -> None:
+    from anthropic.types import RedactedThinkingBlock
+
+    content_block_types: dict[int, str] = {}
+    events: list[RawMessageStreamEvent] = [
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=0,
+            content_block=RedactedThinkingBlock(type="redacted_thinking", data="encrypted"),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=0),
+    ]
+
+    results = [
+        _create_openai_chunk_from_anthropic_chunk(event, "claude-3-haiku", content_block_types) for event in events
+    ]
+
+    assert all(result.choices[0].delta.extra_content is None for result in results)
+
+
+def test_streaming_orphan_input_json_delta_does_not_create_tool_call() -> None:
+    from anthropic.types import InputJSONDelta
+
+    event = ContentBlockDeltaEvent(
+        type="content_block_delta",
+        index=0,
+        delta=InputJSONDelta(type="input_json_delta", partial_json='{"query":"any-llm"}'),
+    )
+
+    result = _create_openai_chunk_from_anthropic_chunk(event, "claude-3-haiku")
+
+    delta = result.choices[0].delta
+    assert delta.tool_calls is None
+    assert delta.extra_content == {
+        "anthropic": {"content_block_event": event.model_dump(mode="json", exclude_none=True)}
+    }
 
 
 def test_streaming_thinking_signature_delta_sets_extra_content() -> None:
@@ -1922,12 +2014,8 @@ def test_non_streaming_response_keeps_visible_thinking_next_to_redacted_thinking
     assert result.choices[0].message.extra_content == {"anthropic": {"signature": "sig-12345"}}
 
 
-def test_non_streaming_response_skips_server_tool_blocks(caplog: pytest.LogCaptureFixture) -> None:
-    """Anthropic's server-side tools add blocks with no Chat Completions equivalent.
-
-    They are reported instead of raised, matching how the streaming converter already
-    ignores block types it does not map.
-    """
+def test_non_streaming_response_preserves_server_tool_blocks() -> None:
+    """Provider-executed invocations and results remain available without becoming client tool calls."""
     from anthropic.types import (
         Message,
         ServerToolUseBlock,
@@ -1957,12 +2045,30 @@ def test_non_streaming_response_skips_server_tool_blocks(caplog: pytest.LogCaptu
         usage=Usage(input_tokens=10, output_tokens=5),
     )
 
-    with caplog.at_level(logging.WARNING, logger="any_llm"):
-        result = _convert_response(response)
+    result = _convert_response(response)
 
     assert result.choices[0].message.content == "Here is the answer."
-    assert "server_tool_use" in caplog.text
-    assert "web_search_tool_result" in caplog.text
+    assert result.choices[0].message.tool_calls is None
+    assert result.choices[0].message.extra_content == {
+        "anthropic": {
+            "content_blocks": [
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "web_search",
+                    "input": {"query": "any-llm"},
+                },
+                {
+                    "type": "web_search_tool_result",
+                    "tool_use_id": "srvtoolu_1",
+                    "content": {
+                        "type": "web_search_tool_result_error",
+                        "error_code": "max_uses_exceeded",
+                    },
+                },
+            ]
+        }
+    }
 
 
 def test_convert_messages_replays_thinking_block_with_tool_call() -> None:
@@ -2527,6 +2633,97 @@ async def test_stream_usage_reaches_openai_style_consumer() -> None:
     assert finish_reasons == ["stop"]
     assert usage is not None
     assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (13, 5, 18)
+
+
+@pytest.mark.asyncio
+async def test_stream_distinguishes_server_and_client_tool_deltas() -> None:
+    from anthropic.types import InputJSONDelta, ServerToolUseBlock, ToolUseBlock
+
+    final_message = Message(
+        id="msg_1",
+        type="message",
+        role="assistant",
+        model="claude-sonnet-4-6",
+        content=[],
+        stop_reason="tool_use",
+        usage=Usage(input_tokens=13, output_tokens=5),
+    )
+    events: list[Any] = [
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=0,
+            content_block=ServerToolUseBlock(type="server_tool_use", id="srvtoolu_1", name="code_execution", input={}),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=0,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='{"code":"print(1)"}'),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=0),
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=1,
+            content_block=ToolUseBlock(type="tool_use", id="toolu_1", name="get_weather", input={}),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=1,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='{"city":"Rome"}'),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=1),
+        StreamMessageStopEvent(type="message_stop", message=final_message),
+    ]
+
+    class FakeMessageStream:
+        def __init__(self) -> None:
+            self._events = iter(events)
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            pass
+
+        def __aiter__(self) -> Self:
+            return self
+
+        async def __anext__(self) -> Any:
+            try:
+                return next(self._events)
+            except StopIteration:
+                raise StopAsyncIteration from None
+
+    provider = AnthropicProvider(api_key="sk-test")
+    with patch.object(provider.client.messages, "stream", return_value=FakeMessageStream()):
+        stream = await provider.acompletion(
+            model="claude-sonnet-4-6",
+            messages=[{"role": "user", "content": "Run code and check the weather."}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}},
+                }
+            ],
+            stream=True,
+        )
+        results = [chunk async for chunk in stream]
+
+    server_deltas = [result.choices[0].delta for result in results[:3]]
+    assert all(delta.tool_calls is None for delta in server_deltas)
+    assert [
+        delta.extra_content["anthropic"]["content_block_event"]["type"]  # type: ignore[index]
+        for delta in server_deltas
+    ] == ["content_block_start", "content_block_delta", "content_block_stop"]
+
+    client_start = results[3].choices[0].delta.tool_calls
+    client_input = results[4].choices[0].delta.tool_calls
+    assert client_start is not None
+    assert client_start[0].id == "toolu_1"
+    assert client_start[0].function is not None
+    assert client_start[0].function.name == "get_weather"
+    assert client_input is not None
+    assert client_input[0].function is not None
+    assert client_input[0].function.arguments == '{"city":"Rome"}'
 
 
 _ANTHROPIC_STREAM_MESSAGE: dict[str, Any] = {
