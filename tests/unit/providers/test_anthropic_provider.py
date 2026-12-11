@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx2
 import pytest
-from anthropic import APIStatusError, transform_schema
+from anthropic import APIConnectionError, APIStatusError, transform_schema
 from anthropic.lib.streaming import MessageStopEvent as StreamMessageStopEvent
 from anthropic.types import (
     CacheCreation,
@@ -2711,8 +2711,12 @@ async def test_streaming_completion_propagates_a_dropped_connection() -> None:
         )
         assert isinstance(stream, AsyncIterator)
         chunks: list[Any] = []
-        with pytest.raises(RuntimeError, match="connection reset"):
+        # anthropic 2.17 wraps a transport error raised mid-stream in APIConnectionError; older versions let it through.
+        with pytest.raises((RuntimeError, APIConnectionError)) as exc_info:
             await _consume(stream, chunks)
+        transport_error = exc_info.value if isinstance(exc_info.value, RuntimeError) else exc_info.value.__cause__
+        assert isinstance(transport_error, RuntimeError)
+        assert str(transport_error) == "connection reset"
         assert _chunk_text(chunks) == "A traditional"
     finally:
         await provider.client.close()
