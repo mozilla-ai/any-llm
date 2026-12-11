@@ -661,3 +661,71 @@ def test_client_outside_async_code_raises_a_clear_error() -> None:
 
     with pytest.raises(RuntimeError, match="bound to the running event loop"):
         _ = provider.client
+
+
+@pytest.mark.parametrize(
+    ("api_base", "expected_host"),
+    [
+        ("https://custom.example.com/v1", "custom.example.com"),
+        ("http://localhost:50051", "localhost:50051"),
+        ("custom.example.com:443", "custom.example.com:443"),
+    ],
+)
+def test_api_base_is_passed_to_the_client_as_api_host(api_base: str, expected_host: str) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base=api_base)
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == expected_host
+
+
+def test_api_base_env_var_is_passed_to_the_client_as_api_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    monkeypatch.setenv("XAI_API_BASE", "https://custom.example.com/v1")
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == "custom.example.com"
+
+
+def test_explicit_api_host_wins_over_api_base() -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base="https://custom.example.com/v1", api_host="other:1234")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == "other:1234"
+
+
+def test_no_api_base_leaves_api_host_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    monkeypatch.delenv("XAI_API_BASE", raising=False)
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert "api_host" not in mock_xai.call_args.kwargs
