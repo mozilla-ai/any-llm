@@ -203,6 +203,8 @@ class ChatCompletionMessage(OpenAIChatCompletionMessage):
 
     Example extra_content structure for Anthropic:
         {"anthropic": {"signature": "<encrypted-signature>"}}
+
+    Anthropic server-tool invocations and results are available as raw ``content_blocks``.
     """
 
     images: list[ImageContent] | None = None
@@ -252,7 +254,8 @@ class ChoiceDelta(OpenAIChoiceDelta):
     """Streaming counterpart of ``ChatCompletionMessage.extra_content``.
 
     Carries provider-specific metadata (e.g. Anthropic's thinking block ``signature``)
-    that arrives as part of a streaming delta rather than the final message.
+    that arrives as part of a streaming delta rather than the final message. Anthropic
+    server-tool events are available as raw ``content_block_event`` payloads.
     """
 
     images: list[ImageContent] | None = None
