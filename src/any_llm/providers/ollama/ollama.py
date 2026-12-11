@@ -94,6 +94,11 @@ class OllamaProvider(AnyLLM):
             converted_params["think"] = REASONING_EFFORT_TO_OLLAMA_THINK[params.reasoning_effort]
         converted_params.update(kwargs)
 
+        # Ollama rejects a plain string for slice options, so a single stop sequence must be a list.
+        stop = converted_params.get("stop")
+        if isinstance(stop, str):
+            converted_params["stop"] = [stop]
+
         max_tokens = converted_params.pop("max_tokens", None)
         max_completion_tokens = converted_params.pop("max_completion_tokens", None)
         requested_max_tokens = max_completion_tokens if max_completion_tokens is not None else max_tokens
