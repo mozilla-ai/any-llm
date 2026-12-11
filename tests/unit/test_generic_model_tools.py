@@ -3,6 +3,7 @@ from typing import Annotated, Any, Generic, Literal, TypeVar, get_args
 import pytest
 from pydantic import BaseModel, Field
 
+from any_llm import tools
 from any_llm.tools import callable_to_tool
 
 T = TypeVar("T")
@@ -157,3 +158,4 @@ def test_model_defined_in_a_function_with_an_unresolved_field_still_raises() -> 
     node: Any = _partly_resolved_local_model()
     with pytest.raises(NameError):
         _schema(Page[node])
+    assert tools._EXPANDING_TYPES.get() == frozenset()
