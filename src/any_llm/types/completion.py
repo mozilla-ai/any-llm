@@ -247,6 +247,7 @@ class ChoiceDeltaToolCall(OpenAIChoiceDeltaToolCall):
 
 class ChoiceDelta(OpenAIChoiceDelta):
     reasoning: Reasoning | None = None
+    annotations: list[dict[str, Any]] | None = None  # type: ignore[assignment]
     tool_calls: list[ChoiceDeltaToolCall] | None = None  # type: ignore[assignment]
     extra_content: dict[str, Any] | None = None
     """Streaming counterpart of ``ChatCompletionMessage.extra_content``.

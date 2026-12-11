@@ -5021,3 +5021,37 @@ def test_gemini_redirect_guard_covers_caller_httpx_clients() -> None:
     finally:
         sync_client.close()
         asyncio.run(async_client.aclose())
+
+
+def _grounded_response() -> types.GenerateContentResponse:
+    return types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(parts=[types.Part(text="Groundé.")], role="model"),
+                finish_reason=types.FinishReason.STOP,
+                grounding_metadata=types.GroundingMetadata(
+                    grounding_chunks=[
+                        types.GroundingChunk(
+                            web=types.GroundingChunkWeb(uri="https://example.com/marseille", title="Marseille")
+                        )
+                    ]
+                ),
+            )
+        ]
+    )
+
+
+def test_convert_response_carries_grounding_sources_as_annotations() -> None:
+    message = _convert_response_to_response_dict(_grounded_response())["choices"][0]["message"]
+
+    assert message["annotations"] == [
+        {"type": "url_citation", "url_citation": {"url": "https://example.com/marseille", "title": "Marseille"}}
+    ]
+
+
+def test_stream_chunk_carries_grounding_sources_as_annotations() -> None:
+    chunk = _create_openai_chunk_from_google_chunk(_grounded_response())
+
+    assert chunk.choices[0].delta.annotations == [
+        {"type": "url_citation", "url_citation": {"url": "https://example.com/marseille", "title": "Marseille"}}
+    ]
