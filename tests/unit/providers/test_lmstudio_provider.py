@@ -1,19 +1,22 @@
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from any_llm import AnyLLM
 from any_llm.constants import LLMProvider
+from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.lmstudio import utils
 from any_llm.providers.lmstudio.lmstudio import LmstudioProvider
+from any_llm.providers.lmstudio.utils import create_embedding_response
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
     CompletionParams,
     CreateEmbeddingResponse,
 )
+from any_llm.utils.embedding import apply_encoding_format
 
 
 def _make_stats(
@@ -328,6 +331,42 @@ async def test_aembedding_single_string() -> None:
     assert isinstance(response, CreateEmbeddingResponse)
     assert len(response.data) == 1
     assert response.data[0].embedding == [0.1, 0.2, 0.3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding_format", ["float", "base64"])
+async def test_aembedding_honors_encoding_format(encoding_format: str) -> None:
+    provider = LmstudioProvider()
+
+    embedding_handle = Mock()
+    embedding_handle.embed = AsyncMock(return_value=[[0.5, -1.0], [2.0, 0.25]])
+    inner_client = Mock()
+    inner_client.embedding.model = AsyncMock(return_value=embedding_handle)
+
+    with _patch_async_client(inner_client):
+        response = await provider._aembedding("nomic-embed", ["a", "b"], encoding_format=encoding_format)
+
+    expected = apply_encoding_format(
+        create_embedding_response("nomic-embed", [[0.5, -1.0], [2.0, 0.25]]),
+        cast("Any", encoding_format),
+    )
+    assert [item.embedding for item in response.data] == [item.embedding for item in expected.data]
+    if encoding_format == "base64":
+        assert isinstance(response.data[0].embedding, str)
+    embedding_handle.embed.assert_awaited_once_with(["a", "b"])
+
+
+@pytest.mark.asyncio
+async def test_aembedding_rejects_unknown_encoding_format() -> None:
+    provider = LmstudioProvider()
+
+    inner_client = Mock()
+    inner_client.embedding.model = AsyncMock()
+
+    with _patch_async_client(inner_client), pytest.raises(UnsupportedParameterError):
+        await provider._aembedding("nomic-embed", "hello", encoding_format="bogus")
+
+    inner_client.embedding.model.assert_not_awaited()
 
 
 @pytest.mark.asyncio
