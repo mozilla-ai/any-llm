@@ -61,6 +61,60 @@ async def test_huggingface_with_max_tokens() -> None:
         mock_huggingface.assert_called_with(base_url=None, token=api_key)
 
 
+async def _chat_completion_kwargs(
+    stream: bool, *, max_tokens: int | None = None, max_completion_tokens: int | None = None
+) -> dict[str, Any]:
+    async def empty_stream() -> AsyncGenerator[Any]:
+        return
+        yield
+
+    with mock_huggingface_provider() as mock_huggingface:
+        chat_completion = mock_huggingface.return_value.chat_completion
+        if stream:
+            chat_completion.return_value = empty_stream()
+        provider = HuggingfaceProvider(api_key="test-api-key")
+        result = await provider._acompletion(
+            CompletionParams(
+                model_id="model-id",
+                messages=[{"role": "user", "content": "Hello"}],
+                stream=stream,
+                max_tokens=max_tokens,
+                max_completion_tokens=max_completion_tokens,
+            )
+        )
+        if stream:
+            async for _ in result:  # type: ignore[union-attr]
+                pass
+    return dict(chat_completion.call_args.kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_huggingface_max_completion_tokens_is_sent_as_max_tokens(stream: bool) -> None:
+    call_kwargs = await _chat_completion_kwargs(stream, max_completion_tokens=77)
+
+    assert call_kwargs["max_tokens"] == 77
+    assert "max_completion_tokens" not in call_kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_huggingface_max_completion_tokens_wins_over_max_tokens(stream: bool) -> None:
+    call_kwargs = await _chat_completion_kwargs(stream, max_tokens=33, max_completion_tokens=77)
+
+    assert call_kwargs["max_tokens"] == 77
+    assert "max_completion_tokens" not in call_kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_huggingface_max_tokens_is_still_sent(stream: bool) -> None:
+    call_kwargs = await _chat_completion_kwargs(stream, max_tokens=33)
+
+    assert call_kwargs["max_tokens"] == 33
+    assert "max_completion_tokens" not in call_kwargs
+
+
 @pytest.mark.asyncio
 async def test_huggingface_reasoning_effort_travels_in_extra_body() -> None:
     """The inference client has no `reasoning_effort` argument, so it goes through `extra_body`."""
