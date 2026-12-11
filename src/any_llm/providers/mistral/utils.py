@@ -251,8 +251,12 @@ def _create_mistral_completion_from_response(
         choices_out.append(choice)
 
     usage = None
+    service_tier = None
     if response_data.usage:
         usage = completion_usage_from_dict(response_data.usage.model_dump())
+        # mistralai models an absent field as `Unset()`, not None; only a string is a tier.
+        tier = getattr(response_data.usage, "service_tier", None)
+        service_tier = tier if isinstance(tier, str) else None
 
     return ChatCompletion(
         id=response_data.id,
@@ -261,6 +265,7 @@ def _create_mistral_completion_from_response(
         object="chat.completion",
         choices=choices_out,
         usage=usage,
+        service_tier=service_tier,
     )
 
 
@@ -333,8 +338,11 @@ def _create_openai_chunk_from_mistral_chunk(event: CompletionEvent) -> ChatCompl
         openai_choices.append(openai_choice)
 
     usage = None
+    service_tier = None
     if chunk.usage:
         usage = completion_usage_from_dict(chunk.usage.model_dump())
+        tier = getattr(chunk.usage, "service_tier", None)
+        service_tier = tier if isinstance(tier, str) else None
 
     return ChatCompletionChunk(
         id=chunk.id,
@@ -343,6 +351,7 @@ def _create_openai_chunk_from_mistral_chunk(event: CompletionEvent) -> ChatCompl
         model=chunk.model,
         object="chat.completion.chunk",
         usage=usage,
+        service_tier=service_tier,
     )
 
 
