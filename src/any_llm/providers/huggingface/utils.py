@@ -20,6 +20,7 @@ from any_llm.types.completion import (
 )
 from any_llm.types.model import Model
 from any_llm.utils.reasoning import normalize_reasoning_from_provider_fields_and_xml_tags
+from any_llm.utils.token_limit import resolve_output_token_limit
 
 
 def _create_openai_chunk_from_huggingface_chunk(
@@ -135,9 +136,20 @@ def _convert_params(params: CompletionParams, **kwargs: dict[str, Any]) -> dict[
     result_kwargs.update(
         params.model_dump(
             exclude_none=True,
-            exclude={"model_id", "messages", "response_format", "parallel_tool_calls"},
+            exclude={
+                "model_id",
+                "messages",
+                "response_format",
+                "parallel_tool_calls",
+                "max_tokens",
+                "max_completion_tokens",
+            },
         )
     )
+
+    # `AsyncInferenceClient.chat_completion` only knows `max_tokens`, so the OpenAI name is mapped onto it.
+    if (limit := resolve_output_token_limit(params)) is not None:
+        result_kwargs["max_tokens"] = limit
 
     # `AsyncInferenceClient.chat_completion` has no `reasoning_effort` argument, but the
     # router reads the field from the request body, so it travels through `extra_body`.
