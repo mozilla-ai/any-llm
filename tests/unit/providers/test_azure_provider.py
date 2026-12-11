@@ -558,3 +558,37 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
 )
 async def test_stream_ends_normally(chunks: list[StreamingChatCompletionsUpdate]) -> None:
     assert len([chunk async for chunk in _azure_completion_stream(chunks)]) == len(chunks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding_format", [None, "float", "base64"])
+async def test_azure_embedding_returns_the_requested_encoding(encoding_format: str | None) -> None:
+    from azure.ai.inference.models import EmbeddingsResult
+
+    from any_llm.utils.embedding import apply_encoding_format
+
+    with (
+        patch("any_llm.providers.azure.azure.aio.ChatCompletionsClient"),
+        patch("any_llm.providers.azure.azure.aio.EmbeddingsClient"),
+    ):
+        provider = AzureProvider(api_key="test-api-key", api_base="https://test.eu.models.ai.azure.com")
+    result = EmbeddingsResult(
+        {
+            "id": "emb-1",
+            "model": "text-embedding-3-small",
+            "data": [{"index": 0, "embedding": [0.5, -1.0, 2.0], "object": "embedding"}],
+            "usage": {"prompt_tokens": 2, "total_tokens": 2},
+        }
+    )
+    provider.embeddings_client.embed = AsyncMock(return_value=result)
+
+    kwargs = {} if encoding_format is None else {"encoding_format": encoding_format}
+    response = await provider._aembedding("text-embedding-3-small", "hi", **kwargs)
+
+    # Azure answers base64 with a string the response converter cannot read, so the
+    # provider asks for floats and encodes them itself.
+    assert provider.embeddings_client.embed.call_args.kwargs.get("encoding_format") in (None, "float")
+    expected = apply_encoding_format(provider._convert_embedding_response(result), encoding_format)  # type: ignore[arg-type]
+    assert response.data[0].embedding == expected.data[0].embedding
+    if encoding_format == "base64":
+        assert isinstance(response.data[0].embedding, str)

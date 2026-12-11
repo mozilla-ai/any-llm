@@ -7,6 +7,7 @@ from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import MissingApiKeyError, ProviderError
+from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -205,6 +206,11 @@ class AzureProvider(AnyLLM):
         **kwargs: Any,
     ) -> CreateEmbeddingResponse:
         """Create embeddings using Azure AI Inference SDK."""
+        # Azure returns a base64 embedding as a string that the response converter cannot
+        # read, so ask for floats and encode them the way OpenAI does.
+        encoding_format = None
+        if kwargs.get("encoding_format") == "base64":
+            encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         embedding_kwargs = self._convert_embedding_params({}, **kwargs)
 
         response: EmbeddingsResult = await self.embeddings_client.embed(
@@ -213,7 +219,7 @@ class AzureProvider(AnyLLM):
             **embedding_kwargs,
         )
 
-        return self._convert_embedding_response(response)
+        return apply_encoding_format(self._convert_embedding_response(response), encoding_format)
 
     @staticmethod
     @override
