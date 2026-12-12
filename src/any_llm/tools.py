@@ -240,8 +240,10 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         stored_fields = {field.name for field in dataclasses.fields(python_type)}
         for field in python_type.__dataclass_fields__.values():
             field_type = type_hints.get(field.name, Any)
-            if isinstance(field_type, dataclasses.InitVar) and field.init:
-                field_type = field_type.type
+            if field.init and field_type is dataclasses.InitVar:
+                field_type = Any
+            elif field.init and isinstance(field_type, dataclasses.InitVar):
+                field_type = _resolve_initvar_annotation(python_type, field, field_type.type)
             elif field.name not in stored_fields:
                 continue
             dc_field_info = dc_pydantic_fields.get(field.name)
@@ -353,6 +355,21 @@ def _has_forward_reference(python_type: Any) -> bool:
     if origin is _Annotated:
         args = args[:1]
     return any(_has_forward_reference(arg) for arg in args)
+
+
+def _resolve_initvar_annotation(cls: type[Any], field: dataclasses.Field[Any], annotation: Any) -> Any:
+    """Resolve references inside InitVar, which get_type_hints leaves wrapped."""
+    if not _has_forward_reference(annotation):
+        return annotation
+    # An inherited field may refer to names local to its declaring class or module.
+    owner = next(
+        base for base in reversed(cls.__mro__) if getattr(base, "__dataclass_fields__", {}).get(field.name) is field
+    )
+    holder = type(owner.__name__, (), {"__annotations__": {field.name: annotation}, "__module__": owner.__module__})
+    try:
+        return get_type_hints(holder, localns=dict(vars(owner)))[field.name]
+    except NameError:
+        return annotation
 
 
 def _resolve_typed_dict_annotations(typed_dict: Any) -> dict[str, Any]:

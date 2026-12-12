@@ -1,10 +1,14 @@
 from dataclasses import InitVar, dataclass
-from typing import ClassVar
+from enum import IntEnum
+from typing import TYPE_CHECKING, ClassVar
 
 from pydantic import Field, TypeAdapter
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from any_llm.tools import callable_to_tool
+
+if TYPE_CHECKING:
+    from decimal import Decimal
 
 
 @dataclass
@@ -50,3 +54,44 @@ def test_tool_schema_preserves_pydantic_initvar_alias() -> None:
     assert schema["properties"] == {"value": {"type": "number"}, "scale": {"type": "number"}}
     assert schema["required"] == ["value", "scale"]
     assert TypeAdapter(ScaledValue).validate_python({"value": 2, "scale": 3}).value == 6
+
+
+def test_tool_schema_includes_bare_initvar() -> None:
+    @dataclass
+    class Prompt:
+        context: InitVar  # type: ignore[type-arg]
+
+    def run(prompt: Prompt) -> None:
+        """Run a prompt."""
+
+    schema = callable_to_tool(run)["function"]["parameters"]["properties"]["prompt"]
+    assert schema["properties"] == {"context": {"type": "string"}}
+    assert schema["required"] == ["context"]
+
+
+@dataclass
+class Window:
+    class Position(IntEnum):
+        START = 0
+        END = -1
+
+    offset: InitVar["Position"]
+
+
+@dataclass
+class WeightedWindow(Window):
+    limit: InitVar["int"]
+    weight: InitVar["Decimal"]
+
+
+def test_tool_schema_resolves_quoted_initvars_in_the_declaring_class() -> None:
+    def decode(window: WeightedWindow) -> None:
+        """Decode a slice of tokens."""
+
+    schema = callable_to_tool(decode)["function"]["parameters"]["properties"]["window"]
+    assert schema["properties"] == {
+        "offset": {"type": "integer", "enum": [0, -1]},
+        "limit": {"type": "integer"},
+        "weight": {"type": "string"},
+    }
+    assert schema["required"] == ["offset", "limit", "weight"]
