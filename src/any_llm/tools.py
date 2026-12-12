@@ -9,7 +9,7 @@ import types as _types
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import date, datetime, time
-from typing import TYPE_CHECKING, Any, ForwardRef, TypeVar, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Any, ForwardRef, NewType, TypeVar, get_args, get_origin, get_type_hints
 from typing import Annotated as _Annotated
 from typing import Literal as _Literal
 from typing import NotRequired as _NotRequired
@@ -110,6 +110,7 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
 
     Supported mappings (subset tailored for LLM tool schemas):
     - Primitives: str/int/float/bool -> string/integer/number/boolean
+    - NewType -> schema of its underlying type
     - bytes -> string with contentEncoding base64
     - datetime/date/time -> string with format date-time/date/time
     - list[T] / Sequence[T] / set[T] / frozenset[T] -> array with items=schema(T)
@@ -157,6 +158,9 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         python_type = args[0]
         origin = get_origin(python_type)
         args = get_args(python_type)
+
+    if isinstance(python_type, NewType):
+        return _python_type_to_json_schema(python_type.__supertype__)
 
     if python_type is Any:
         return {"type": "string"}
