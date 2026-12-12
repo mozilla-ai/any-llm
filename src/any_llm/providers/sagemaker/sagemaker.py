@@ -242,11 +242,16 @@ class SagemakerProvider(AnyLLM):
                 )
             elif "embedding" in response_body:
                 embedding = response_body["embedding"]
+            elif isinstance(response_body, list) and response_body and isinstance(response_body[0], list):
+                # Text Embeddings Inference, the Hugging Face embedding container, answers with a bare
+                # list holding one vector per input.
+                embedding = response_body[0]
             else:
                 embedding = response_body
 
             embedding_data.append({"embedding": embedding, "index": index})
-            total_tokens += response_body.get("usage", {}).get("prompt_tokens", len(text.split()))
+            usage = response_body.get("usage", {}) if isinstance(response_body, dict) else {}
+            total_tokens += usage.get("prompt_tokens", len(text.split()))
 
         response_data = {"embedding_data": embedding_data, "model": model, "total_tokens": total_tokens}
         return apply_encoding_format(self._convert_embedding_response(response_data), encoding_format)
