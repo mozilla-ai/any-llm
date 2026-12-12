@@ -237,9 +237,12 @@ def test_root_model_resolves_local_siblings(
     _set_older_root_cache(monkeypatch, model, cached_annotation)
     if plain_namespace:
         # Pydantic 2.0 saves plain local values and has no weak-namespace helper.
-        namespace = _model_construction.unpack_lenient_weakvaluedict(model.__pydantic_parent_namespace__)
+        namespace = model.__pydantic_parent_namespace__
+        unpack = getattr(_model_construction, "unpack_lenient_weakvaluedict", None)
+        if unpack is not None:
+            namespace = unpack(namespace)
         monkeypatch.setattr(model, "__pydantic_parent_namespace__", namespace)
-        monkeypatch.delattr(_model_construction, "unpack_lenient_weakvaluedict")
+        monkeypatch.delattr(_model_construction, "unpack_lenient_weakvaluedict", raising=False)
     original_namespace = model.__pydantic_parent_namespace__
 
     parameter = callable_to_tool(tool)["function"]["parameters"]["properties"]["value"]
