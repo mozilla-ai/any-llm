@@ -52,6 +52,10 @@ class VertexaianthropicProvider(BaseAnthropicProvider):
         if not project_id:
             raise MissingApiKeyError(self.PROVIDER_NAME, "GOOGLE_CLOUD_PROJECT")
 
+        base_url = kwargs.pop("base_url", None) or api_base
+        if base_url:
+            kwargs["base_url"] = base_url
+
         self.client = AsyncAnthropicVertex(
             project_id=project_id,
             region=region,
