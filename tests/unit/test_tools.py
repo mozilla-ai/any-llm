@@ -3,7 +3,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from typing import Annotated, Any, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NewType, NotRequired, TypedDict
 
 import pytest
 from pydantic import BaseModel
@@ -298,3 +298,15 @@ def test_callable_to_tool_literal_of_enum_members_uses_values() -> None:
     assert type(props["level"]["enum"][0]) is int
     assert props["level"]["type"] == "integer"
     json.dumps(tool)
+
+
+def test_callable_to_tool_newtype_parameters() -> None:
+    UserId = NewType("UserId", int)
+    AdminId = NewType("AdminId", UserId)
+
+    def assign_users(admin: AdminId, users: list[UserId]) -> None:
+        """Assign users to an admin."""
+
+    properties = callable_to_tool(assign_users)["function"]["parameters"]["properties"]
+    assert properties["admin"]["type"] == "integer"
+    assert properties["users"]["items"] == {"type": "integer"}
