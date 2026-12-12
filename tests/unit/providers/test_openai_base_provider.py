@@ -17,6 +17,8 @@ from openai._models import construct_type
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk as OpenAIChatCompletionChunk
 from openai.types.model import Model as OpenAIModel
 from openai.types.responses import (
+    ParsedResponseOutputMessage,
+    ParsedResponseOutputText,
     ResponseCompactionItem,
     ResponseCompletedEvent,
     ResponseCreatedEvent,
@@ -37,7 +39,7 @@ from openai.types.responses.response_reasoning_item import Content, Summary
 from openai.types.responses.response_reasoning_summary_part_added_event import Part
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
 from openresponses_types import CompactionBody, ResponseResource
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from typing_extensions import override
 
 from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
@@ -339,6 +341,49 @@ async def test_aresponses_dataclass_uses_create_and_is_parsed(mock_openai_class:
     assert isinstance(result, ParsedResponse)
     assert isinstance(result.output_parsed, _CityDataclass)
     assert result.output_parsed.city_name == "Paris"
+
+
+@pytest.mark.asyncio
+async def test_aresponses_dataclass_parses_final_answer_after_commentary() -> None:
+    commentary = _make_openai_response("Looking up the answer.").output[0].model_copy(update={"phase": "commentary"})
+    response = _make_openai_response('{"city_name": "Paris"}')
+    final_answer = response.output[0].model_copy(update={"id": "msg-2", "phase": "final_answer"})
+    response.output = [commentary, final_answer]
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=response.model_dump(mode="json")))
+    async with (
+        httpx.AsyncClient(transport=transport) as client,
+        OpenaiProvider(api_key="key", http_client=client) as provider,
+    ):
+        result = await provider.aresponses(
+            model="gpt-5.6", input_data="Capital of France?", response_format=_CityDataclass
+        )
+
+    assert isinstance(result, ParsedResponse)
+    assert result.output_parsed == _CityDataclass(city_name="Paris")
+    message = result.output[0]
+    assert isinstance(message, ParsedResponseOutputMessage)
+    assert message.model_dump()["phase"] == "commentary"
+    part = message.content[0]
+    assert isinstance(part, ParsedResponseOutputText)
+    assert part.text == "Looking up the answer."
+    assert part.parsed is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_format", [_CityDataclass, _City])
+async def test_aresponses_rejects_malformed_final_answer(response_format: type) -> None:
+    response = _make_openai_response("not JSON")
+    response.output = [response.output[0].model_copy(update={"phase": "final_answer"})]
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=response.model_dump(mode="json")))
+    async with (
+        httpx.AsyncClient(transport=transport) as client,
+        OpenaiProvider(api_key="key", http_client=client) as provider,
+    ):
+        with pytest.raises(ValidationError, match="Invalid JSON") as exc_info:
+            await provider.aresponses(model="gpt-5.6", input_data="Capital of France?", response_format=response_format)
+
+    assert exc_info.value.errors()[0]["input"] == "not JSON"
 
 
 @pytest.mark.asyncio
