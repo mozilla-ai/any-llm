@@ -5055,3 +5055,26 @@ def test_stream_chunk_carries_grounding_sources_as_annotations() -> None:
     assert chunk.choices[0].delta.annotations == [
         {"type": "url_citation", "url_citation": {"url": "https://example.com/marseille", "title": "Marseille"}}
     ]
+
+
+def test_accumulated_grounded_stream_keeps_annotations() -> None:
+    from any_llm.types.completion import ChatCompletionChunk, ChoiceDelta, ChunkChoice
+    from any_llm.utils.streaming import accumulate_chunks
+
+    citation = {
+        "type": "url_citation",
+        "url_citation": {"url": "https://example.com/marseille", "title": "Marseille"},
+    }
+    chunk = ChatCompletionChunk(
+        id="chunk-1",
+        choices=[
+            ChunkChoice(index=0, delta=ChoiceDelta(annotations=[citation], role="assistant"), finish_reason="stop")
+        ],
+        created=0,
+        model="google/genai",
+        object="chat.completion.chunk",
+    )
+
+    completion = accumulate_chunks([chunk])
+
+    assert completion.choices[0].message.annotations == [citation]

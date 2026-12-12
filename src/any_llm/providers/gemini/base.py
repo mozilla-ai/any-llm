@@ -364,6 +364,7 @@ class GoogleProvider(AnyLLM):
                 extra_content=message_dict.get("extra_content"),
                 images=message_dict.get("images"),
                 audio=message_dict.get("audio"),
+                annotations=message_dict.get("annotations"),
             )
             from typing import Literal
 
