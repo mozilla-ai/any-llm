@@ -19,6 +19,7 @@ from typing import Required as _Required
 
 from pydantic import AliasChoices, AliasPath, ConfigDict
 from pydantic import BaseModel as PydanticBaseModel
+from pydantic._internal import _model_construction
 from typing_extensions import ReadOnly as _ReadOnly
 from typing_extensions import is_typeddict as _is_typeddict
 
@@ -113,7 +114,12 @@ def _resolved_root_annotation(model: type[PydanticBaseModel], field_info: FieldI
     origin = metadata["origin"]
     parameters = origin.__pydantic_generic_metadata__["parameters"] if origin is not None else ()
     mapping = dict(zip(parameters, metadata["args"], strict=True))
-    namespace: dict[str, Any] = {**vars(sys.modules[model.__module__]), model.__name__: model}
+    parent_namespace = model.__pydantic_parent_namespace__ or {}
+    # Early Pydantic 2.x saved plain values; later versions wrap weak references.
+    unpack = getattr(_model_construction, "unpack_lenient_weakvaluedict", None)
+    if unpack is not None:
+        parent_namespace = unpack(parent_namespace)
+    namespace: dict[str, Any] = {**vars(sys.modules[model.__module__]), **parent_namespace, model.__name__: model}
     if origin is not None:
         namespace[origin.__name__] = origin
     namespace.update({parameter.__name__: concrete for parameter, concrete in mapping.items()})
