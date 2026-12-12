@@ -125,7 +125,7 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
       Literal are listed by value
     - TypedDict -> object with properties/required per annotations; Required/NotRequired/ReadOnly
       qualifiers are unwrapped
-    - dataclass/Pydantic BaseModel -> object with nested properties inferred from fields;
+    - dataclass/Pydantic BaseModel -> object with nested properties inferred from fields, including InitVar inputs;
       Pydantic fields are named the way Pydantic validates them (see _pydantic_input_name), and
       a parametrized generic model (Page[Item]) uses its type arguments
     - A TypedDict, dataclass or model that references itself, directly or through another type,
@@ -236,8 +236,14 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         dc_config: Mapping[str, Any] = getattr(python_type, "__pydantic_config__", {})
         dc_properties: dict[str, Any] = {}
         dc_required: list[str] = []
-        for field in dataclasses.fields(python_type):
+        # fields() omits both InitVars and ClassVars. Only the former are constructor inputs.
+        stored_fields = {field.name for field in dataclasses.fields(python_type)}
+        for field in python_type.__dataclass_fields__.values():
             field_type = type_hints.get(field.name, Any)
+            if isinstance(field_type, dataclasses.InitVar) and field.init:
+                field_type = field_type.type
+            elif field.name not in stored_fields:
+                continue
             dc_field_info = dc_pydantic_fields.get(field.name)
             if dc_field_info is not None:
                 dc_name = _pydantic_input_name(field.name, dc_field_info, dc_config)
