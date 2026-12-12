@@ -76,6 +76,10 @@ def convert_mistral_params(params: CompletionParams, **kwargs: Any) -> dict[str,
     body["messages"] = strip_extra_content(params.messages)
     body["stream"] = bool(params.stream)
 
+    # Mistral names the sampling seed random_seed.
+    if "seed" in body:
+        body["random_seed"] = body.pop("seed")
+
     # Mistral names the output limit max_tokens and does not accept max_completion_tokens.
     if params.max_tokens is None and params.max_completion_tokens is not None:
         body["max_tokens"] = params.max_completion_tokens

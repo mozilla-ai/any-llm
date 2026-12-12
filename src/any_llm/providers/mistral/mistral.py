@@ -107,6 +107,11 @@ class MistralProvider(AnyLLM):
         )
         converted_params["messages"] = _patch_messages(params.messages)
 
+        # Mistral names the sampling seed random_seed; its SDK rejects a seed keyword.
+        seed = converted_params.pop("seed", None)
+        if seed is not None:
+            converted_params["random_seed"] = seed
+
         # Mistral names the output limit max_tokens and does not accept max_completion_tokens.
         converted_params.pop("max_completion_tokens", None)
         max_tokens = resolve_output_token_limit(params)
