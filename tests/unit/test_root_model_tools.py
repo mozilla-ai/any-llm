@@ -1,3 +1,4 @@
+import inspect
 from typing import Any, Generic, TypeVar
 
 import pytest
@@ -187,7 +188,7 @@ def test_root_model_with_older_pydantic_field_cache(
     monkeypatch.setattr(original_field, "annotation", cached_annotation)
     # Its inherited root hint is already a TypeVar; newer versions can retain this name as a string.
     for base in model.__mro__:
-        if base.__dict__.get("__annotations__", {}).get("root") == "RootModelRootType":
+        if inspect.get_annotations(base).get("root") == "RootModelRootType":
             monkeypatch.setattr(
                 base,
                 "__annotations__",
