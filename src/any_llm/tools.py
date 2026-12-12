@@ -5,9 +5,11 @@ from __future__ import annotations
 import dataclasses
 import enum
 import inspect
+import sys
 import types as _types
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
+from copy import copy
 from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, ForwardRef, TypeVar, get_args, get_origin, get_type_hints
 from typing import Annotated as _Annotated
@@ -17,6 +19,7 @@ from typing import Required as _Required
 
 from pydantic import AliasChoices, AliasPath, ConfigDict
 from pydantic import BaseModel as PydanticBaseModel
+from pydantic._internal import _model_construction
 from typing_extensions import ReadOnly as _ReadOnly
 from typing_extensions import is_typeddict as _is_typeddict
 
@@ -105,6 +108,27 @@ def _pydantic_input_name(name: str, field_info: FieldInfo, config: Mapping[str, 
     return name
 
 
+def _resolved_root_annotation(model: type[PydanticBaseModel], field_info: FieldInfo) -> Any:
+    """Resolve older Pydantic's root field annotations without rebuilding the user's model."""
+    metadata = model.__pydantic_generic_metadata__
+    origin = metadata["origin"]
+    parameters = origin.__pydantic_generic_metadata__["parameters"] if origin is not None else ()
+    mapping = dict(zip(parameters, metadata["args"], strict=True))
+    parent_namespace = model.__pydantic_parent_namespace__ or {}
+    # Early Pydantic 2.x saved plain values; later versions wrap weak references.
+    unpack = getattr(_model_construction, "unpack_lenient_weakvaluedict", None)
+    if unpack is not None:
+        parent_namespace = unpack(parent_namespace)
+    namespace: dict[str, Any] = {**vars(sys.modules[model.__module__]), **parent_namespace, model.__name__: model}
+    if origin is not None:
+        namespace[origin.__name__] = origin
+    namespace.update({parameter.__name__: concrete for parameter, concrete in mapping.items()})
+    resolved = copy(field_info)
+    # The earlier Pydantic 2.x API accepts a single namespace as its second positional argument.
+    resolved.apply_typevars_map(mapping, namespace)
+    return resolved.annotation
+
+
 def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
     """Convert Python type annotation to a JSON Schema for a parameter.
 
@@ -128,12 +152,24 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
     - dataclass/Pydantic BaseModel -> object with nested properties inferred from fields;
       Pydantic fields are named the way Pydantic validates them (see _pydantic_input_name), and
       a parametrized generic model (Page[Item]) uses its type arguments
+    - Pydantic RootModel -> schema of its root type, without a wrapping root property
     - A TypedDict, dataclass or model that references itself, directly or through another type,
-      becomes a bare object at the point of recursion
+      becomes a bare object at the point of recursion; a RootModel becomes an unconstrained schema
+      there because its root need not be an object
     """
     unwrapped = get_args(python_type)[0] if get_origin(python_type) is _Annotated else python_type
     # Pydantic leaves this private placeholder where a parametrized generic model refers back to itself.
     if type(unwrapped).__name__ == "PydanticRecursiveRef":
+        # The placeholder carries only a ref. Match its target so a normal model nested inside a
+        # RootModel still stops at an object, while a recursive root can hold any JSON type.
+        for model in _EXPANDING_TYPES.get():
+            if not (inspect.isclass(model) and issubclass(model, PydanticBaseModel) and model.__pydantic_root_model__):
+                continue
+            core_schema = model.__pydantic_core_schema__
+            if core_schema["type"] == "definitions":
+                core_schema = core_schema["schema"]
+            if unwrapped.type_ref in (core_schema.get("ref"), core_schema.get("schema_ref")):
+                return {}
         return {"type": "object"}
     if not _is_typeddict(unwrapped) and not (
         inspect.isclass(unwrapped) and (dataclasses.is_dataclass(unwrapped) or issubclass(unwrapped, PydanticBaseModel))
@@ -141,6 +177,12 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
         return _type_to_json_schema(python_type)
     expanding = _EXPANDING_TYPES.get()
     if unwrapped in expanding:
+        if (
+            inspect.isclass(unwrapped)
+            and issubclass(unwrapped, PydanticBaseModel)
+            and unwrapped.__pydantic_root_model__
+        ):
+            return {}
         return {"type": "object"}
     token = _EXPANDING_TYPES.set(expanding | {unwrapped})
     try:
@@ -270,12 +312,18 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         pd_properties: dict[str, Any] = {}
         pd_required: list[str] = []
         for name, field_info in model_fields.items():
-            schema_name = _pydantic_input_name(name, field_info, python_type.model_config)
             field_type = model_type_hints.get(name, Any)
             # The hints of a parametrized generic model still name its type variables; Pydantic holds the
             # substituted type on the field. A forward reference it has not resolved is only resolved in the hints.
             if _names_type_variable(field_type) and not _has_forward_reference(field_info.annotation):
                 field_type = field_info.annotation
+            if python_type.__pydantic_root_model__:
+                if _has_forward_reference(field_info.annotation):
+                    resolved = _resolved_root_annotation(python_type, field_info)
+                    if not _has_forward_reference(resolved):
+                        field_type = resolved
+                return _python_type_to_json_schema(field_type)
+            schema_name = _pydantic_input_name(name, field_info, python_type.model_config)
             pd_properties[schema_name] = _python_type_to_json_schema(field_type)
             is_required = getattr(field_info, "is_required", None)
             if callable(is_required) and is_required():
@@ -288,7 +336,7 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
     if origin in (list, Sequence, set, frozenset):
         item_type = args[0] if args else Any
         item_schema = _python_type_to_json_schema(item_type)
-        schema_arr: dict[str, Any] = {"type": "array", "items": item_schema or {"type": "string"}}
+        schema_arr: dict[str, Any] = {"type": "array", "items": item_schema}
         if origin in (set, frozenset):
             schema_arr["uniqueItems"] = True
         return schema_arr
@@ -308,7 +356,7 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
     if origin in (dict, Mapping):
         value_type = args[1] if len(args) >= 2 else Any
         value_schema = _python_type_to_json_schema(value_type)
-        return {"type": "object", "additionalProperties": value_schema or {"type": "string"}}
+        return {"type": "object", "additionalProperties": value_schema}
 
     typing_union = getattr(__import__("typing"), "Union", None)
     if origin in (typing_union, _types.UnionType):
