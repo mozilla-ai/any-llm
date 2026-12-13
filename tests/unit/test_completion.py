@@ -592,7 +592,7 @@ async def test_provider_factory_can_create_all_supported_providers() -> None:
         if provider_name == "vertexai":
             kwargs["project"] = "test-project"
             kwargs["location"] = "test-location"
-        if provider_name == "vertexaianthropic":
+        if provider_name in ("vertexaianthropic", "vertexaimeta"):
             kwargs["project_id"] = "test-project"
         if provider_name == "sagemaker":
             continue

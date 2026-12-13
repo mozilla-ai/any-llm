@@ -310,6 +310,9 @@ class BaseOpenAIProvider(AnyLLM):
     async def _acompletion(
         self, params: CompletionParams, **kwargs: Any
     ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
+        if not self.SUPPORTS_COMPLETION:
+            msg = "Provider doesn't support completion."
+            raise NotImplementedError(msg)
         if params.reasoning_effort == "auto":
             params.reasoning_effort = self._DEFAULT_REASONING_EFFORT
         # An OpenAI-compatible base URL may be Gemini's, which needs its thought signatures back.
