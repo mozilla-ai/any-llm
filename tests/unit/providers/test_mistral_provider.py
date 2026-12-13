@@ -2023,3 +2023,56 @@ async def test_speech_rejects_instructions_and_speed(field: str, value: Any) -> 
             )
 
     complete.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding_format", ["float", "base64"])
+async def test_aembedding_handles_encoding_format(encoding_format: str) -> None:
+    import httpx
+    from mistralai.client import Mistral
+
+    from any_llm.providers.mistral.mistral import MistralProvider
+    from any_llm.utils.embedding import _encode_vector
+
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        vector = [0.25, -0.5]
+        embedding = _encode_vector(vector) if body.get("encoding_format") == "base64" else vector
+        return httpx.Response(
+            200,
+            json={
+                "id": "embd-1",
+                "object": "list",
+                "model": "mistral-embed",
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                "data": [{"object": "embedding", "embedding": embedding, "index": 0}],
+            },
+        )
+
+    provider = MistralProvider(api_key="test-api-key")
+    provider.client = Mistral(
+        api_key="test-api-key", async_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+
+    result = await provider.aembedding(model="mistral-embed", inputs="a", encoding_format=encoding_format)
+
+    assert "encoding_format" not in sent[0]
+    expected: list[float] | str = [0.25, -0.5] if encoding_format == "float" else _encode_vector([0.25, -0.5])
+    assert result.data[0].embedding == expected
+
+
+@pytest.mark.asyncio
+async def test_aembedding_rejects_unknown_encoding_format() -> None:
+    from any_llm.providers.mistral.mistral import MistralProvider
+
+    provider = MistralProvider(api_key="test-api-key")
+    provider.client = Mock()
+    provider.client.embeddings.create_async = AsyncMock()
+
+    with pytest.raises(UnsupportedParameterError, match="encoding_format='bogus'"):
+        await provider.aembedding(model="mistral-embed", inputs="a", encoding_format="bogus")
+
+    provider.client.embeddings.create_async.assert_not_called()
