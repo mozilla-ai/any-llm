@@ -264,6 +264,48 @@ async def test_acompletion_replays_message_object_with_tool_call_extra_content()
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_name", ["anthropic", "mistral"])
+async def test_acompletion_replays_message_object_with_its_reasoning(provider_name: str) -> None:
+    """A returned message appended to the history keeps its reasoning for a provider that rebuilds thinking from it."""
+    provider = AnyLLM.create(provider_name, api_key="test-key")
+    with patch.object(provider, "_acompletion", new=AsyncMock(return_value=Mock(spec=ChatCompletion))) as mock_ac:
+        await provider.acompletion(
+            model="model",
+            messages=[{"role": "user", "content": "Weather in Paris?"}, _signed_tool_call_message()],
+        )
+
+    params = mock_ac.call_args.args[0]
+    assert params.messages[1]["reasoning"] == "thinking"
+
+
+def test_anthropic_replays_thinking_text_of_message_object() -> None:
+    """The thinking block rebuilt from a replayed message object carries the text Claude returned, not ''."""
+    from any_llm.providers.anthropic.utils import _convert_messages_for_anthropic
+
+    message = ChatCompletionMessage(
+        role="assistant",
+        content=None,
+        reasoning=Reasoning(content="Let me check the weather tool."),
+        extra_content={"anthropic": {"signature": "sig-12345"}},
+        tool_calls=[
+            ChatCompletionMessageFunctionToolCall(
+                id="toolu_1", type="function", function=Function(name="get_weather", arguments='{"city": "Paris"}')
+            )
+        ],
+    )
+    provider = AnyLLM.create("anthropic", api_key="test-key")
+    with patch.object(provider, "_acompletion", new=AsyncMock(return_value=Mock(spec=ChatCompletion))) as mock_ac:
+        provider.completion(model="claude-sonnet-4-6", messages=[{"role": "user", "content": "Weather?"}, message])
+
+    _, converted = _convert_messages_for_anthropic(mock_ac.call_args.args[0].messages)
+    assert converted[1]["content"][0] == {
+        "type": "thinking",
+        "thinking": "Let me check the weather tool.",
+        "signature": "sig-12345",
+    }
+
+
 def test_chat_completion_message_tool_calls_validate_from_dicts() -> None:
     """Dicts still resolve by type: function → any-llm's extended type, custom → OpenAI's, no type → rejected."""
     message = ChatCompletionMessage.model_validate(

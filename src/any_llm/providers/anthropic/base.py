@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from typing_extensions import override
 
@@ -238,6 +238,9 @@ class BaseAnthropicProvider(AnyLLM, ABC):
     SUPPORTS_LIST_MODELS = False
     SUPPORTS_BATCH = True
     SUPPORTS_RERANK = False
+
+    # A thinking block is replayed with its text, which Anthropic rejects as modified when emptied.
+    _REPLAYS_MESSAGE_REASONING: ClassVar[bool] = True
     SUPPORTS_MESSAGES_NATIVE = True
     SUPPORTS_MESSAGES_STRUCTURED_OUTPUT_STREAMING = True
 

@@ -4,7 +4,7 @@ import asyncio
 import base64
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pydantic import BaseModel
 from typing_extensions import override
@@ -85,6 +85,9 @@ class MistralProvider(AnyLLM):
     SUPPORTS_BATCH = True
     SUPPORTS_RERANK = False
     SUPPORTS_AUDIO_SPEECH = True
+
+    # _patch_messages folds a replayed reasoning trace back into a thinking chunk.
+    _REPLAYS_MESSAGE_REASONING: ClassVar[bool] = True
 
     # The Mistral SDK names its per-request timeout `timeout_ms`, so the seconds-based value is
     # translated in _convert_completion_params.
