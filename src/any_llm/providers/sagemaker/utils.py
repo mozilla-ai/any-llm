@@ -243,8 +243,11 @@ def _create_openai_chunk_from_sagemaker_chunk(event: dict[str, Any], model: str)
     if payload.get("is_finished") and finish_reason is None:
         finish_reason = "stop"
 
-    delta = ChoiceDelta(content=content, role="assistant", tool_calls=tool_calls)
-    choice = ChunkChoice(delta=delta, finish_reason=finish_reason, index=0)
+    choices: list[ChunkChoice] = []
+    # An OpenAI-compatible container sends its usage in a final chunk with no choices; keep it that way.
+    if payload.get("choices") != []:
+        delta = ChoiceDelta(content=content, role="assistant", tool_calls=tool_calls)
+        choices.append(ChunkChoice(delta=delta, finish_reason=finish_reason, index=0))
 
     usage: CompletionUsage | None = None
     if usage_data := payload.get("usage"):
@@ -256,7 +259,7 @@ def _create_openai_chunk_from_sagemaker_chunk(event: dict[str, Any], model: str)
 
     return ChatCompletionChunk(
         id=payload.get("id") or f"chatcmpl-{int(time())}",
-        choices=[choice],
+        choices=choices,
         model=model,
         created=payload.get("created") or int(time()),
         object="chat.completion.chunk",
