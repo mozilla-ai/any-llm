@@ -1,11 +1,13 @@
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from any_llm.types.completion import ChatCompletion, CompletionParams, CompletionUsage
+from any_llm.exceptions import ProviderError
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CompletionUsage
 
 
 @contextmanager
@@ -124,6 +126,8 @@ async def test_tool_call_response_reports_tool_calls_finish_reason(xai_finish_re
         ("REASON_STOP", "stop"),
         ("REASON_MAX_LEN", "length"),
         ("REASON_TOOL_CALLS", "tool_calls"),
+        # Terminal without an OpenAI counterpart: it must not look like a stream cut short.
+        ("REASON_TIME_LIMIT", "stop"),
     ],
 )
 def test_stream_chunk_finish_reason_is_mapped(xai_finish_reason_name: str, expected: str | None) -> None:
@@ -661,3 +665,61 @@ def test_client_outside_async_code_raises_a_clear_error() -> None:
 
     with pytest.raises(RuntimeError, match="bound to the running event loop"):
         _ = provider.client
+
+
+def _stream_chunk(finish_reason: str | None, *, choices: bool = True) -> ChatCompletionChunk:
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "m",
+            "choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": finish_reason}] if choices else [],
+        }
+    )
+
+
+async def _xai_completion_stream(chunks: list[ChatCompletionChunk]) -> AsyncIterator[ChatCompletionChunk]:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    async def mock_stream() -> AsyncIterator[tuple[Any, ChatCompletionChunk]]:
+        for chunk in chunks:
+            yield (MagicMock(), chunk)
+
+    with patch("any_llm.providers.xai.xai.XaiAsyncClient") as mock_xai:
+        mock_chat = MagicMock()
+        mock_chat.stream = MagicMock(return_value=mock_stream())
+        mock_xai.return_value.chat.create = MagicMock(return_value=mock_chat)
+
+        provider = XaiProvider(api_key="test-api-key")
+
+        with patch.object(XaiProvider, "_convert_completion_chunk_response", side_effect=lambda chunk, **kw: chunk):
+            result = await provider.acompletion(model="m", messages=[{"role": "user", "content": "Hi"}], stream=True)
+            assert isinstance(result, AsyncIterator)
+            async for chunk in result:
+                yield chunk
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
+    chunks = [_stream_chunk(None), _stream_chunk(None)]
+    stream = _xai_completion_stream(chunks)
+    assert [await anext(stream), await anext(stream)] == chunks
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]") as exc_info:
+        await anext(stream)
+    assert exc_info.value.provider_name == "xai"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [_stream_chunk(None), _stream_chunk("stop")],
+        [_stream_chunk("stop"), _stream_chunk(None)],
+        [_stream_chunk("stop"), _stream_chunk(None, choices=False)],
+        [],
+    ],
+    ids=["finished", "choice-repeated-after-finish", "trailing-usage-only", "empty"],
+)
+async def test_stream_ends_normally(chunks: list[ChatCompletionChunk]) -> None:
+    assert [chunk async for chunk in _xai_completion_stream(chunks)] == chunks
