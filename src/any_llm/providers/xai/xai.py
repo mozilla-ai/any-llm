@@ -96,6 +96,9 @@ class XaiProvider(AnyLLM):
         )
         if converted_params.get("reasoning_effort") in ("auto", "none"):
             converted_params.pop("reasoning_effort")
+        # The SDK takes `stop` as a sequence of strings, so a bare string would become one stop per character.
+        if isinstance(converted_params.get("stop"), str):
+            converted_params["stop"] = [converted_params["stop"]]
         converted_params.update(kwargs)
 
         return converted_params

@@ -28,6 +28,21 @@ def mock_xai_provider():  # type: ignore[no-untyped-def]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("stop", "expected"), [("END", ["END"]), (["END", "STOP"], ["END", "STOP"])])
+async def test_stop_is_sent_as_a_list(stop: str | list[str], expected: list[str]) -> None:
+    """The SDK reads `stop` as a sequence of strings, so a bare "END" would become the stops "E", "N" and "D"."""
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+        await provider._acompletion(
+            CompletionParams(model_id="model", messages=[{"role": "user", "content": "Hello"}], stop=stop)
+        )
+
+    assert mock_xai.return_value.chat.create.call_args.kwargs["stop"] == expected
+
+
+@pytest.mark.asyncio
 async def test_response_function_call_id_is_preserved() -> None:
     from any_llm.providers.xai.xai import XaiProvider
 
