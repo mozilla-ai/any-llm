@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from typing_extensions import override
 
@@ -240,6 +240,9 @@ class BaseAnthropicProvider(AnyLLM, ABC):
     SUPPORTS_RERANK = False
     SUPPORTS_MESSAGES_NATIVE = True
     SUPPORTS_MESSAGES_STRUCTURED_OUTPUT_STREAMING = True
+
+    # A thinking block is replayed with its text, which Anthropic rejects as modified when emptied.
+    _REPLAYS_MESSAGE_REASONING: ClassVar[bool] = True
 
     # The Anthropic SDK accepts a per-request `timeout` on messages.create, so it forwards unchanged.
     TIMEOUT_SUPPORT = "native"

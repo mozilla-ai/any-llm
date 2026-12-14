@@ -216,6 +216,12 @@ class AnyLLM(FilesMixin, ABC):
     _READS_CACHE_CONTROL_SIDE_CHANNEL: ClassVar[bool] = False
     """Whether the Messages bridge should pass ``cache_control`` breakpoints in ``extra_content``."""
 
+    _REPLAYS_MESSAGE_REASONING: ClassVar[bool] = False
+    """Whether the provider rebuilds its thinking blocks from a replayed message's ``reasoning``.
+
+    A ``ChatCompletionMessage`` in ``messages`` is dumped without ``reasoning`` for every other
+    provider, since it is not an OpenAI message field."""
+
     TIMEOUT_SUPPORT: Literal["unsupported", "native", "mapped"] = "unsupported"
     """How the provider honors a per-request ``timeout`` (in seconds).
 
@@ -996,8 +1002,10 @@ class AnyLLM(FilesMixin, ABC):
         processed_messages: list[dict[str, Any]] = []
         for message in messages:
             if isinstance(message, ChatCompletionMessage):
-                # Dump the message but exclude the extra field that we extend from OpenAI Spec
-                processed_messages.append(message.model_dump(exclude_none=True, exclude={"reasoning"}))
+                # Dump the message but exclude the extra field that we extend from OpenAI Spec,
+                # unless the provider turns it back into the thinking block it must be sent.
+                exclude = set() if self._REPLAYS_MESSAGE_REASONING else {"reasoning"}
+                processed_messages.append(message.model_dump(exclude_none=True, exclude=exclude))
             else:
                 processed_messages.append(message)
 
