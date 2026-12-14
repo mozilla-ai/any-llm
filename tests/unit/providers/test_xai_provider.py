@@ -806,3 +806,17 @@ def test_no_api_base_leaves_api_host_unset(monkeypatch: pytest.MonkeyPatch) -> N
         asyncio.run(_use())
 
     assert "api_host" not in mock_xai.call_args.kwargs
+
+
+def test_api_base_without_a_host_leaves_api_host_unset() -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base="/v1")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert "api_host" not in mock_xai.call_args.kwargs
