@@ -386,3 +386,23 @@ async def test_acompletion_stream_reads_events_off_the_event_loop() -> None:
     assert read_threads
     assert loop_thread not in read_threads
     assert ticks >= 5
+
+
+@pytest.mark.asyncio
+async def test_aembedding_invokes_the_endpoint_off_the_event_loop() -> None:
+    loop_thread = threading.get_ident()
+    call_threads: list[int] = []
+
+    def invoke_endpoint(**_: Any) -> dict[str, Any]:
+        call_threads.append(threading.get_ident())
+        return {"Body": Mock(read=Mock(return_value=json.dumps({"embedding": [0.25, -0.5]})))}
+
+    with patch.object(SagemakerProvider, "_verify_and_set_api_key", return_value=None), patch("boto3.client"):
+        provider = SagemakerProvider()
+    provider.client.invoke_endpoint.side_effect = invoke_endpoint
+
+    response = await provider._aembedding("my-endpoint", "hi")
+
+    assert response.data[0].embedding == [0.25, -0.5]
+    assert call_threads
+    assert loop_thread not in call_threads
