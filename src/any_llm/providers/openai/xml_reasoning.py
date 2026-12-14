@@ -12,7 +12,7 @@ from openai.types.chat.chat_completion import ChatCompletion as OpenAIChatComple
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk as OpenAIChatCompletionChunk
 from typing_extensions import override
 
-from any_llm.providers.openai.base import BaseOpenAIProvider, OpenAIChunkStream
+from any_llm.providers.openai.base import BaseOpenAIProvider
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, Reasoning
 from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.reasoning import process_streaming_reasoning_chunks
@@ -137,7 +137,8 @@ class XMLReasoningOpenAIProvider(BaseOpenAIProvider):
         self, response: OpenAIChatCompletion | AsyncStream[OpenAIChatCompletionChunk]
     ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
         """Convert completion response with XML reasoning extraction for streaming."""
-        if isinstance(response, OpenAIChatCompletion):
-            return self._convert_completion_response(response)
+        converted = super()._convert_completion_response_async(response)
+        if isinstance(converted, ChatCompletion):
+            return converted
 
-        return wrap_chunks_with_xml_reasoning(OpenAIChunkStream(response, self._convert_completion_chunk_response))
+        return wrap_chunks_with_xml_reasoning(converted)

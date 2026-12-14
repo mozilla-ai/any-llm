@@ -44,6 +44,7 @@ from typing_extensions import override
 
 from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
 from any_llm.providers.azureopenai.azureopenai import AzureopenaiProvider
+from any_llm.providers.github.github import GithubProvider
 from any_llm.providers.openai.base import BaseOpenAIProvider, OpenAIChunkStream
 from any_llm.providers.openai.messages_responses import (
     ResponsesStreamingState,
@@ -2135,3 +2136,58 @@ async def test_amessages_tools_and_thinking_rejects_safeguards() -> None:
                     safeguards=[{"type": "dangerous_tool_use"}],
                 )
         mock_aresponses.assert_not_awaited()
+
+
+def _plain_text_transport(body: str, content_type: str) -> httpx.MockTransport:
+    return httpx.MockTransport(
+        lambda _: httpx.Response(200, headers={"content-type": content_type}, content=body.encode())
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_cls", [OpenaiProvider, GithubProvider, SambanovaProvider], ids=["openai", "github", "sambanova"]
+)
+@pytest.mark.parametrize("content_type", ["text/plain", "text/html; charset=utf-8"])
+async def test_non_json_completion_body_raises_provider_error(
+    provider_cls: type[BaseOpenAIProvider], content_type: str
+) -> None:
+    """A 200 the SDK cannot read as JSON reaches the base layer as the body text, not a completion."""
+    transport = _plain_text_transport("<html>maintenance window</html>", content_type)
+    provider = provider_cls(api_key="key", http_client=httpx.AsyncClient(transport=transport))
+    try:
+        with pytest.raises(ProviderError, match="where a chat completion or stream was expected") as raised:
+            await provider.acompletion(model="openai/gpt-4o-mini", messages=[{"role": "user", "content": "Hi"}])
+    finally:
+        await provider.client.close()
+
+    assert raised.value.provider_name == provider_cls.PROVIDER_NAME
+    assert content_type not in str(raised.value)
+    assert "maintenance window" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_json_completion_body_still_converts() -> None:
+    """The malformed-body guard leaves an ordinary non-streaming completion alone."""
+    body = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "openai/gpt-4o-mini",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hi there"}}],
+    }
+    provider = OpenaiProvider(
+        api_key="key",
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, headers={"content-type": "application/json"}, json=body)
+            )
+        ),
+    )
+    try:
+        completion = await provider.acompletion(model="gpt-4o-mini", messages=[{"role": "user", "content": "Hi"}])
+    finally:
+        await provider.client.close()
+
+    assert isinstance(completion, ChatCompletion)
+    assert completion.choices[0].message.content == "Hi there"
