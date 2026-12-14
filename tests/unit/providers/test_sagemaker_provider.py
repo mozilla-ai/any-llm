@@ -325,3 +325,18 @@ def test_stream_skips_a_record_that_is_not_valid_utf8() -> None:
 @pytest.mark.parametrize("payload", [b"not json", b"[1, 2]", b"data: [DONE]"])
 def test_chunk_conversion_ignores_payloads_that_are_not_json_objects(payload: bytes) -> None:
     assert _create_openai_chunk_from_sagemaker_chunk({"PayloadPart": {"Bytes": payload}}, model="model-id") is None
+
+
+@pytest.mark.parametrize("body", [[[0.25, -0.5]], [0.25, -0.5]])
+def test_embedding_reads_a_bare_list_response(body: list[Any]) -> None:
+    """Text Embeddings Inference answers `/invocations` with `[[...]]`, one vector per input."""
+    mock_client = Mock()
+    mock_client.invoke_endpoint.return_value = {"Body": Mock(read=Mock(return_value=json.dumps(body)))}
+
+    with patch("any_llm.providers.sagemaker.sagemaker.boto3") as mock_boto3:
+        mock_boto3.client.return_value = mock_client
+        provider = SagemakerProvider()
+        response = provider._embedding("my-endpoint", ["hi", "hello there"])
+
+    assert [entry.embedding for entry in response.data] == [[0.25, -0.5], [0.25, -0.5]]
+    assert response.usage.prompt_tokens == 3
