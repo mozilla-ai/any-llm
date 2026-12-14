@@ -113,6 +113,13 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         supports_moderation=True,
         supports_list_models=False,
     ),
+    "doubleword": OpenAICompatibleProviderConfig(
+        name="doubleword",
+        api_base="https://api.doubleword.ai/v1",
+        env_api_key_name="DOUBLEWORD_API_KEY",
+        env_api_base_name="DOUBLEWORD_API_BASE",
+        provider_documentation_url="https://docs.doubleword.ai/inference-api/realtime-inference",
+    ),
     "kenari": OpenAICompatibleProviderConfig(
         name="kenari",
         api_base="https://kenari.id/v1",
