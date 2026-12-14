@@ -37,6 +37,7 @@ try:
         _convert_params,
         _convert_response,
         _create_openai_chunk_from_anthropic_chunk,
+        _StreamBlockState,
     )
 except ImportError as e:
     MISSING_PACKAGES_ERROR = e
@@ -277,7 +278,8 @@ class BaseAnthropicProvider(AnyLLM, ABC):
     ) -> ChatCompletionChunk:
         """Convert Anthropic streaming chunk to OpenAI ChatCompletionChunk format."""
         model_id = kwargs.get("model_id", "unknown")
-        return _create_openai_chunk_from_anthropic_chunk(response, model_id)
+        open_blocks: dict[int, _StreamBlockState] | None = kwargs.get("open_blocks")
+        return _create_openai_chunk_from_anthropic_chunk(response, model_id, open_blocks)
 
     @staticmethod
     @override
@@ -307,11 +309,16 @@ class BaseAnthropicProvider(AnyLLM, ABC):
         without it is a cut-off response. Chunks already received are yielded first.
         """
         received_message_stop = False
+        open_blocks: dict[int, _StreamBlockState] = {}
         async with self.client.messages.stream(**kwargs) as anthropic_stream:
             async for event in anthropic_stream:
                 if event.type == "message_stop":
                     received_message_stop = True
-                yield self._convert_completion_chunk_response(event, model_id=kwargs.get("model", "unknown"))
+                yield self._convert_completion_chunk_response(
+                    event,
+                    model_id=kwargs.get("model", "unknown"),
+                    open_blocks=open_blocks,
+                )
 
         if not received_message_stop:
             msg = "Completion stream ended before Anthropic sent message_stop."
