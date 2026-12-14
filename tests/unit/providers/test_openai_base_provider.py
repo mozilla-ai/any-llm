@@ -2167,7 +2167,8 @@ async def test_non_json_completion_body_raises_provider_error(
 
 
 @pytest.mark.asyncio
-async def test_json_completion_body_still_converts() -> None:
+@pytest.mark.parametrize("provider_cls", [OpenaiProvider, SambanovaProvider], ids=["openai", "sambanova"])
+async def test_json_completion_body_still_converts(provider_cls: type[BaseOpenAIProvider]) -> None:
     """The malformed-body guard leaves an ordinary non-streaming completion alone."""
     body = {
         "id": "chatcmpl-test",
@@ -2176,7 +2177,7 @@ async def test_json_completion_body_still_converts() -> None:
         "model": "openai/gpt-4o-mini",
         "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hi there"}}],
     }
-    provider = OpenaiProvider(
+    provider = provider_cls(
         api_key="key",
         http_client=httpx.AsyncClient(
             transport=httpx.MockTransport(
