@@ -114,13 +114,13 @@ def _convert_xai_chunk_to_anyllm_chunk(chunk: XaiChunk) -> ChatCompletionChunk:
         delta = ChoiceDelta(content=choice.content, role=openai_role, reasoning=reasoning)
         delta.tool_calls = delta_tool_calls
 
-        choices.append(
-            ChunkChoice(
-                index=i,
-                delta=delta,
-                finish_reason=_FINISH_REASON_MAP.get(choice.finish_reason),
-            )
-        )
+        finish_reason = _FINISH_REASON_MAP.get(choice.finish_reason)
+        # REASON_TIME_LIMIT ends the stream, so it needs a terminal value; "stop" matches the
+        # non-streaming fallback.
+        if finish_reason is None and choice.finish_reason == xai_sample_pb2.REASON_TIME_LIMIT:
+            finish_reason = "stop"
+
+        choices.append(ChunkChoice(index=i, delta=delta, finish_reason=finish_reason))
 
     return ChatCompletionChunk(
         id=chunk.proto.id,

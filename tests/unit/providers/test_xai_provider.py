@@ -126,6 +126,8 @@ async def test_tool_call_response_reports_tool_calls_finish_reason(xai_finish_re
         ("REASON_STOP", "stop"),
         ("REASON_MAX_LEN", "length"),
         ("REASON_TOOL_CALLS", "tool_calls"),
+        # Terminal without an OpenAI counterpart: it must not look like a stream cut short.
+        ("REASON_TIME_LIMIT", "stop"),
     ],
 )
 def test_stream_chunk_finish_reason_is_mapped(xai_finish_reason_name: str, expected: str | None) -> None:
@@ -663,11 +665,6 @@ def test_client_outside_async_code_raises_a_clear_error() -> None:
 
     with pytest.raises(RuntimeError, match="bound to the running event loop"):
         _ = provider.client
-
-
-# ---------------------------------------------------------------------------
-# Incomplete stream detection
-# ---------------------------------------------------------------------------
 
 
 def _stream_chunk(finish_reason: str | None, *, choices: bool = True) -> ChatCompletionChunk:
