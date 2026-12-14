@@ -169,9 +169,8 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
             if not (inspect.isclass(model) and issubclass(model, PydanticBaseModel) and model.__pydantic_root_model__):
                 continue
             core_schema = model.__pydantic_core_schema__
-            if core_schema["type"] == "definitions":
-                core_schema = core_schema["schema"]
-            if unwrapped.type_ref in (core_schema.get("ref"), core_schema.get("schema_ref")):
+            target = core_schema["schema"] if core_schema["type"] == "definitions" else core_schema
+            if unwrapped.type_ref in (target.get("ref"), target.get("schema_ref")):
                 return {}
         return {"type": "object"}
     if not _is_typeddict(unwrapped) and not (

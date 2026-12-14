@@ -282,3 +282,14 @@ def test_root_model_from_an_unregistered_module_resolves_its_local_names(monkeyp
         "properties": {"name": {"type": "string"}},
         "required": ["name"],
     }
+
+
+def test_root_model_with_an_unresolvable_cached_annotation_keeps_its_type_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool = _tool(Tree)
+    _set_older_root_cache(monkeypatch, Tree, list["MissingTreeNode"])  # type: ignore[name-defined]  # noqa: F821
+
+    parameter = callable_to_tool(tool)["function"]["parameters"]["properties"]["value"]
+
+    assert parameter == {"type": "string", "description": "Parameter value of type Tree"}
