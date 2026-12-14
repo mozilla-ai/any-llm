@@ -203,10 +203,11 @@ PROVIDER_TEST_CONFIGS: dict[LLMProvider, ProviderTestConfig] = {
         embedding_model="gpt-oss:20b",
     ),
     LLMProvider.OPENAI: ProviderTestConfig(
-        completion_model="gpt-5-nano",
-        reasoning_model="gpt-5-nano",
-        # Slightly more powerful so that it doesn't get caught in a loop of logic
-        image_model="gpt-5-mini",
+        # Mini supports Chat Completions tools without overriding the default reasoning effort.
+        completion_model="gpt-5.4-mini",
+        # Luna reasons by default; Mini requires an explicit effort to enable reasoning.
+        reasoning_model="gpt-6-luna",
+        image_model="gpt-5.4-mini",
         embedding_model="text-embedding-ada-002",
         client_config={"timeout": 10},
     ),
