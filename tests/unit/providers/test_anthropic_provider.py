@@ -2474,7 +2474,7 @@ def test_convert_tool_spec_preserves_mixed_tool_order_and_options() -> None:
 @pytest.mark.parametrize(
     "tool",
     [
-        {"type": "custom", "custom": {"name": "freeform"}},
+        {"type": "custom", "name": "native_tool", "input_schema": {"type": "object"}},
         {"type": "web_search"},
         {"type": "web_search_unknown_version", "name": "web_search", "future_option": {"enabled": True}},
         {"type": "bash_20250124", "name": "bash"},
@@ -2489,6 +2489,35 @@ def test_convert_tool_spec_passes_unknown_tools_through_for_api_validation(tool:
 
     assert converted == [tool]
     assert converted[0] is not tool
+
+
+@pytest.mark.parametrize("provider_name", ["anthropic", "azureanthropic", "vertexaianthropic"])
+@pytest.mark.parametrize("custom", [{"name": "freeform"}, {}, None])
+def test_convert_tool_spec_rejects_openai_custom_tools(provider_name: str, custom: Any) -> None:
+    with pytest.raises(UnsupportedParameterError, match="OpenAI custom tools") as exc_info:
+        _convert_tool_spec([{"type": "custom", "custom": custom}], provider_name=provider_name)
+
+    assert exc_info.value.provider_name == provider_name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completion_rejects_openai_custom_tools_before_sdk_call(stream: bool) -> None:
+    with mock_anthropic_provider() as mock_anthropic:
+        provider = AnthropicProvider(api_key="test-api-key")
+        with (
+            patch.object(provider, "_stream_completion_async") as stream_completion,
+            pytest.raises(UnsupportedParameterError, match="OpenAI custom tools"),
+        ):
+            await provider.acompletion(
+                model="model-id",
+                messages=[{"role": "user", "content": "Hello"}],
+                tools=[{"type": "custom", "custom": {"name": "freeform"}}],
+                stream=stream,
+            )
+
+        mock_anthropic.return_value.messages.create.assert_not_called()
+        stream_completion.assert_not_called()
 
 
 def test_convert_tool_spec_empty_tools() -> None:

@@ -608,10 +608,17 @@ def _convert_response(response: Message) -> ChatCompletion:
     )
 
 
-def _convert_tool_spec(openai_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _convert_tool_spec(openai_tools: list[dict[str, Any]], *, provider_name: str = "anthropic") -> list[dict[str, Any]]:
     """Convert OpenAI function tools and pass other declarations through for Anthropic to validate."""
     anthropic_tools = []
     for tool in openai_tools:
+        if tool.get("type") == "custom" and "custom" in tool:
+            msg = "OpenAI custom tools"
+            raise UnsupportedParameterError(
+                msg,
+                provider_name,
+                "Use an OpenAI function tool or an Anthropic native tool declaration instead.",
+            )
         if tool.get("type") != "function":
             anthropic_tools.append(tool.copy())
             continue
@@ -792,7 +799,7 @@ def _convert_params(params: CompletionParams, **kwargs: Any) -> dict[str, Any]:
         params.max_tokens = DEFAULT_MAX_TOKENS
 
     if params.tools:
-        params.tools = _convert_tool_spec(params.tools)
+        params.tools = _convert_tool_spec(params.tools, provider_name=provider_name)
 
     if params.tool_choice is not None or params.parallel_tool_calls is not None:
         params.tool_choice = _convert_tool_choice(params)
