@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -11,7 +12,7 @@ import pytest
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.sagemaker.sagemaker import SagemakerProvider
 from any_llm.providers.sagemaker.utils import _convert_params, _create_openai_chunk_from_sagemaker_chunk
-from any_llm.types.completion import CompletionParams
+from any_llm.types.completion import ChatCompletion, CompletionParams
 
 
 def test_per_request_timeout_is_declared_unsupported() -> None:
@@ -374,9 +375,12 @@ async def test_acompletion_stream_reads_events_off_the_event_loop() -> None:
     result = await provider._acompletion(
         CompletionParams(model_id="model-id", messages=[{"role": "user", "content": "hi"}], stream=True)
     )
+    assert not isinstance(result, ChatCompletion)
     ticks = 0
-    chunks = [chunk async for chunk in result]  # type: ignore[union-attr]
+    chunks = [chunk async for chunk in result]
     ticker_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await ticker_task
 
     assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == "Good day"
     assert read_threads
