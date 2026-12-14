@@ -1,4 +1,9 @@
+import asyncio
+import contextlib
 import json
+import threading
+import time
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -7,7 +12,7 @@ import pytest
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.sagemaker.sagemaker import SagemakerProvider
 from any_llm.providers.sagemaker.utils import _convert_params, _create_openai_chunk_from_sagemaker_chunk
-from any_llm.types.completion import CompletionParams
+from any_llm.types.completion import ChatCompletion, CompletionParams
 
 
 def test_per_request_timeout_is_declared_unsupported() -> None:
@@ -340,3 +345,64 @@ def test_embedding_reads_a_bare_list_response(body: list[Any]) -> None:
 
     assert [entry.embedding for entry in response.data] == [[0.25, -0.5], [0.25, -0.5]]
     assert response.usage.prompt_tokens == 3
+
+
+@pytest.mark.asyncio
+async def test_acompletion_stream_reads_events_off_the_event_loop() -> None:
+    loop_thread = threading.get_ident()
+    read_threads: list[int] = []
+
+    def blocking_events() -> Iterator[dict[str, Any]]:
+        for text in ("Good", " day"):
+            read_threads.append(threading.get_ident())
+            time.sleep(0.1)
+            payload = {"choices": [{"index": 0, "delta": {"content": text}}]}
+            yield {"PayloadPart": {"Bytes": f"data: {json.dumps(payload)}\n\n".encode()}}
+
+    with patch.object(SagemakerProvider, "_verify_and_set_api_key", return_value=None), patch("boto3.client"):
+        provider = SagemakerProvider()
+    provider.client.invoke_endpoint_with_response_stream.return_value = {"Body": blocking_events()}
+
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    ticker_task = asyncio.create_task(ticker())
+    result = await provider._acompletion(
+        CompletionParams(model_id="model-id", messages=[{"role": "user", "content": "hi"}], stream=True)
+    )
+    assert not isinstance(result, ChatCompletion)
+    ticks = 0
+    chunks = [chunk async for chunk in result]
+    ticker_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await ticker_task
+
+    assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == "Good day"
+    assert read_threads
+    assert loop_thread not in read_threads
+    assert ticks >= 5
+
+
+@pytest.mark.asyncio
+async def test_aembedding_invokes_the_endpoint_off_the_event_loop() -> None:
+    loop_thread = threading.get_ident()
+    call_threads: list[int] = []
+
+    def invoke_endpoint(**_: Any) -> dict[str, Any]:
+        call_threads.append(threading.get_ident())
+        return {"Body": Mock(read=Mock(return_value=json.dumps({"embedding": [0.25, -0.5]})))}
+
+    with patch.object(SagemakerProvider, "_verify_and_set_api_key", return_value=None), patch("boto3.client"):
+        provider = SagemakerProvider()
+    provider.client.invoke_endpoint.side_effect = invoke_endpoint
+
+    response = await provider._aembedding("my-endpoint", "hi")
+
+    assert response.data[0].embedding == [0.25, -0.5]
+    assert call_threads
+    assert loop_thread not in call_threads

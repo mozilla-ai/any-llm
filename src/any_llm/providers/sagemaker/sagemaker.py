@@ -132,7 +132,7 @@ class SagemakerProvider(AnyLLM):
         """Create a chat completion using AWS SageMaker."""
         logger.warning("AWS SageMaker client does not support async. Calls made with this method will be blocking.")
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         call_sync_partial: Callable[[], ChatCompletion | Iterator[ChatCompletionChunk]] = functools.partial(
             self._completion, params, **kwargs
@@ -144,7 +144,8 @@ class SagemakerProvider(AnyLLM):
             return result
 
         async def _stream() -> AsyncIterator[ChatCompletionChunk]:
-            for chunk in result:
+            # Each read from the boto3 EventStream blocks on the network, so pull it off the event loop.
+            while (chunk := await asyncio.to_thread(next, result, None)) is not None:
                 yield chunk
 
         return _stream()
@@ -196,7 +197,7 @@ class SagemakerProvider(AnyLLM):
     ) -> CreateEmbeddingResponse:
         logger.warning("AWS SageMaker client does not support async. Calls made with this method will be blocking.")
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         call_sync_partial: Callable[[], CreateEmbeddingResponse] = functools.partial(
             self._embedding, model, inputs, **kwargs
