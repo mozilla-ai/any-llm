@@ -1,6 +1,7 @@
 import base64
 import json
 from inspect import signature
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -12,6 +13,7 @@ from any_llm.providers.mistral.utils import (
     _create_mistral_completion_from_response,
     _create_openai_chunk_from_mistral_chunk,
     _patch_messages,
+    _service_tier_from_usage,
 )
 from any_llm.types.completion import CompletionParams
 
@@ -2023,3 +2025,111 @@ async def test_speech_rejects_instructions_and_speed(field: str, value: Any) -> 
             )
 
     complete.assert_not_called()
+
+
+def test_completion_reports_the_mistral_service_tier() -> None:
+    from mistralai.client.models import ChatCompletionResponse
+
+    response = ChatCompletionResponse.model_validate(
+        {
+            "id": "chatcmpl-tier",
+            "object": "chat.completion",
+            "model": "mistral-small-latest",
+            "created": 1,
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "ok"},
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+                "service_tier": "priority",
+            },
+        }
+    )
+
+    completion = _create_mistral_completion_from_response(response, model="mistral-small-latest")
+
+    assert completion.service_tier == "priority"
+
+
+def test_streaming_reports_the_mistral_service_tier() -> None:
+    from mistralai.client.models import CompletionEvent
+
+    event = CompletionEvent.model_validate(
+        {
+            "data": {
+                "id": "chatcmpl-tier",
+                "object": "chat.completion.chunk",
+                "model": "mistral-small-latest",
+                "created": 1,
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 21,
+                    "completion_tokens": 4,
+                    "total_tokens": 25,
+                    "service_tier": "priority",
+                },
+            }
+        }
+    )
+
+    chunk = _create_openai_chunk_from_mistral_chunk(event)
+
+    assert chunk.service_tier == "priority"
+
+
+@pytest.mark.parametrize("usage_extra", [{}, {"service_tier": None}])
+def test_service_tier_stays_none_when_mistral_omits_it(usage_extra: dict[str, Any]) -> None:
+    from mistralai.client.models import ChatCompletionResponse
+
+    response = ChatCompletionResponse.model_validate(
+        {
+            "id": "chatcmpl-tier",
+            "object": "chat.completion",
+            "model": "mistral-small-latest",
+            "created": 1,
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "ok"},
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, **usage_extra},
+        }
+    )
+
+    assert _create_mistral_completion_from_response(response, model="mistral-small-latest").service_tier is None
+
+
+def test_streaming_service_tier_stays_none_when_mistral_omits_it() -> None:
+    from mistralai.client.models import CompletionEvent
+
+    event = CompletionEvent.model_validate(
+        {
+            "data": {
+                "id": "chatcmpl-tier",
+                "object": "chat.completion.chunk",
+                "model": "mistral-small-latest",
+                "created": 1,
+                "choices": [],
+                "usage": {"prompt_tokens": 21, "completion_tokens": 4, "total_tokens": 25},
+            }
+        }
+    )
+
+    assert _create_openai_chunk_from_mistral_chunk(event).service_tier is None
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [(SimpleNamespace(service_tier="flex"), "flex"), (SimpleNamespace(), None)],
+)
+def test_service_tier_from_a_usage_without_the_typed_field(usage: SimpleNamespace, expected: str | None) -> None:
+    """Older mistralai releases keep `service_tier` as an untyped extra, or lack it entirely."""
+    assert _service_tier_from_usage(cast("Any", usage)) == expected
