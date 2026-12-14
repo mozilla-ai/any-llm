@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
+from any_llm.utils.streaming import raise_on_incomplete_stream
 from any_llm.utils.structured_output import get_json_schema
 
 MISSING_PACKAGES_ERROR = None
@@ -278,7 +279,7 @@ class XaiProvider(AnyLLM):
                 async for _, chunk in stream_iter:
                     yield self._convert_completion_chunk_response(chunk)
 
-            return _stream()
+            return raise_on_incomplete_stream(_stream(), self.PROVIDER_NAME)
 
         if params.response_format is not None and not response_format_pb:
             response, _ = await chat.parse(shape=params.response_format)  # type: ignore[arg-type]
