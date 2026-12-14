@@ -13,6 +13,7 @@ from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.logging import logger
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
 from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
+from any_llm.utils.streaming import raise_on_incomplete_stream
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -147,7 +148,7 @@ class SagemakerProvider(AnyLLM):
             for chunk in result:
                 yield chunk
 
-        return _stream()
+        return raise_on_incomplete_stream(_stream(), self.PROVIDER_NAME)
 
     def _completion(
         self,

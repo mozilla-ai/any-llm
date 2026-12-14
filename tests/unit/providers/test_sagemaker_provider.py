@@ -1,13 +1,14 @@
 import json
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
 
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import ProviderError, UnsupportedParameterError
 from any_llm.providers.sagemaker.sagemaker import SagemakerProvider
 from any_llm.providers.sagemaker.utils import _convert_params, _create_openai_chunk_from_sagemaker_chunk
-from any_llm.types.completion import CompletionParams
+from any_llm.types.completion import ChatCompletionChunk, CompletionParams
 
 
 def test_per_request_timeout_is_declared_unsupported() -> None:
@@ -325,3 +326,48 @@ def test_stream_skips_a_record_that_is_not_valid_utf8() -> None:
 @pytest.mark.parametrize("payload", [b"not json", b"[1, 2]", b"data: [DONE]"])
 def test_chunk_conversion_ignores_payloads_that_are_not_json_objects(payload: bytes) -> None:
     assert _create_openai_chunk_from_sagemaker_chunk({"PayloadPart": {"Bytes": payload}}, model="model-id") is None
+
+
+def _sse_payload(finish_reason: str | None, *, choices: bool = True) -> bytes:
+    obj: dict[str, Any]
+    if choices:
+        obj = {"choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": finish_reason}]}
+    else:
+        obj = {"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+    return f"data: {json.dumps(obj)}\n\n".encode()
+
+
+async def _sagemaker_completion_stream(events: list[bytes]) -> AsyncGenerator[ChatCompletionChunk]:
+    with patch.object(SagemakerProvider, "_verify_and_set_api_key", return_value=None), patch("boto3.client"):
+        provider = SagemakerProvider()
+    provider.client.invoke_endpoint_with_response_stream.return_value = {
+        "Body": [{"PayloadPart": {"Bytes": part}} for part in events]
+    }
+    result = await provider.acompletion(model="model-id", messages=[{"role": "user", "content": "hi"}], stream=True)
+    assert isinstance(result, AsyncIterator)
+    async for chunk in result:
+        yield chunk
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
+    stream = _sagemaker_completion_stream([_sse_payload(None), _sse_payload(None)])
+
+    assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+        await anext(stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "events",
+    [
+        [_sse_payload(None), _sse_payload("stop")],
+        [_sse_payload("stop"), _sse_payload(None)],
+        [_sse_payload("stop"), _sse_payload(None, choices=False)],
+        [],
+    ],
+    ids=["finished", "choice-repeated-after-finish", "trailing-usage-only", "empty"],
+)
+async def test_stream_ends_normally(events: list[bytes]) -> None:
+    assert len([chunk async for chunk in _sagemaker_completion_stream(events)]) == len(events)
