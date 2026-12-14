@@ -257,10 +257,12 @@ PROVIDER_TEST_CONFIGS: dict[LLMProvider, ProviderTestConfig] = {
     # See RERANK_INFRA_NOT_CONFIGURED_IN_CI in tests/integration/test_rerank.py.
     LLMProvider.TOGETHER: ProviderTestConfig(
         completion_model="Qwen/Qwen3.5-9B",
-        # Together removed gpt-oss-20b from serverless on 2026-09-15 (400 "Unable to access
-        # non-serverless model"); the 120b sibling stays serverless and reports reasoning in the
-        # `reasoning` field TogetherProvider reads, including while streaming.
-        reasoning_model="openai/gpt-oss-120b",
+        # Together removed gpt-oss-20b from serverless on 2026-09-15 and gpt-oss-120b on
+        # 2026-12-09, both with the 400 "Unable to access non-serverless model". DeepSeek-V4.1-Flash
+        # is the serverless reasoning model this suite already exercises on Together (see
+        # _CACHING_MODELS and HOSTED_MODELS), it takes reasoning_effort, and TogetherProvider reads
+        # the trace from either the `reasoning` or the `reasoning_content` field.
+        reasoning_model="deepseek-ai/DeepSeek-V4.1-Flash",
         embedding_model="intfloat/multilingual-e5-large-instruct",
         video_model="ByteDance/Seedance-2.0",
         client_config={"timeout": 10},
