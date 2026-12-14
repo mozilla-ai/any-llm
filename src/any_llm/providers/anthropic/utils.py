@@ -33,6 +33,7 @@ from any_llm.types.completion import (
     Function,
     PromptTokensDetails,
     Reasoning,
+    ServerToolUsage,
 )
 from any_llm.types.model import Model
 from any_llm.utils.messages_compat import sampling_params_in_extra_body
@@ -516,6 +517,11 @@ def _convert_usage(usage: Usage) -> CompletionUsage:
         total_tokens=prompt_tokens + usage.output_tokens,
         prompt_tokens_details=details,
         inference_geo=usage.inference_geo,
+        server_tool_use=(
+            ServerToolUsage(web_search_requests=usage.server_tool_use.web_search_requests)
+            if usage.server_tool_use is not None
+            else None
+        ),
     )
 
 

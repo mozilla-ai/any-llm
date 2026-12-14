@@ -23,6 +23,7 @@ from anthropic.types import (
     MessageStartEvent,
     MessageStopEvent,
     RawMessageStreamEvent,
+    ServerToolUsage,
     TextBlock,
     TextDelta,
     Usage,
@@ -1393,6 +1394,56 @@ def test_convert_response_preserves_zero_cache_read_tokens() -> None:
     assert result.usage is not None
     assert result.usage.prompt_tokens_details is not None
     assert result.usage.prompt_tokens_details.cached_tokens == 0
+
+
+def test_convert_response_maps_server_tool_usage() -> None:
+    mock_response = MagicMock()
+    mock_response.id = "msg_search"
+    mock_response.model = "claude-3-haiku"
+    mock_response.stop_reason = "end_turn"
+    mock_response.content = [MagicMock(type="text", text="Found it.")]
+    mock_response.usage = Usage(
+        input_tokens=3,
+        output_tokens=1,
+        server_tool_use=ServerToolUsage(web_search_requests=3, web_fetch_requests=1),
+    )
+
+    result = _convert_response(mock_response)
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is not None
+    assert result.usage.server_tool_use.web_search_requests == 3
+
+
+def test_convert_response_omits_server_tool_usage_when_absent() -> None:
+    mock_response = MagicMock()
+    mock_response.id = "msg_plain"
+    mock_response.model = "claude-3-haiku"
+    mock_response.stop_reason = "end_turn"
+    mock_response.content = [MagicMock(type="text", text="Hello!")]
+    mock_response.usage = Usage(input_tokens=3, output_tokens=1)
+
+    result = _convert_response(mock_response)
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is None
+
+
+def test_streaming_chunk_maps_server_tool_usage() -> None:
+    chunk = MessageStopEvent(type="message_stop")
+    chunk.message = MagicMock(  # type: ignore[attr-defined]
+        usage=Usage(
+            input_tokens=3,
+            output_tokens=1,
+            server_tool_use=ServerToolUsage(web_search_requests=2, web_fetch_requests=0),
+        )
+    )
+
+    result = _create_openai_chunk_from_anthropic_chunk(chunk, "claude-3-haiku")
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is not None
+    assert result.usage.server_tool_use.web_search_requests == 2
 
 
 def test_streaming_chunk_includes_cache_tokens_in_usage() -> None:
