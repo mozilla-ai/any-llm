@@ -135,6 +135,13 @@ def test_convert_mistral_params_maps_max_completion_tokens() -> None:
     assert "max_completion_tokens" not in body
 
 
+def test_convert_mistral_params_sends_seed_as_random_seed() -> None:
+    params = CompletionParams(model_id="mistral-small-2503", messages=[{"role": "user", "content": "Hi"}], seed=42)
+    body = convert_mistral_params(params)
+    assert body["random_seed"] == 42
+    assert "seed" not in body
+
+
 def test_convert_mistral_params_max_tokens_wins_over_max_completion_tokens() -> None:
     params = CompletionParams(
         model_id="mistral-small-2503",
