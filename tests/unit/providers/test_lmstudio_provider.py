@@ -1,5 +1,7 @@
+import base64
+import struct
 from collections.abc import AsyncIterator
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -9,14 +11,12 @@ from any_llm.constants import LLMProvider
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.lmstudio import utils
 from any_llm.providers.lmstudio.lmstudio import LmstudioProvider
-from any_llm.providers.lmstudio.utils import create_embedding_response
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
     CompletionParams,
     CreateEmbeddingResponse,
 )
-from any_llm.utils.embedding import apply_encoding_format
 
 
 def _make_stats(
@@ -334,8 +334,8 @@ async def test_aembedding_single_string() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("encoding_format", ["float", "base64"])
-async def test_aembedding_honors_encoding_format(encoding_format: str) -> None:
+@pytest.mark.parametrize("encoding_format", [None, "float"])
+async def test_aembedding_returns_floats_by_default(encoding_format: str | None) -> None:
     provider = LmstudioProvider()
 
     embedding_handle = Mock()
@@ -343,17 +343,30 @@ async def test_aembedding_honors_encoding_format(encoding_format: str) -> None:
     inner_client = Mock()
     inner_client.embedding.model = AsyncMock(return_value=embedding_handle)
 
+    kwargs = {} if encoding_format is None else {"encoding_format": encoding_format}
     with _patch_async_client(inner_client):
-        response = await provider._aembedding("nomic-embed", ["a", "b"], encoding_format=encoding_format)
+        response = await provider._aembedding("nomic-embed", ["a", "b"], **kwargs)
 
-    expected = apply_encoding_format(
-        create_embedding_response("nomic-embed", [[0.5, -1.0], [2.0, 0.25]]),
-        cast("Any", encoding_format),
-    )
-    assert [item.embedding for item in response.data] == [item.embedding for item in expected.data]
-    if encoding_format == "base64":
-        assert isinstance(response.data[0].embedding, str)
+    assert [item.embedding for item in response.data] == [[0.5, -1.0], [2.0, 0.25]]
     embedding_handle.embed.assert_awaited_once_with(["a", "b"])
+
+
+@pytest.mark.asyncio
+async def test_aembedding_encodes_base64() -> None:
+    provider = LmstudioProvider()
+
+    embedding_handle = Mock()
+    embedding_handle.embed = AsyncMock(return_value=[0.5, -1.0, 2.0])
+    inner_client = Mock()
+    inner_client.embedding.model = AsyncMock(return_value=embedding_handle)
+
+    with _patch_async_client(inner_client):
+        response = await provider._aembedding("nomic-embed", "hello", encoding_format="base64")
+
+    embedding = response.data[0].embedding
+    assert isinstance(embedding, str)
+    assert struct.unpack("<3f", base64.b64decode(embedding)) == (0.5, -1.0, 2.0)
+    embedding_handle.embed.assert_awaited_once_with("hello")
 
 
 @pytest.mark.asyncio
