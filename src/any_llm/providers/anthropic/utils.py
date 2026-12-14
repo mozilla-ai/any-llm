@@ -609,10 +609,11 @@ def _convert_response(response: Message) -> ChatCompletion:
 
 
 def _convert_tool_spec(openai_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert OpenAI tool specification to Anthropic format."""
+    """Convert OpenAI function tools and pass other declarations through for Anthropic to validate."""
     anthropic_tools = []
     for tool in openai_tools:
         if tool.get("type") != "function":
+            anthropic_tools.append(tool.copy())
             continue
 
         function = tool["function"]

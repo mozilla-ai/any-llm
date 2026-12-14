@@ -2416,6 +2416,103 @@ def test_convert_messages_replays_thinking_block_with_empty_string_content() -> 
     ]
 
 
+@pytest.mark.parametrize(
+    "tool_type",
+    [
+        "web_search_20250305",
+        "web_search_20260209",
+        "web_search_20260318",
+        "web_fetch_20250910",
+        "web_fetch_20260209",
+        "web_fetch_20260309",
+        "web_fetch_20260318",
+        "code_execution_20250522",
+        "code_execution_20250825",
+        "code_execution_20260120",
+        "code_execution_20260521",
+        "tool_search_tool_bm25",
+        "tool_search_tool_bm25_20251119",
+        "tool_search_tool_regex",
+        "tool_search_tool_regex_20251119",
+    ],
+)
+def test_convert_tool_spec_preserves_server_tools(tool_type: str) -> None:
+    tool = {"type": tool_type, "name": "native_tool", "cache_control": {"type": "ephemeral"}}
+
+    converted = _convert_tool_spec([tool])
+
+    assert converted == [tool]
+    assert converted[0] is not tool
+    assert tool["cache_control"] == {"type": "ephemeral"}
+
+
+def test_convert_tool_spec_preserves_mixed_tool_order_and_options() -> None:
+    search = {
+        "type": "web_search_20250305",
+        "name": "web_search",
+        "max_uses": 1,
+        "allowed_domains": ["python.org"],
+        "user_location": {"type": "approximate", "country": "US"},
+    }
+    function = {"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}
+    fetch = {"type": "web_fetch_20250910", "name": "web_fetch", "max_content_tokens": 1000}
+
+    converted = _convert_tool_spec([search, function, fetch])
+
+    assert converted == [
+        search,
+        {
+            "name": "ping",
+            "description": "",
+            "input_schema": {"type": "object", "properties": {}, "required": []},
+        },
+        fetch,
+    ]
+    assert function == {"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        {"type": "custom", "custom": {"name": "freeform"}},
+        {"type": "web_search"},
+        {"type": "web_search_unknown_version", "name": "web_search", "future_option": {"enabled": True}},
+        {"type": "bash_20250124", "name": "bash"},
+        {"name": "missing_type"},
+        {"type": None},
+        {"type": []},
+        {"type": {}},
+    ],
+)
+def test_convert_tool_spec_passes_unknown_tools_through_for_api_validation(tool: dict[str, Any]) -> None:
+    converted = _convert_tool_spec([tool])
+
+    assert converted == [tool]
+    assert converted[0] is not tool
+
+
+def test_convert_tool_spec_empty_tools() -> None:
+    assert _convert_tool_spec([]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completion_forwards_server_tools(stream: bool) -> None:
+    search = {"type": "web_search_20250305", "name": "web_search", "max_uses": 1}
+    with mock_anthropic_provider() as mock_anthropic:
+        provider = AnthropicProvider(api_key="test-api-key")
+        with patch.object(provider, "_stream_completion_async", return_value=AsyncMock()) as stream_completion:
+            await provider.acompletion(
+                model="model-id",
+                messages=[{"role": "user", "content": "Search the web."}],
+                tools=[search],
+                stream=stream,
+            )
+
+        call = stream_completion if stream else mock_anthropic.return_value.messages.create
+        assert call.call_args.kwargs["tools"] == [search]
+
+
 def test_convert_tool_spec_none_parameters() -> None:
     """Regression: parameters=None must not raise 'NoneType' object is not subscriptable."""
     tools = _convert_tool_spec([{"type": "function", "function": {"name": "ping", "parameters": None}}])
