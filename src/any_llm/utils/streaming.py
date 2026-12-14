@@ -179,8 +179,10 @@ class ChatCompletionAccumulator:
                 _merge_extra_content(state.extra_content, delta.extra_content)
             if delta.images:
                 state.images.extend(delta.images)
-            if delta.annotations:
-                state.annotations.extend(delta.annotations)
+            for annotation in delta.annotations or []:
+                # Gemini can repeat a candidate's grounding sources on more than one chunk.
+                if annotation not in state.annotations:
+                    state.annotations.append(annotation)
             for tool_call in delta.tool_calls or []:
                 current = state.open_tool_calls.get(tool_call.index)
                 if current is None or current.is_new_call(tool_call):

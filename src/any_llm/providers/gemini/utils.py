@@ -804,6 +804,7 @@ def _grounding_annotations(candidate: types.Candidate | None) -> list[dict[str, 
             )
     return annotations
 
+
 def _web_search_query_count(response: types.GenerateContentResponse) -> int:
     """Count the Google Search queries the model ran to ground its answer.
 
