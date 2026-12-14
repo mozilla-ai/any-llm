@@ -8,6 +8,7 @@ from any_llm.constants import LLMProvider
 from any_llm.exceptions import MissingApiKeyError
 from any_llm.providers.anthropic.anthropic import AnthropicProvider
 from any_llm.types.completion import ChatCompletion
+from any_llm.utils.streaming import accumulate_chunks
 from tests.constants import EXPECTED_PROVIDERS
 
 _SERVER_TOOL_CASES = [
@@ -59,50 +60,24 @@ async def test_server_tools_survive_chat_conversion(
             stream=stream,
         )
 
-        if not stream:
+        if stream:
+            assert isinstance(result, AsyncIterator)
+            chunks = [chunk async for chunk in result]
+            assert all(chunk.choices[0].delta.tool_calls is None for chunk in chunks if chunk.choices)
+            completion = accumulate_chunks(chunks)
+        else:
             assert isinstance(result, ChatCompletion)
-            message = result.choices[0].message
-            assert message.content
-            assert message.tool_calls is None
-            extra_content = message.extra_content or {}
-            blocks = extra_content.get("anthropic", {}).get("content_blocks", [])
-            assert any(block["type"] == "server_tool_use" and block["name"] in server_tool_names for block in blocks)
-            assert any(block["type"] in result_types for block in blocks)
-            return
+            completion = result
 
-        assert isinstance(result, AsyncIterator)
-        events: list[dict[str, Any]] = []
-        content_parts: list[str] = []
-        async for chunk in result:
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            assert delta.tool_calls is None
-            content_parts.append(delta.content or "")
-            extra_content = delta.extra_content or {}
-            event = extra_content.get("anthropic", {}).get("content_block_event")
-            if event is not None:
-                events.append(event)
-
-        assert "".join(content_parts).strip()
-        server_start = next(
-            event
-            for event in events
-            if event["type"] == "content_block_start" and event["content_block"]["type"] == "server_tool_use"
-        )
-        assert server_start["content_block"]["name"] in server_tool_names
+        message = completion.choices[0].message
+        assert message.content
+        assert message.tool_calls is None
+        extra_content = message.extra_content or {}
+        blocks = extra_content.get("anthropic", {}).get("content_blocks", [])
         assert any(
-            event["type"] == "content_block_start" and event["content_block"]["type"] in result_types
-            for event in events
+            block["type"] == "server_tool_use" and block["name"] in server_tool_names and block["input"]
+            for block in blocks
         )
-        assert any(
-            event["type"] == "content_block_delta"
-            and event["index"] == server_start["index"]
-            and event["delta"]["type"] == "input_json_delta"
-            for event in events
-        )
-        assert any(
-            event["type"] == "content_block_stop" and event["index"] == server_start["index"] for event in events
-        )
+        assert any(block["type"] in result_types for block in blocks)
     finally:
         await provider.client.close()

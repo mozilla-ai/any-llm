@@ -254,8 +254,8 @@ class ChoiceDelta(OpenAIChoiceDelta):
     """Streaming counterpart of ``ChatCompletionMessage.extra_content``.
 
     Carries provider-specific metadata (e.g. Anthropic's thinking block ``signature``)
-    that arrives as part of a streaming delta rather than the final message. Anthropic
-    server-tool events are available as raw ``content_block_event`` payloads.
+    that arrives as part of a streaming delta rather than the final message. Each finished
+    Anthropic server-tool block arrives as a one-item ``content_blocks`` list.
     """
 
     images: list[ImageContent] | None = None
