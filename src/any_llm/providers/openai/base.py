@@ -182,6 +182,12 @@ class BaseOpenAIProvider(AnyLLM):
     MAX_RETRIES_SUPPORT: Literal["unsupported", "native", "mapped"] = "native"
 
     _DEFAULT_REASONING_EFFORT: ReasoningEffort | None = None
+    _TOOLS_REASONING_EFFORT: ReasoningEffort | None = None
+    """Effort to send when a Chat Completions request carries tools and the caller left the effort
+    at ``"auto"``. Models that reject function tools alongside a reasoning effort (``gpt-6-luna``
+    among them) need an explicit ``"none"``: leaving the field out lets the API apply its own
+    default, which those models then reject. ``None`` leaves the request untouched, for backends
+    that accept tools with reasoning."""
     _NORMALIZES_RESPONSES: ClassVar[bool] = True
     """Whether a Responses reply is converted to an OpenResponses ``ResponseResource``."""
 
@@ -312,6 +318,8 @@ class BaseOpenAIProvider(AnyLLM):
     ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
         if params.reasoning_effort == "auto":
             params.reasoning_effort = self._DEFAULT_REASONING_EFFORT
+            if params.tools and self._TOOLS_REASONING_EFFORT is not None:
+                params.reasoning_effort = self._TOOLS_REASONING_EFFORT
         # An OpenAI-compatible base URL may be Gemini's, which needs its thought signatures back.
         params.messages = strip_extra_content(params.messages, keep_namespaces=("google",))
 

@@ -16,6 +16,9 @@ class OpenaiProvider(OpenAIFileMethods, BaseOpenAIProvider):
     PROMPT_CACHE_KEY_SUPPORT = "supported"
     SUPPORTS_RESPONSES = True
     _MESSAGES_TOOLS_THINKING_VIA_RESPONSES = True
+    # gpt-6-luna and gpt-6.1-terra reject function tools on Chat Completions unless the reasoning
+    # effort is explicitly "none", so a tool request that leaves the effort at "auto" must send it.
+    _TOOLS_REASONING_EFFORT = "none"
     SUPPORTS_LIST_MODELS = True
     SUPPORTS_BATCH = True
     SUPPORTS_IMAGE_GENERATION = True

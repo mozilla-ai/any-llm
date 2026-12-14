@@ -195,6 +195,85 @@ async def test_openai_completion_drops_the_cache_control_side_channel() -> None:
     assert "extra_content" not in body
 
 
+_COMPLETION_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the weather",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+    },
+}
+
+
+@pytest.mark.asyncio
+async def test_openai_completion_with_tools_defaults_the_reasoning_effort_to_none() -> None:
+    """gpt-6-luna rejects function tools unless the effort is "none", and "auto" leaves it unset."""
+    body = json.loads(
+        await _wire_body_of_openai_call(
+            "acompletion",
+            messages=[{"role": "user", "content": "What's the weather in Paris?"}],
+            tools=[_COMPLETION_TOOL],
+        )
+    )
+
+    assert body["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_openai_completion_without_tools_leaves_the_reasoning_effort_unset() -> None:
+    body = json.loads(await _wire_body_of_openai_call("acompletion", messages=[{"role": "user", "content": "Hello"}]))
+
+    assert "reasoning_effort" not in body
+
+
+@pytest.mark.asyncio
+async def test_openai_completion_keeps_an_explicit_reasoning_effort_beside_tools() -> None:
+    """Only the unset effort is filled in; an explicit one stays the caller's call."""
+    body = json.loads(
+        await _wire_body_of_openai_call(
+            "acompletion",
+            messages=[{"role": "user", "content": "What's the weather in Paris?"}],
+            tools=[_COMPLETION_TOOL],
+            reasoning_effort="low",
+        )
+    )
+
+    assert body["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_completion_leaves_the_effort_unset_with_tools() -> None:
+    """Other OpenAI-compatible backends accept tools with reasoning, so the fill-in stays opt-in."""
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-5.6",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = SambanovaProvider(api_key="test-key", http_client=http_client)
+    try:
+        await provider.acompletion(
+            model="gpt-5.6",
+            messages=[{"role": "user", "content": "What's the weather in Paris?"}],
+            tools=[_COMPLETION_TOOL],
+        )
+    finally:
+        await http_client.aclose()
+
+    assert "reasoning_effort" not in json.loads(requests[0].content)
+
+
 class _City(BaseModel):
     city_name: str
 
