@@ -304,9 +304,16 @@ def test_callable_to_tool_newtype_parameters() -> None:
     UserId = NewType("UserId", int)
     AdminId = NewType("AdminId", UserId)
 
-    def assign_users(admin: AdminId, users: list[UserId]) -> None:
+    def assign_users(
+        admin: AdminId,
+        users: list[UserId],
+        owner: Annotated[UserId, "owner"],
+        quotas: dict[str, UserId],
+    ) -> None:
         """Assign users to an admin."""
 
     properties = callable_to_tool(assign_users)["function"]["parameters"]["properties"]
     assert properties["admin"]["type"] == "integer"
     assert properties["users"]["items"] == {"type": "integer"}
+    assert properties["owner"]["type"] == "integer"
+    assert properties["quotas"]["additionalProperties"] == {"type": "integer"}
