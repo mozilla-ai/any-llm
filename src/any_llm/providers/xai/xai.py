@@ -5,6 +5,7 @@ import contextlib
 import dataclasses
 import json
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from typing_extensions import override
 
@@ -137,6 +138,11 @@ class XaiProvider(AnyLLM):
 
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
+        if api_base and "api_host" not in kwargs:
+            # The SDK takes a grpc host (optionally host:port), not a URL.
+            parsed = urlparse(api_base if "://" in api_base else f"//{api_base}")
+            if parsed.netloc:
+                kwargs["api_host"] = parsed.netloc
         # The xAI SDK builds its grpc.aio channels eagerly, and grpc binds a channel to
         # whatever event loop is current in the constructing thread. A provider is built on
         # the caller's thread, while its requests run somewhere else: on the sync API's runner

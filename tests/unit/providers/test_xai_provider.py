@@ -738,3 +738,85 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
 )
 async def test_stream_ends_normally(chunks: list[ChatCompletionChunk]) -> None:
     assert [chunk async for chunk in _xai_completion_stream(chunks)] == chunks
+
+
+@pytest.mark.parametrize(
+    ("api_base", "expected_host"),
+    [
+        ("https://custom.example.com/v1", "custom.example.com"),
+        ("http://localhost:50051", "localhost:50051"),
+        ("custom.example.com:443", "custom.example.com:443"),
+    ],
+)
+def test_api_base_is_passed_to_the_client_as_api_host(api_base: str, expected_host: str) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base=api_base)
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == expected_host
+
+
+def test_api_base_env_var_is_passed_to_the_client_as_api_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    monkeypatch.setenv("XAI_API_BASE", "https://custom.example.com/v1")
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == "custom.example.com"
+
+
+def test_explicit_api_host_wins_over_api_base() -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base="https://custom.example.com/v1", api_host="other:1234")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == "other:1234"
+
+
+def test_no_api_base_leaves_api_host_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    monkeypatch.delenv("XAI_API_BASE", raising=False)
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert "api_host" not in mock_xai.call_args.kwargs
+
+
+def test_api_base_without_a_host_leaves_api_host_unset() -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base="/v1")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert "api_host" not in mock_xai.call_args.kwargs
