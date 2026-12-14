@@ -261,3 +261,24 @@ def test_root_model_resolves_local_siblings(
     assert model.__pydantic_validator__ is original_validator
     assert model.__pydantic_serializer__ is original_serializer
     assert model.__pydantic_parent_namespace__ is original_namespace
+
+
+def test_root_model_from_an_unregistered_module_resolves_its_local_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Leaf(BaseModel):
+        name: str
+
+    class LeafRoot(RootModel[list["Leaf"]]):
+        pass
+
+    tool = _tool(LeafRoot)
+    _set_older_root_cache(monkeypatch, LeafRoot, list["Leaf"])
+    monkeypatch.setattr(LeafRoot, "__module__", "any_llm_tests_unregistered_module")
+
+    parameter = callable_to_tool(tool)["function"]["parameters"]["properties"]["value"]
+
+    assert parameter["type"] == "array"
+    assert parameter["items"] == {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+    }

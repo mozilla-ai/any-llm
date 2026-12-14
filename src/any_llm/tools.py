@@ -119,7 +119,9 @@ def _resolved_root_annotation(model: type[PydanticBaseModel], field_info: FieldI
     unpack = getattr(_model_construction, "unpack_lenient_weakvaluedict", None)
     if unpack is not None:
         parent_namespace = unpack(parent_namespace)
-    namespace: dict[str, Any] = {**vars(sys.modules[model.__module__]), **parent_namespace, model.__name__: model}
+    module = sys.modules.get(model.__module__)
+    module_namespace = vars(module) if module is not None else {}
+    namespace: dict[str, Any] = {**module_namespace, **parent_namespace, model.__name__: model}
     if origin is not None:
         namespace[origin.__name__] = origin
     namespace.update({parameter.__name__: concrete for parameter, concrete in mapping.items()})
