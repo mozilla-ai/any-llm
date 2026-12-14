@@ -203,14 +203,11 @@ PROVIDER_TEST_CONFIGS: dict[LLMProvider, ProviderTestConfig] = {
         embedding_model="gpt-oss:20b",
     ),
     LLMProvider.OPENAI: ProviderTestConfig(
-        # OpenAI shut down the gpt-5 family (nano, mini, gpt-5, pro) on 2026-12-11 and points
-        # gpt-5-nano at gpt-6-luna and gpt-5-mini at gpt-6.1-terra. gpt-6-luna rejects function
-        # tools on Chat Completions unless the reasoning effort is "none", which is why
-        # OpenaiProvider sets _TOOLS_REASONING_EFFORT.
-        completion_model="gpt-6-luna",
+        # Mini supports Chat Completions tools without overriding the default reasoning effort.
+        completion_model="gpt-5.4-mini",
+        # Luna reasons by default; Mini requires an explicit effort to enable reasoning.
         reasoning_model="gpt-6-luna",
-        # Slightly more powerful so that it doesn't get caught in a loop of logic
-        image_model="gpt-6.1-terra",
+        image_model="gpt-5.4-mini",
         embedding_model="text-embedding-ada-002",
         client_config={"timeout": 10},
     ),

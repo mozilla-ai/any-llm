@@ -5,7 +5,7 @@ import pytest
 from any_llm import AnyLLM
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 
-MODEL_ID = "gpt-6-luna"
+MODEL_ID = "gpt-5.4-mini"
 
 
 def _create_custom_provider() -> AnyLLM:
