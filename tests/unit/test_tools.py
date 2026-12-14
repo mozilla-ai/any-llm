@@ -298,3 +298,43 @@ def test_callable_to_tool_literal_of_enum_members_uses_values() -> None:
     assert type(props["level"]["enum"][0]) is int
     assert props["level"]["type"] == "integer"
     json.dumps(tool)
+
+
+def test_callable_to_tool_namedtuple_produces_object_schema() -> None:
+    from typing import NamedTuple
+
+    class Coord(NamedTuple):
+        x: float
+        y: float
+        label: str = ""
+
+    def locate(point: Coord) -> str:
+        """Locate a point."""
+        return ""
+
+    tool = callable_to_tool(locate)
+    schema = tool["function"]["parameters"]["properties"]["point"]
+
+    assert schema["type"] == "object"
+    assert schema["properties"]["x"] == {"type": "number"}
+    assert schema["properties"]["y"] == {"type": "number"}
+    assert schema["properties"]["label"] == {"type": "string"}
+    assert schema["required"] == ["x", "y"]
+
+
+def test_callable_to_tool_collections_namedtuple_produces_object_schema() -> None:
+    from collections import namedtuple
+
+    Point = namedtuple("Point", ["x", "y"])  # noqa: PYI024
+
+    def locate(point: Point) -> str:
+        """Locate a point."""
+        return ""
+
+    tool = callable_to_tool(locate)
+    schema = tool["function"]["parameters"]["properties"]["point"]
+
+    assert schema["type"] == "object"
+    assert set(schema["properties"]) == {"x", "y"}
+    assert schema["properties"]["x"] == {"type": "string"}
+    assert schema["required"] == ["x", "y"]

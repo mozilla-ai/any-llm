@@ -20,6 +20,11 @@ from pydantic import BaseModel as PydanticBaseModel
 from typing_extensions import ReadOnly as _ReadOnly
 from typing_extensions import is_typeddict as _is_typeddict
 
+
+def _is_namedtuple(cls: Any) -> bool:
+    return inspect.isclass(cls) and issubclass(cls, tuple) and hasattr(cls, "_fields")
+
+
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
 
@@ -128,15 +133,21 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
     - dataclass/Pydantic BaseModel -> object with nested properties inferred from fields;
       Pydantic fields are named the way Pydantic validates them (see _pydantic_input_name), and
       a parametrized generic model (Page[Item]) uses its type arguments
-    - A TypedDict, dataclass or model that references itself, directly or through another type,
-      becomes a bare object at the point of recursion
+    - NamedTuple -> object with properties per field; fields with defaults are optional
+    - A TypedDict, dataclass, NamedTuple or model that references itself, directly or through
+      another type, becomes a bare object at the point of recursion
     """
     unwrapped = get_args(python_type)[0] if get_origin(python_type) is _Annotated else python_type
     # Pydantic leaves this private placeholder where a parametrized generic model refers back to itself.
     if type(unwrapped).__name__ == "PydanticRecursiveRef":
         return {"type": "object"}
-    if not _is_typeddict(unwrapped) and not (
-        inspect.isclass(unwrapped) and (dataclasses.is_dataclass(unwrapped) or issubclass(unwrapped, PydanticBaseModel))
+    if (
+        not _is_typeddict(unwrapped)
+        and not _is_namedtuple(unwrapped)
+        and not (
+            inspect.isclass(unwrapped)
+            and (dataclasses.is_dataclass(unwrapped) or issubclass(unwrapped, PydanticBaseModel))
+        )
     ):
         return _type_to_json_schema(python_type)
     expanding = _EXPANDING_TYPES.get()
@@ -321,6 +332,24 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         if non_none_args:
             return _python_type_to_json_schema(non_none_args[0])
         return {"type": "string"}
+
+    if _is_namedtuple(python_type):
+        try:
+            nt_hints = get_type_hints(python_type)
+        except Exception:
+            nt_hints = {}
+        nt_defaults = python_type._field_defaults
+        nt_properties: dict[str, Any] = {}
+        nt_required: list[str] = []
+        for field_name in python_type._fields:
+            field_type = nt_hints.get(field_name, Any)
+            nt_properties[field_name] = _python_type_to_json_schema(field_type)
+            if field_name not in nt_defaults:
+                nt_required.append(field_name)
+        schema_nt: dict[str, Any] = {"type": "object", "properties": nt_properties}
+        if nt_required:
+            schema_nt["required"] = nt_required
+        return schema_nt
 
     return {"type": "string"}
 
