@@ -176,6 +176,16 @@ def test_stream_chunk_uses_payload_id_and_created() -> None:
     assert chunk.created == 1700000000
 
 
+def test_stream_chunk_keeps_a_usage_only_chunk_without_choices() -> None:
+    """The trailing include_usage chunk has no choices, so it must not gain an unfinished placeholder choice."""
+    event = _event({"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}})
+    chunk = _create_openai_chunk_from_sagemaker_chunk(event, "m")
+    assert chunk is not None
+    assert chunk.choices == []
+    assert chunk.usage is not None
+    assert chunk.usage.total_tokens == 5
+
+
 def test_stream_chunk_falls_back_to_generated_id_and_created() -> None:
     event = _event({"choices": [{"delta": {"content": "hi"}}]})
     chunk = _create_openai_chunk_from_sagemaker_chunk(event, "m")
@@ -258,8 +268,9 @@ def test_stream_parses_server_sent_events_split_across_payload_parts() -> None:
         ]
     )
 
-    assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == "Good day"
+    assert "".join(choice.delta.content or "" for chunk in chunks for choice in chunk.choices) == "Good day"
     assert chunks[1].choices[0].finish_reason == "stop"
+    assert chunks[-1].choices == []
     assert chunks[-1].usage is not None
     assert chunks[-1].usage.total_tokens == 5
 
