@@ -114,6 +114,7 @@ class _ChoiceState:
     open_tool_calls: dict[int, _ToolCallState] = field(default_factory=dict)
     extra_content: dict[str, Any] = field(default_factory=dict)
     images: list[ImageContent] = field(default_factory=list)
+    annotations: list[dict[str, Any]] = field(default_factory=list)
     logprob_content: list[ChatCompletionTokenLogprob] = field(default_factory=list)
     logprob_refusal: list[ChatCompletionTokenLogprob] = field(default_factory=list)
     has_logprobs: bool = False
@@ -178,6 +179,10 @@ class ChatCompletionAccumulator:
                 _merge_extra_content(state.extra_content, delta.extra_content)
             if delta.images:
                 state.images.extend(delta.images)
+            for annotation in delta.annotations or []:
+                # Gemini can repeat a candidate's grounding sources on more than one chunk.
+                if annotation not in state.annotations:
+                    state.annotations.append(annotation)
             for tool_call in delta.tool_calls or []:
                 current = state.open_tool_calls.get(tool_call.index)
                 if current is None or current.is_new_call(tool_call):
@@ -261,6 +266,7 @@ class ChatCompletionAccumulator:
             tool_calls=tool_calls or None,
             extra_content=copy.deepcopy(state.extra_content) or None,
             images=state.images or None,
+            annotations=state.annotations or None,
         )
 
 
