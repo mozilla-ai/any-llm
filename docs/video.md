@@ -149,7 +149,7 @@ Take `provider` and `video_id` and return the job as it is now.
 
 ### `poll_video()` / `apoll_video()`
 
-Take `provider` and `video_id`, retrieve the job every `poll_interval` seconds (default 5) and return it once it is `completed` or `failed`. A `failed` job is returned, not raised, so its `error` can be read. After `timeout` seconds (default 600; `None` waits forever) they raise `TimeoutError`.
+Take `provider` and `video_id`, retrieve the job every `poll_interval` seconds (default 5) and return it once it is `completed` or `failed`. A `failed` job is returned, not raised, so its `error` can be read. After `timeout` seconds (default 600; `None` waits forever) they raise `TimeoutError`. The budget covers both the retrievals and the waits between them, so a retrieval that outruns it is cancelled instead of returning the job late.
 
 ### `download_video()` / `adownload_video()`
 
