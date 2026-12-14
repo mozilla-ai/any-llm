@@ -11,6 +11,7 @@ from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import UnsupportedParameterError
+from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 from any_llm.utils.streaming import raise_on_incomplete_stream
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 from any_llm.utils.token_limit import resolve_output_token_limit
@@ -222,12 +223,13 @@ class MistralProvider(AnyLLM):
         inputs: str | list[str],
         **kwargs: Any,
     ) -> CreateEmbeddingResponse:
+        encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         embedding_kwargs = self._convert_embedding_params(inputs, **kwargs)
         result: EmbeddingResponse = await self.client.embeddings.create_async(
             model=model,
             **embedding_kwargs,
         )
-        return self._convert_embedding_response(result)
+        return apply_encoding_format(self._convert_embedding_response(result), encoding_format)
 
     @override
     async def _amoderation(

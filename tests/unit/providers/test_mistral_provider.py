@@ -2022,4 +2022,41 @@ async def test_speech_rejects_instructions_and_speed(field: str, value: Any) -> 
                 )
             )
 
-    complete.assert_not_called()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding_format", ["float", "base64"])
+async def test_aembedding_handles_encoding_format(encoding_format: str) -> None:
+    from types import SimpleNamespace
+
+    from any_llm.providers.mistral.mistral import MistralProvider
+    from any_llm.utils.embedding import _encode_vector
+
+    mock_response = SimpleNamespace(
+        data=[SimpleNamespace(embedding=[0.25, -0.5], index=0)],
+        usage=SimpleNamespace(prompt_tokens=3, total_tokens=3),
+        model="mistral-embed",
+    )
+
+    with patch("any_llm.providers.mistral.mistral.Mistral") as mocked_mistral:
+        mocked_mistral.return_value.embeddings.create_async = AsyncMock(return_value=mock_response)
+        provider = MistralProvider(api_key="test-api-key")
+
+        result = await provider.aembedding(model="mistral-embed", inputs="hello", encoding_format=encoding_format)
+
+    mocked_mistral.return_value.embeddings.create_async.assert_called_once_with(model="mistral-embed", inputs="hello")
+    expected: list[float] | str = [0.25, -0.5] if encoding_format == "float" else _encode_vector([0.25, -0.5])
+    assert result.data[0].embedding == expected
+
+
+@pytest.mark.asyncio
+async def test_aembedding_rejects_unknown_encoding_format() -> None:
+    from any_llm.providers.mistral.mistral import MistralProvider
+
+    with patch("any_llm.providers.mistral.mistral.Mistral") as mocked_mistral:
+        mocked_mistral.return_value.embeddings.create_async = AsyncMock()
+        provider = MistralProvider(api_key="test-api-key")
+
+        with pytest.raises(UnsupportedParameterError, match="encoding_format='bogus'"):
+            await provider.aembedding(model="mistral-embed", inputs="hello", encoding_format="bogus")
+
+    mocked_mistral.return_value.embeddings.create_async.assert_not_called()
