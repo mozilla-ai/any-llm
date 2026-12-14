@@ -23,6 +23,7 @@ from anthropic.types import (
     MessageStartEvent,
     MessageStopEvent,
     RawMessageStreamEvent,
+    ServerToolUsage,
     TextBlock,
     TextDelta,
     Usage,
@@ -1395,6 +1396,56 @@ def test_convert_response_preserves_zero_cache_read_tokens() -> None:
     assert result.usage.prompt_tokens_details.cached_tokens == 0
 
 
+def test_convert_response_maps_server_tool_usage() -> None:
+    mock_response = MagicMock()
+    mock_response.id = "msg_search"
+    mock_response.model = "claude-3-haiku"
+    mock_response.stop_reason = "end_turn"
+    mock_response.content = [MagicMock(type="text", text="Found it.")]
+    mock_response.usage = Usage(
+        input_tokens=3,
+        output_tokens=1,
+        server_tool_use=ServerToolUsage(web_search_requests=3, web_fetch_requests=1),
+    )
+
+    result = _convert_response(mock_response)
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is not None
+    assert result.usage.server_tool_use.web_search_requests == 3
+
+
+def test_convert_response_omits_server_tool_usage_when_absent() -> None:
+    mock_response = MagicMock()
+    mock_response.id = "msg_plain"
+    mock_response.model = "claude-3-haiku"
+    mock_response.stop_reason = "end_turn"
+    mock_response.content = [MagicMock(type="text", text="Hello!")]
+    mock_response.usage = Usage(input_tokens=3, output_tokens=1)
+
+    result = _convert_response(mock_response)
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is None
+
+
+def test_streaming_chunk_maps_server_tool_usage() -> None:
+    chunk = MessageStopEvent(type="message_stop")
+    chunk.message = MagicMock(  # type: ignore[attr-defined]
+        usage=Usage(
+            input_tokens=3,
+            output_tokens=1,
+            server_tool_use=ServerToolUsage(web_search_requests=2, web_fetch_requests=0),
+        )
+    )
+
+    result = _create_openai_chunk_from_anthropic_chunk(chunk, "claude-3-haiku")
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is not None
+    assert result.usage.server_tool_use.web_search_requests == 2
+
+
 def test_streaming_chunk_includes_cache_tokens_in_usage() -> None:
     """Test that streaming chunks correctly include cache tokens in usage."""
     from anthropic.types import MessageStopEvent, Usage
@@ -2414,6 +2465,132 @@ def test_convert_messages_replays_thinking_block_with_empty_string_content() -> 
     assert assistant_message["content"] == [
         {"type": "thinking", "thinking": "Thinking without responding.", "signature": "sig-empty-content"},
     ]
+
+
+@pytest.mark.parametrize(
+    "tool_type",
+    [
+        "web_search_20250305",
+        "web_search_20260209",
+        "web_search_20260318",
+        "web_fetch_20250910",
+        "web_fetch_20260209",
+        "web_fetch_20260309",
+        "web_fetch_20260318",
+        "code_execution_20250522",
+        "code_execution_20250825",
+        "code_execution_20260120",
+        "code_execution_20260521",
+        "tool_search_tool_bm25",
+        "tool_search_tool_bm25_20251119",
+        "tool_search_tool_regex",
+        "tool_search_tool_regex_20251119",
+    ],
+)
+def test_convert_tool_spec_preserves_server_tools(tool_type: str) -> None:
+    tool = {"type": tool_type, "name": "native_tool", "cache_control": {"type": "ephemeral"}}
+
+    converted = _convert_tool_spec([tool])
+
+    assert converted == [tool]
+    assert converted[0] is not tool
+    assert tool["cache_control"] == {"type": "ephemeral"}
+
+
+def test_convert_tool_spec_preserves_mixed_tool_order_and_options() -> None:
+    search = {
+        "type": "web_search_20250305",
+        "name": "web_search",
+        "max_uses": 1,
+        "allowed_domains": ["python.org"],
+        "user_location": {"type": "approximate", "country": "US"},
+    }
+    function = {"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}
+    fetch = {"type": "web_fetch_20250910", "name": "web_fetch", "max_content_tokens": 1000}
+
+    converted = _convert_tool_spec([search, function, fetch])
+
+    assert converted == [
+        search,
+        {
+            "name": "ping",
+            "description": "",
+            "input_schema": {"type": "object", "properties": {}, "required": []},
+        },
+        fetch,
+    ]
+    assert function == {"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        {"type": "custom", "name": "native_tool", "input_schema": {"type": "object"}},
+        {"type": "web_search"},
+        {"type": "web_search_unknown_version", "name": "web_search", "future_option": {"enabled": True}},
+        {"type": "bash_20250124", "name": "bash"},
+        {"name": "missing_type"},
+        {"type": None},
+        {"type": []},
+        {"type": {}},
+    ],
+)
+def test_convert_tool_spec_passes_unknown_tools_through_for_api_validation(tool: dict[str, Any]) -> None:
+    converted = _convert_tool_spec([tool])
+
+    assert converted == [tool]
+    assert converted[0] is not tool
+
+
+@pytest.mark.parametrize("provider_name", ["anthropic", "azureanthropic", "vertexaianthropic"])
+@pytest.mark.parametrize("custom", [{"name": "freeform"}, {}, None])
+def test_convert_tool_spec_rejects_openai_custom_tools(provider_name: str, custom: Any) -> None:
+    with pytest.raises(UnsupportedParameterError, match="OpenAI custom tools") as exc_info:
+        _convert_tool_spec([{"type": "custom", "custom": custom}], provider_name=provider_name)
+
+    assert exc_info.value.provider_name == provider_name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completion_rejects_openai_custom_tools_before_sdk_call(stream: bool) -> None:
+    with mock_anthropic_provider() as mock_anthropic:
+        provider = AnthropicProvider(api_key="test-api-key")
+        with (
+            patch.object(provider, "_stream_completion_async") as stream_completion,
+            pytest.raises(UnsupportedParameterError, match="OpenAI custom tools"),
+        ):
+            await provider.acompletion(
+                model="model-id",
+                messages=[{"role": "user", "content": "Hello"}],
+                tools=[{"type": "custom", "custom": {"name": "freeform"}}],
+                stream=stream,
+            )
+
+        mock_anthropic.return_value.messages.create.assert_not_called()
+        stream_completion.assert_not_called()
+
+
+def test_convert_tool_spec_empty_tools() -> None:
+    assert _convert_tool_spec([]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completion_forwards_server_tools(stream: bool) -> None:
+    search = {"type": "web_search_20250305", "name": "web_search", "max_uses": 1}
+    with mock_anthropic_provider() as mock_anthropic:
+        provider = AnthropicProvider(api_key="test-api-key")
+        with patch.object(provider, "_stream_completion_async", return_value=AsyncMock()) as stream_completion:
+            await provider.acompletion(
+                model="model-id",
+                messages=[{"role": "user", "content": "Search the web."}],
+                tools=[search],
+                stream=stream,
+            )
+
+        call = stream_completion if stream else mock_anthropic.return_value.messages.create
+        assert call.call_args.kwargs["tools"] == [search]
 
 
 def test_convert_tool_spec_none_parameters() -> None:
