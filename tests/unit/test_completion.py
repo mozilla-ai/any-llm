@@ -265,9 +265,10 @@ async def test_acompletion_replays_message_object_with_tool_call_extra_content()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider_name", ["anthropic", "mistral"])
-async def test_acompletion_replays_message_object_with_its_reasoning(provider_name: str) -> None:
+@pytest.mark.parametrize(("provider_name", "sdk_module"), [("anthropic", "anthropic"), ("mistral", "mistralai")])
+async def test_acompletion_replays_message_object_with_its_reasoning(provider_name: str, sdk_module: str) -> None:
     """A returned message appended to the history keeps its reasoning for a provider that rebuilds thinking from it."""
+    pytest.importorskip(sdk_module)
     provider = AnyLLM.create(provider_name, api_key="test-key")
     with patch.object(provider, "_acompletion", new=AsyncMock(return_value=Mock(spec=ChatCompletion))) as mock_ac:
         await provider.acompletion(
@@ -281,6 +282,7 @@ async def test_acompletion_replays_message_object_with_its_reasoning(provider_na
 
 def test_anthropic_replays_thinking_text_of_message_object() -> None:
     """The thinking block rebuilt from a replayed message object carries the text Claude returned, not ''."""
+    pytest.importorskip("anthropic")
     from any_llm.providers.anthropic.utils import _convert_messages_for_anthropic
 
     message = ChatCompletionMessage(
@@ -304,6 +306,34 @@ def test_anthropic_replays_thinking_text_of_message_object() -> None:
         "thinking": "Let me check the weather tool.",
         "signature": "sig-12345",
     }
+
+
+def test_mistral_replays_thinking_chunk_of_message_object() -> None:
+    """The thinking chunk rebuilt from a replayed message object carries the text Mistral returned."""
+    pytest.importorskip("mistralai")
+    from any_llm.providers.mistral.utils import _patch_messages
+
+    message = ChatCompletionMessage(
+        role="assistant",
+        content="It is sunny.",
+        reasoning=Reasoning(content="Let me recall the forecast."),
+        extra_content={"mistral": {"signature": "sig-abc"}},
+    )
+    provider = AnyLLM.create("mistral", api_key="test-key")
+    with patch.object(provider, "_acompletion", new=AsyncMock(return_value=Mock(spec=ChatCompletion))) as mock_ac:
+        provider.completion(
+            model="magistral-medium-latest", messages=[{"role": "user", "content": "Weather?"}, message]
+        )
+
+    patched = _patch_messages(mock_ac.call_args.args[0].messages)
+    assert patched[1]["content"] == [
+        {
+            "type": "thinking",
+            "thinking": [{"type": "text", "text": "Let me recall the forecast."}],
+            "signature": "sig-abc",
+        },
+        {"type": "text", "text": "It is sunny."},
+    ]
 
 
 def test_chat_completion_message_tool_calls_validate_from_dicts() -> None:
