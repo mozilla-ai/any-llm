@@ -1,5 +1,5 @@
 import inspect
-from typing import Any, Generic, TypeVar
+from typing import Any, ClassVar, Generic, TypeVar
 
 import pytest
 from pydantic import BaseModel, RootModel, validate_call
@@ -293,3 +293,20 @@ def test_root_model_with_an_unresolvable_cached_annotation_keeps_its_type_hint(
     parameter = callable_to_tool(tool)["function"]["parameters"]["properties"]["value"]
 
     assert parameter == {"type": "string", "description": "Parameter value of type Tree"}
+
+
+def test_root_model_resolves_names_from_its_class_attributes(monkeypatch: pytest.MonkeyPatch) -> None:
+    class LeafModel(BaseModel):
+        x: int
+
+    class Wrap(RootModel[list["Leaf"]]):  # type: ignore[name-defined]  # noqa: F821
+        Leaf: ClassVar[type[BaseModel]] = LeafModel
+
+    tool = _tool(Wrap)
+    _set_older_root_cache(monkeypatch, Wrap, list["Leaf"])  # type: ignore[name-defined]  # noqa: F821
+
+    parameter = callable_to_tool(tool)["function"]["parameters"]["properties"]["value"]
+
+    assert parameter["type"] == "array"
+    assert parameter["items"] == {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
+    assert tool(value=[{"x": 1}]).model_dump() == [{"x": 1}]

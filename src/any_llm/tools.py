@@ -121,7 +121,9 @@ def _resolved_root_annotation(model: type[PydanticBaseModel], field_info: FieldI
         parent_namespace = unpack(parent_namespace)
     module = sys.modules.get(model.__module__)
     module_namespace = vars(module) if module is not None else {}
-    namespace: dict[str, Any] = {**module_namespace, **parent_namespace, model.__name__: model}
+    # Same precedence as names in a class body: class attributes, then enclosing locals, then module globals.
+    class_namespace = vars(origin if origin is not None else model)
+    namespace: dict[str, Any] = {**module_namespace, **parent_namespace, **class_namespace, model.__name__: model}
     if origin is not None:
         namespace[origin.__name__] = origin
     namespace.update({parameter.__name__: concrete for parameter, concrete in mapping.items()})
