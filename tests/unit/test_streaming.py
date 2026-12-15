@@ -338,3 +338,22 @@ def test_completion_is_reused_until_a_chunk_is_added() -> None:
     accumulator.add(make_chunk(choices=False, usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}))
     assert accumulator.completion is not completion
     assert accumulator.completion.usage is not None
+
+
+def test_annotations_are_collected_without_repeats() -> None:
+    first = {"type": "url_citation", "url_citation": {"url": "https://example.com/a", "title": "A"}}
+    second = {"type": "url_citation", "url_citation": {"url": "https://example.com/b", "title": "B"}}
+    chunks = [
+        make_chunk({"role": "assistant", "content": "Hi", "annotations": [first]}),
+        make_chunk({"annotations": [first, second]}, finish_reason="stop"),
+    ]
+
+    message = accumulate_chunks(chunks).choices[0].message
+
+    assert message.annotations == [first, second]
+
+
+def test_annotations_stay_unset_without_annotation_deltas() -> None:
+    message = accumulate_chunks([make_chunk({"content": "Hi"}, finish_reason="stop")]).choices[0].message
+
+    assert message.annotations is None

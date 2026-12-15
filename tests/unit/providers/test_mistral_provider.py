@@ -1733,6 +1733,23 @@ async def test_timeout_is_translated_to_timeout_ms() -> None:
     signature(Chat.complete_async).bind_partial(Mock(), model="mistral-small-latest", **converted)
 
 
+def test_seed_is_sent_as_random_seed() -> None:
+    """Mistral calls the seed random_seed; a seed keyword makes complete_async raise TypeError."""
+    pytest.importorskip("mistralai")
+    from mistralai.client.chat import Chat
+
+    from any_llm.providers.mistral.mistral import MistralProvider
+
+    converted = MistralProvider._convert_completion_params(
+        CompletionParams(model_id="mistral-small-latest", messages=[{"role": "user", "content": "Hi"}], seed=42)
+    )
+
+    assert converted["random_seed"] == 42
+    assert "seed" not in converted
+    signature(Chat.complete_async).bind_partial(Mock(), model="mistral-small-latest", **converted)
+    signature(Chat.stream_async).bind_partial(Mock(), model="mistral-small-latest", **converted)
+
+
 def test_timeout_absent_when_not_requested() -> None:
     pytest.importorskip("mistralai")
     from any_llm.providers.mistral.mistral import MistralProvider

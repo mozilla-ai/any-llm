@@ -203,10 +203,11 @@ PROVIDER_TEST_CONFIGS: dict[LLMProvider, ProviderTestConfig] = {
         embedding_model="gpt-oss:20b",
     ),
     LLMProvider.OPENAI: ProviderTestConfig(
-        completion_model="gpt-5-nano",
-        reasoning_model="gpt-5-nano",
-        # Slightly more powerful so that it doesn't get caught in a loop of logic
-        image_model="gpt-5-mini",
+        # Mini supports Chat Completions tools without overriding the default reasoning effort.
+        completion_model="gpt-5.4-mini",
+        # Luna reasons by default; Mini requires an explicit effort to enable reasoning.
+        reasoning_model="gpt-6-luna",
+        image_model="gpt-5.4-mini",
         embedding_model="text-embedding-ada-002",
         client_config={"timeout": 10},
     ),
@@ -257,10 +258,12 @@ PROVIDER_TEST_CONFIGS: dict[LLMProvider, ProviderTestConfig] = {
     # See RERANK_INFRA_NOT_CONFIGURED_IN_CI in tests/integration/test_rerank.py.
     LLMProvider.TOGETHER: ProviderTestConfig(
         completion_model="Qwen/Qwen3.5-9B",
-        # Together removed gpt-oss-20b from serverless on 2026-09-15 (400 "Unable to access
-        # non-serverless model"); the 120b sibling stays serverless and reports reasoning in the
-        # `reasoning` field TogetherProvider reads, including while streaming.
-        reasoning_model="openai/gpt-oss-120b",
+        # Together removed gpt-oss-20b from serverless on 2026-09-15 and gpt-oss-120b on
+        # 2026-12-09, both with the 400 "Unable to access non-serverless model". DeepSeek-V4.1-Flash
+        # is the serverless reasoning model this suite already exercises on Together (see
+        # _CACHING_MODELS and HOSTED_MODELS), it takes reasoning_effort, and TogetherProvider reads
+        # the trace from either the `reasoning` or the `reasoning_content` field.
+        reasoning_model="deepseek-ai/DeepSeek-V4.1-Flash",
         embedding_model="intfloat/multilingual-e5-large-instruct",
         video_model="ByteDance/Seedance-2.0",
         client_config={"timeout": 10},

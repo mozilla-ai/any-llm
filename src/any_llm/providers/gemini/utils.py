@@ -784,6 +784,27 @@ def _extract_usage_dict(response: types.GenerateContentResponse) -> dict[str, An
     return usage
 
 
+def _grounding_annotations(candidate: types.Candidate | None) -> list[dict[str, Any]]:
+    """Return the web sources that grounded this candidate, as URL citations.
+
+    Gemini lists them under ``candidate.grounding_metadata.grounding_chunks[].web``; the
+    OpenAI-shaped response carries the same information as ``message.annotations``.
+    """
+    if candidate is None:
+        return []
+    metadata = candidate.grounding_metadata
+    if not isinstance(metadata, types.GroundingMetadata):
+        return []
+    annotations: list[dict[str, Any]] = []
+    for chunk in metadata.grounding_chunks or []:
+        web = chunk.web
+        if web is not None and web.uri:
+            annotations.append(
+                {"type": "url_citation", "url_citation": {"url": web.uri, "title": web.title or web.uri}}
+            )
+    return annotations
+
+
 def _web_search_query_count(response: types.GenerateContentResponse) -> int:
     """Count the Google Search queries the model ran to ground its answer.
 
@@ -1032,6 +1053,7 @@ def _convert_response_to_response_dict(
                         "images": images or None,
                         "audio": audio,
                         "extra_content": message_extra_content,
+                        "annotations": _grounding_annotations(candidate) or None,
                         "refusal": _GEMINI_CONTENT_FILTER_REFUSAL if mapped_finish_reason == "content_filter" else None,
                     },
                     "finish_reason": _resolve_finish_reason(mapped_finish_reason, bool(tool_calls_list)) or "stop",
@@ -1232,6 +1254,7 @@ def _create_openai_chunk_from_google_chunk(
     delta = ChoiceDelta(
         content=content or None,
         role="assistant",
+        annotations=_grounding_annotations(candidate) or None,
         refusal=_GEMINI_CONTENT_FILTER_REFUSAL if finish_reason == "content_filter" else None,
         reasoning=Reasoning(content=reasoning_content) if reasoning_content else None,
         tool_calls=tool_calls_list or None,

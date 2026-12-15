@@ -33,6 +33,7 @@ from any_llm.types.completion import (
     Function,
     PromptTokensDetails,
     Reasoning,
+    ServerToolUsage,
 )
 from any_llm.types.model import Model
 from any_llm.utils.messages_compat import sampling_params_in_extra_body
@@ -516,6 +517,11 @@ def _convert_usage(usage: Usage) -> CompletionUsage:
         total_tokens=prompt_tokens + usage.output_tokens,
         prompt_tokens_details=details,
         inference_geo=usage.inference_geo,
+        server_tool_use=(
+            ServerToolUsage(web_search_requests=usage.server_tool_use.web_search_requests)
+            if usage.server_tool_use is not None
+            else None
+        ),
     )
 
 
@@ -608,11 +614,19 @@ def _convert_response(response: Message) -> ChatCompletion:
     )
 
 
-def _convert_tool_spec(openai_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert OpenAI tool specification to Anthropic format."""
+def _convert_tool_spec(openai_tools: list[dict[str, Any]], *, provider_name: str = "anthropic") -> list[dict[str, Any]]:
+    """Convert OpenAI function tools and pass other declarations through for Anthropic to validate."""
     anthropic_tools = []
     for tool in openai_tools:
+        if tool.get("type") == "custom" and "custom" in tool:
+            msg = "OpenAI custom tools"
+            raise UnsupportedParameterError(
+                msg,
+                provider_name,
+                "Use an OpenAI function tool or an Anthropic native tool declaration instead.",
+            )
         if tool.get("type") != "function":
+            anthropic_tools.append(tool.copy())
             continue
 
         function = tool["function"]
@@ -791,7 +805,7 @@ def _convert_params(params: CompletionParams, **kwargs: Any) -> dict[str, Any]:
         params.max_tokens = DEFAULT_MAX_TOKENS
 
     if params.tools:
-        params.tools = _convert_tool_spec(params.tools)
+        params.tools = _convert_tool_spec(params.tools, provider_name=provider_name)
 
     if params.tool_choice is not None or params.parallel_tool_calls is not None:
         params.tool_choice = _convert_tool_choice(params)

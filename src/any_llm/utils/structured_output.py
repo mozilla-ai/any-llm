@@ -146,9 +146,9 @@ def parse_responses_output(response: Any, response_format: type) -> ParsedRespon
     re-validating the whole response. Strict validation is brittle: providers can return output
     items that a raw ``Response`` accepts but the stricter ``ParsedResponse`` output union
     rejects (e.g. Fireworks echoes the request input back as a ``role="user"`` / ``input_text``
-    message). The structured JSON is parsed out of each assistant ``output_text`` into
-    ``response_format``; all other content and items are preserved untouched. Works with both
-    Pydantic ``BaseModel`` subclasses and dataclass types.
+    message). Parse ``output_text`` into ``response_format`` for final-answer messages and
+    messages without a phase. Preserve commentary and other output items. Works with
+    both Pydantic ``BaseModel`` subclasses and dataclass types.
 
     Returns ``None`` (after logging a warning) if ``response`` is not an OpenAI ``Response``
     (e.g. an OpenResponses ``ResponseResource`` whose schema diverges), so callers can fall
@@ -175,10 +175,11 @@ def parse_responses_output(response: Any, response_format: type) -> ParsedRespon
     # provider output items that diverge from the strict response schema.
     dumped = response.model_dump(by_alias=True, warnings=False)
 
-    # Parse the structured JSON out of each assistant ``output_text`` into the requested type.
     # Non-text content (refusals, echoed ``input_text``) and non-message items are left as-is.
     for item in dumped.get("output") or []:
         if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        if item.get("phase") not in (None, "final_answer"):
             continue
         for content in item.get("content") or []:
             if isinstance(content, dict) and content.get("type") == "output_text" and content.get("text"):

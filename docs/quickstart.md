@@ -207,6 +207,10 @@ print(response.output_text)
 
 Coverage varies by provider. Check the Responses column in [providers](providers.md), and the notes below for parameters a provider rejects.
 
+When any-llm parses a structured response locally, such as with a dataclass `response_format`,
+it parses final-answer messages and messages without a phase into the requested type. Commentary
+text stays available in `response.output`.
+
 ### Gemini
 
 Gemini maps text-only `responses()` calls to Google's [Interactions API](https://ai.google.dev/gemini-api/docs/interactions). The existing `completion()` method continues to use `generateContent`.
