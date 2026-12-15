@@ -81,6 +81,11 @@ def test_get_provider_enum_valid_provider() -> None:
     assert provider_enum == LLMProvider.OPENAI
 
 
+@pytest.mark.parametrize("provider_key", ["OpenAI", " OPENAI "])
+def test_get_provider_enum_normalizes_provider_name(provider_key: str) -> None:
+    assert AnyLLM.get_provider_enum(provider_key) is LLMProvider.OPENAI
+
+
 def test_get_provider_enum_invalid_provider() -> None:
     """Test get_provider_enum raises UnsupportedProviderError for invalid provider."""
     with pytest.raises(UnsupportedProviderError) as exc_info:
