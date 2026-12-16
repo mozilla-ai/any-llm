@@ -1,6 +1,17 @@
 import enum
 import json
-from collections.abc import Mapping, Sequence
+import typing
+from collections import ChainMap, Counter, OrderedDict, defaultdict, deque
+from collections.abc import (
+    Collection,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    MutableSequence,
+    MutableSet,
+    Sequence,
+)
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Annotated, Any, Literal, NewType, NotRequired, TypedDict
@@ -317,3 +328,153 @@ def test_callable_to_tool_newtype_parameters() -> None:
     assert properties["users"]["items"] == {"type": "integer"}
     assert properties["owner"]["type"] == "integer"
     assert properties["quotas"]["additionalProperties"] == {"type": "integer"}
+
+
+def test_callable_to_tool_collection_hints() -> None:
+    """Abstract and concrete collection annotations produce array or object schemas."""
+
+    class Payload(BaseModel):
+        tags: Iterable[str]
+        weights: MutableMapping[str, float]
+        counts: Counter[str]
+
+    def process(
+        tags: Iterable[str],
+        ids: Collection[int],
+        scores: MutableSequence[float],
+        unique_names: AbstractSet[str],
+        mutable_ids: MutableSet[int],
+        queue: deque[int],
+        weights: MutableMapping[str, float],
+        grouped: defaultdict[str, list[int]],
+        ordered: OrderedDict[str, bool],
+        merged: ChainMap[str, int],
+        counts: Counter[str],
+        typing_aliases: typing.Deque[str],  # noqa: UP006
+        typing_set: typing.AbstractSet[int],
+        typing_mapping: typing.DefaultDict[str, float],  # noqa: UP006
+        typing_counter: typing.Counter[str],
+        payload: Payload,
+        optional_tags: Iterable[int] | None = None,
+        annotated_map: Annotated[MutableMapping[str, bool], "meta"] | None = None,
+    ) -> None:
+        """Process collection parameters."""
+
+    props = callable_to_tool(process)["function"]["parameters"]["properties"]
+
+    assert props["tags"]["type"] == "array"
+    assert props["tags"]["items"] == {"type": "string"}
+    assert "uniqueItems" not in props["tags"]
+
+    assert props["ids"]["type"] == "array"
+    assert props["ids"]["items"] == {"type": "integer"}
+    assert "uniqueItems" not in props["ids"]
+
+    assert props["scores"]["type"] == "array"
+    assert props["scores"]["items"] == {"type": "number"}
+    assert "uniqueItems" not in props["scores"]
+
+    assert props["unique_names"]["type"] == "array"
+    assert props["unique_names"]["items"] == {"type": "string"}
+    assert props["unique_names"]["uniqueItems"] is True
+
+    assert props["mutable_ids"]["type"] == "array"
+    assert props["mutable_ids"]["items"] == {"type": "integer"}
+    assert props["mutable_ids"]["uniqueItems"] is True
+
+    assert props["queue"]["type"] == "array"
+    assert props["queue"]["items"] == {"type": "integer"}
+    assert "uniqueItems" not in props["queue"]
+
+    assert props["weights"]["type"] == "object"
+    assert props["weights"]["additionalProperties"] == {"type": "number"}
+
+    assert props["grouped"]["type"] == "object"
+    assert props["grouped"]["additionalProperties"] == {"type": "array", "items": {"type": "integer"}}
+
+    assert props["ordered"]["type"] == "object"
+    assert props["ordered"]["additionalProperties"] == {"type": "boolean"}
+
+    assert props["merged"]["type"] == "object"
+    assert props["merged"]["additionalProperties"] == {"type": "integer"}
+
+    assert props["counts"]["type"] == "object"
+    assert props["counts"]["additionalProperties"] == {"type": "integer"}
+
+    assert props["typing_aliases"]["type"] == "array"
+    assert props["typing_aliases"]["items"] == {"type": "string"}
+
+    assert props["typing_set"]["type"] == "array"
+    assert props["typing_set"]["items"] == {"type": "integer"}
+    assert props["typing_set"]["uniqueItems"] is True
+
+    assert props["typing_mapping"]["type"] == "object"
+    assert props["typing_mapping"]["additionalProperties"] == {"type": "number"}
+
+    assert props["typing_counter"]["type"] == "object"
+    assert props["typing_counter"]["additionalProperties"] == {"type": "integer"}
+
+    assert props["payload"]["properties"]["tags"] == {"type": "array", "items": {"type": "string"}}
+    assert props["payload"]["properties"]["weights"] == {
+        "type": "object",
+        "additionalProperties": {"type": "number"},
+    }
+    assert props["payload"]["properties"]["counts"] == {
+        "type": "object",
+        "additionalProperties": {"type": "integer"},
+    }
+
+    assert props["optional_tags"]["type"] == "array"
+    assert props["optional_tags"]["items"] == {"type": "integer"}
+
+    assert props["annotated_map"]["type"] == "object"
+    assert props["annotated_map"]["additionalProperties"] == {"type": "boolean"}
+
+
+def test_callable_to_tool_bare_collection_hints() -> None:
+    """Unparametrized collection annotations default items or values cleanly."""
+
+    def accept_bare(
+        bare_set: set,  # type: ignore[type-arg]
+        bare_frozenset: frozenset,  # type: ignore[type-arg]
+        bare_deque: deque,  # type: ignore[type-arg]
+        bare_seq: Sequence,  # type: ignore[type-arg]
+        bare_iter: Iterable,  # type: ignore[type-arg]
+        bare_abstract_set: AbstractSet,  # type: ignore[type-arg]
+        bare_mapping: Mapping,  # type: ignore[type-arg]
+        bare_mut_mapping: MutableMapping,  # type: ignore[type-arg]
+        bare_defaultdict: defaultdict,  # type: ignore[type-arg]
+        bare_ordered: OrderedDict,  # type: ignore[type-arg]
+        bare_chain: ChainMap,  # type: ignore[type-arg]
+        bare_counter: Counter,  # type: ignore[type-arg]
+        bare_typing_list: typing.List,  # type: ignore[type-arg]  # noqa: UP006
+        bare_typing_dict: typing.Dict,  # type: ignore[type-arg]  # noqa: UP006
+        bare_typing_set: typing.AbstractSet,  # type: ignore[type-arg]
+    ) -> None:
+        """Accept unparametrized collections."""
+
+    props = callable_to_tool(accept_bare)["function"]["parameters"]["properties"]
+
+    for name in ("bare_deque", "bare_seq", "bare_iter", "bare_typing_list"):
+        assert props[name]["type"] == "array", name
+        assert props[name]["items"] == {"type": "string"}, name
+        assert "uniqueItems" not in props[name], name
+
+    for name in ("bare_set", "bare_frozenset", "bare_abstract_set", "bare_typing_set"):
+        assert props[name]["type"] == "array", name
+        assert props[name]["items"] == {"type": "string"}, name
+        assert props[name]["uniqueItems"] is True, name
+
+    for name in (
+        "bare_mapping",
+        "bare_mut_mapping",
+        "bare_defaultdict",
+        "bare_ordered",
+        "bare_chain",
+        "bare_typing_dict",
+    ):
+        assert props[name]["type"] == "object", name
+        assert props[name]["additionalProperties"] == {"type": "string"}, name
+
+    assert props["bare_counter"]["type"] == "object"
+    assert props["bare_counter"]["additionalProperties"] == {"type": "integer"}

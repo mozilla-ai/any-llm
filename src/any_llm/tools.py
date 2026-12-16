@@ -7,7 +7,18 @@ import enum
 import inspect
 import sys
 import types as _types
-from collections.abc import Callable, Mapping, Sequence
+from collections import ChainMap, Counter, OrderedDict, defaultdict, deque
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    MutableSequence,
+    MutableSet,
+    Sequence,
+)
+from collections.abc import Set as AbstractSet
 from contextvars import ContextVar
 from copy import copy
 from datetime import date, datetime, time
@@ -32,6 +43,10 @@ _EXPANDING_TYPES: ContextVar[frozenset[Any]] = ContextVar("_EXPANDING_TYPES", de
 
 # Pydantic < 2.11 has no validate_by_alias and ignores the key, so aliases stay accepted there.
 _PYDANTIC_HAS_VALIDATE_BY_ALIAS = "validate_by_alias" in ConfigDict.__annotations__
+
+_SET_COLLECTION_TYPES = (set, frozenset, AbstractSet, MutableSet)
+_ARRAY_COLLECTION_TYPES = (list, deque, Sequence, MutableSequence, Collection, Iterable, *_SET_COLLECTION_TYPES)
+_MAPPING_COLLECTION_TYPES = (dict, Mapping, MutableMapping, defaultdict, OrderedDict, ChainMap)
 
 
 def callable_to_tool(func: Callable[..., Any]) -> dict[str, Any]:
@@ -141,11 +156,14 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
     - NewType -> schema of its underlying type
     - bytes -> string with contentEncoding base64
     - datetime/date/time -> string with format date-time/date/time
-    - list[T] / Sequence[T] / set[T] / frozenset[T] -> array with items=schema(T)
-      - set/frozenset include uniqueItems=true
-      - list without type args defaults items to string
-    - dict[K,V] / Mapping[K,V] -> object with additionalProperties=schema(V)
-      - dict without type args defaults additionalProperties to string
+    - list[T] / deque[T] / Sequence[T] / MutableSequence[T] / Collection[T] / Iterable[T] /
+      set[T] / frozenset[T] / AbstractSet[T] / MutableSet[T] -> array with items=schema(T)
+      - set, frozenset, AbstractSet and MutableSet include uniqueItems=true
+      - unparametrized forms default items to string
+    - dict[K,V] / Mapping[K,V] / MutableMapping[K,V] / defaultdict[K,V] / OrderedDict[K,V] /
+      ChainMap[K,V] -> object with additionalProperties=schema(V)
+      - unparametrized forms default additionalProperties to string
+    - Counter[K] / Counter -> object with additionalProperties=integer
     - tuple[T1, T2, ...] -> array with prefixItems per element and min/maxItems
     - tuple[T, ...] -> array with items=schema(T)
     - Union[X, Y] and X | Y -> anyOf=[schema(X), schema(Y)] (without top-level type)
@@ -222,11 +240,6 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         return {"type": "string", "format": "date"}
     if python_type is time:
         return {"type": "string", "format": "time"}
-
-    if python_type is list:
-        return {"type": "array", "items": {"type": "string"}}
-    if python_type is dict:
-        return {"type": "object", "additionalProperties": {"type": "string"}}
 
     if origin is _Literal:
         # Literal[Color.RED] holds the Enum member; the model sends (and the schema must list) its value.
@@ -348,11 +361,12 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
             schema_pd["required"] = pd_required
         return schema_pd
 
-    if origin in (list, Sequence, set, frozenset):
+    collection_type = origin if origin is not None else python_type
+    if collection_type in _ARRAY_COLLECTION_TYPES:
         item_type = args[0] if args else Any
         item_schema = _python_type_to_json_schema(item_type)
         schema_arr: dict[str, Any] = {"type": "array", "items": item_schema}
-        if origin in (set, frozenset):
+        if collection_type in _SET_COLLECTION_TYPES:
             schema_arr["uniqueItems"] = True
         return schema_arr
     if origin is tuple:
@@ -368,7 +382,10 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
             "maxItems": len(prefix_items),
         }
 
-    if origin in (dict, Mapping):
+    if collection_type is Counter:
+        return {"type": "object", "additionalProperties": {"type": "integer"}}
+
+    if collection_type in _MAPPING_COLLECTION_TYPES:
         value_type = args[1] if len(args) >= 2 else Any
         value_schema = _python_type_to_json_schema(value_type)
         return {"type": "object", "additionalProperties": value_schema}
