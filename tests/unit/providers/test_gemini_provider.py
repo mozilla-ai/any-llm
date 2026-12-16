@@ -997,6 +997,19 @@ async def test_completion_inside_agent_loop(agent_loop_messages: list[dict[str, 
 @pytest.mark.parametrize(
     ("model_id", "reasoning_effort", "expected"),
     [
+        ("gemini-4-hydrogen", "low", {"includeThoughts": True, "thinkingLevel": "LOW"}),
+        ("gemini-4-hydrogen", "xhigh", {"includeThoughts": True, "thinkingLevel": "XHIGH"}),
+        ("gemini-4-hydrogen", "max", {"includeThoughts": True, "thinkingLevel": "XHIGH"}),
+        ("gemini-4-neon", "xhigh", {"includeThoughts": True, "thinkingLevel": "XHIGH"}),
+        ("gemini-4-neon", "medium", {"includeThoughts": True, "thinkingLevel": "MEDIUM"}),
+        ("gemini-4-carbon", "xhigh", {"includeThoughts": True, "thinkingLevel": "HIGH"}),
+        ("gemini-4-argon", "max", {"includeThoughts": True, "thinkingLevel": "HIGH"}),
+        ("gemini-4-hydrogen-custom", "xhigh", {"includeThoughts": True, "thinkingLevel": "HIGH"}),
+        (
+            "projects/p/locations/l/publishers/google/models/gemini-4-hydrogen",
+            "xhigh",
+            {"includeThoughts": True, "thinkingLevel": "XHIGH"},
+        ),
         ("gemini-3.8-flash", "low", {"includeThoughts": True, "thinkingLevel": "LOW"}),
         ("gemini-3.7-flash", "medium", {"includeThoughts": True, "thinkingLevel": "MEDIUM"}),
         ("gemini-3.6-flash", "minimal", {"includeThoughts": True, "thinkingLevel": "MINIMAL"}),
@@ -1050,6 +1063,11 @@ def test_gemini_reasoning_effort_matches_documented_thinking_config(
 @pytest.mark.parametrize(
     ("model_id", "reasoning_effort"),
     [
+        ("gemini-4-hydrogen", "minimal"),
+        ("gemini-4-neon", "minimal"),
+        ("gemini-4-carbon", "minimal"),
+        ("gemini-4-argon", "minimal"),
+        ("gemini-4-hydrogen", "none"),
         ("gemini-3.8-flash", "minimal"),
         ("gemini-3.1-flash-image", "low"),
         ("gemini-3.1-flash-lite-image", "low"),
@@ -1114,6 +1132,7 @@ def test_gemini_preserves_default_thinking_config_wire_behavior(
 @pytest.mark.parametrize(
     ("model_id", "reasoning_effort", "expected"),
     [
+        ("gemini-4-hydrogen", "xhigh", {"include_thoughts": True, "thinking_level": "XHIGH"}),
         ("gemini-3.8-flash", "high", {"include_thoughts": True, "thinking_level": "HIGH"}),
         ("gemini-2.5-flash", "none", {"thinking_budget": 0}),
     ],
