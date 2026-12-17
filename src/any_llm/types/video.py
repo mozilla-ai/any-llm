@@ -195,7 +195,7 @@ class VideoGenerationParams(BaseModel):
             tier = self.resolution.lower()
             if tier == "4k":
                 short_side = 2160
-            elif tier.endswith("p") and tier[:-1].isdecimal():
+            elif tier.endswith("p") and tier[:-1].isdecimal() and int(tier[:-1]) > 0:
                 short_side = int(tier[:-1])
             else:
                 msg = f"resolution must be a short side such as 720p, or 4k, not {self.resolution!r}"

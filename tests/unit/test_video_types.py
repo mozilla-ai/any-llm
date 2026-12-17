@@ -130,3 +130,15 @@ def test_check_provider_options_rejects_an_option_that_contradicts_a_shared_fiel
     params = VideoGenerationParams(model_id="m", prompt="p", seconds=5)
     with pytest.raises(InvalidRequestError, match="seconds=5 conflicts with duration=10"):
         params.check_provider_options({"duration": ("seconds", 5)}, {"duration": 10})
+
+
+@pytest.mark.parametrize("resolution", ["0p", "00p", "0000p"])
+def test_parse_shape_rejects_a_zero_resolution(resolution: str) -> None:
+    with pytest.raises(InvalidRequestError, match="resolution must be a short side"):
+        VideoGenerationParams(model_id="m", prompt="a cat", resolution=resolution).parse_shape()
+
+
+def test_parse_shape_accepts_a_positive_resolution() -> None:
+    shape = VideoGenerationParams(model_id="m", prompt="a cat", resolution="0720p").parse_shape()
+    assert shape is not None
+    assert shape.short_side == 720
