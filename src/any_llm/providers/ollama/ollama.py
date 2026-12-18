@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import uuid
 from typing import TYPE_CHECKING, Any, Literal
 
 from typing_extensions import override
@@ -93,6 +94,11 @@ class OllamaProvider(AnyLLM):
             converted_params["think"] = REASONING_EFFORT_TO_OLLAMA_THINK[params.reasoning_effort]
         converted_params.update(kwargs)
 
+        # Ollama rejects a plain string for slice options, so a single stop sequence must be a list.
+        stop = converted_params.get("stop")
+        if isinstance(stop, str):
+            converted_params["stop"] = [stop]
+
         max_tokens = converted_params.pop("max_tokens", None)
         max_completion_tokens = converted_params.pop("max_completion_tokens", None)
         requested_max_tokens = max_completion_tokens if max_completion_tokens is not None else max_tokens
@@ -131,7 +137,7 @@ class OllamaProvider(AnyLLM):
     @override
     def _convert_completion_chunk_response(response: Any, **kwargs: Any) -> ChatCompletionChunk:
         """Convert Ollama chunk response to OpenAI format."""
-        return _create_openai_chunk_from_ollama_chunk(response)
+        return _create_openai_chunk_from_ollama_chunk(response, chunk_id=kwargs.get("chunk_id"))
 
     @staticmethod
     @override
@@ -187,6 +193,11 @@ class OllamaProvider(AnyLLM):
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
         self.client = AsyncClient(host=api_base, **kwargs)
+
+    @override
+    def _owned_clients(self) -> list[object]:
+        # AsyncClient has no close() before ollama 0.6.2, so close the httpx client it wraps.
+        return [self.client._client]
 
     @override
     def _verify_and_set_api_key(self, api_key: str | None = None) -> str | None:
@@ -264,9 +275,12 @@ class OllamaProvider(AnyLLM):
         # monotonically increasing index so each tool call stays in its own slot.
         tool_call_index = 0
         received_done = False
+        # One id for the whole stream: OpenAI clients group chunks by it, so a
+        # fresh id per chunk splits one reply into one message per token.
+        stream_id = f"chatcmpl-{uuid.uuid4()}"
         async for chunk in response:
             received_done = received_done or chunk.done is True
-            converted = self._convert_completion_chunk_response(chunk)
+            converted = self._convert_completion_chunk_response(chunk, chunk_id=stream_id)
             for choice in converted.choices:
                 delta = choice.delta
                 if delta is not None and delta.tool_calls:

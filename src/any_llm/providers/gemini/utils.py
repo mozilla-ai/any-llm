@@ -5,6 +5,7 @@ import mimetypes
 import re
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
@@ -13,7 +14,6 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 
 from google.genai import types
-from google.genai.pagers import Pager
 from pydantic import ValidationError
 
 from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
@@ -278,8 +278,14 @@ def _decode_base64(encoded_data: str, field_name: str, provider_name: str) -> by
         raise InvalidRequestError(msg, exc, provider_name) from exc
 
 
+def _nested_dict(block: dict[str, Any], key: str) -> dict[str, Any]:
+    """Return ``block[key]`` if it is a dict, else an empty dict, so a null or malformed payload fails validation."""
+    value = block.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 def _convert_image_url_to_part(block: dict[str, Any], provider_name: str) -> types.Part:
-    url = block.get("image_url", {}).get("url")
+    url = _nested_dict(block, "image_url").get("url")
     if not isinstance(url, str) or not url:
         msg = "image_url.url is required for image content"
         raise InvalidRequestError(msg, provider_name=provider_name)
@@ -308,7 +314,8 @@ def _convert_input_audio_to_part(block: dict[str, Any], provider_name: str) -> t
 
 
 def _convert_file_to_part(block: dict[str, Any], provider_name: str) -> types.Part:
-    file_data = block.get("file", {}).get("file_data")
+    file = _nested_dict(block, "file")
+    file_data = file.get("file_data")
     if not isinstance(file_data, str) or not file_data:
         msg = "file.file_data is required for file content"
         raise InvalidRequestError(msg, provider_name=provider_name)
@@ -319,11 +326,29 @@ def _convert_file_to_part(block: dict[str, Any], provider_name: str) -> types.Pa
 
     # A provider-hosted file URI carries no extension, so the block's filename is the only
     # MIME hint available for a file referenced by URI, including one uploaded through the Files API.
-    filename = block.get("file", {}).get("filename")
+    filename = file.get("filename")
     guessed_type = mimetypes.guess_type(filename)[0] if isinstance(filename, str) and filename else None
     if guessed_type is None:
         guessed_type, _ = mimetypes.guess_type(file_data)
     return types.Part.from_uri(file_uri=file_data, mime_type=guessed_type or "application/octet-stream")
+
+
+def _convert_embedding_input(element: str | list[dict[str, Any]], provider_name: str) -> types.Content:
+    """Turn one embedding input (text, or content parts to fuse into one vector) into one Content."""
+    if isinstance(element, str):
+        return types.Content(parts=[types.Part(text=element)])
+    parts: list[types.Part] = []
+    for block in element:
+        block_type = block.get("type")
+        if block_type == "text":
+            parts.append(types.Part(text=block["text"]))
+        elif block_type == "image_url":
+            parts.append(_convert_image_url_to_part(block, provider_name))
+        elif block_type == "input_audio":
+            parts.append(_convert_input_audio_to_part(block, provider_name))
+        else:
+            parts.append(_convert_file_to_part(block, provider_name))
+    return types.Content(parts=parts)
 
 
 def _is_decodable_signature(signature: str) -> bool:
@@ -557,6 +582,14 @@ def _convert_messages(
             parts = _code_execution_parts(message)
             # The model's own text belongs in its turn, ahead of any function calls it made.
             content = message.get("content")
+            if isinstance(content, list) and not message.get("tool_calls"):
+                # OpenAI also accepts assistant content as a list of text and refusal parts. Gemini has no
+                # refusal part, so a refusal is replayed as the text the model said, in its place.
+                content = "".join(
+                    part["text"] if part.get("type") == "text" else part.get("refusal") or ""
+                    for part in content
+                    if part.get("type") in ("text", "refusal")
+                )
             has_text = isinstance(content, str) and content
             # Code execution parts already give the turn content, so it needs no empty text part.
             if has_text or not (parts or message.get("tool_calls")):
@@ -749,6 +782,27 @@ def _extract_usage_dict(response: types.GenerateContentResponse) -> dict[str, An
     if web_search_requests := _web_search_query_count(response):
         usage["server_tool_use"] = ServerToolUsage(web_search_requests=web_search_requests)
     return usage
+
+
+def _grounding_annotations(candidate: types.Candidate | None) -> list[dict[str, Any]]:
+    """Return the web sources that grounded this candidate, as URL citations.
+
+    Gemini lists them under ``candidate.grounding_metadata.grounding_chunks[].web``; the
+    OpenAI-shaped response carries the same information as ``message.annotations``.
+    """
+    if candidate is None:
+        return []
+    metadata = candidate.grounding_metadata
+    if not isinstance(metadata, types.GroundingMetadata):
+        return []
+    annotations: list[dict[str, Any]] = []
+    for chunk in metadata.grounding_chunks or []:
+        web = chunk.web
+        if web is not None and web.uri:
+            annotations.append(
+                {"type": "url_citation", "url_citation": {"url": web.uri, "title": web.title or web.uri}}
+            )
+    return annotations
 
 
 def _web_search_query_count(response: types.GenerateContentResponse) -> int:
@@ -999,6 +1053,7 @@ def _convert_response_to_response_dict(
                         "images": images or None,
                         "audio": audio,
                         "extra_content": message_extra_content,
+                        "annotations": _grounding_annotations(candidate) or None,
                         "refusal": _GEMINI_CONTENT_FILTER_REFUSAL if mapped_finish_reason == "content_filter" else None,
                     },
                     "finish_reason": _resolve_finish_reason(mapped_finish_reason, bool(tool_calls_list)) or "stop",
@@ -1036,10 +1091,51 @@ def _convert_response_to_response_dict(
     return response_dict
 
 
+def _extract_embedding_prompt_tokens(result: types.EmbedContentResponse) -> int | None:
+    """Return the prompt token count an embedding response reports, or None when it reports none.
+
+    ``usage_metadata.prompt_token_count`` is authoritative when the service sends it. A response
+    that only carries per-embedding statistics sums them, and one that carries neither returns
+    None so the caller can count the tokens itself instead of reporting zero.
+    """
+    # google-genai before 3.1 has no EmbedContentResponse.usage_metadata field.
+    usage_metadata = getattr(result, "usage_metadata", None)
+    if usage_metadata is not None and usage_metadata.prompt_token_count is not None:
+        return int(usage_metadata.prompt_token_count)
+
+    statistics_counts = [
+        int(statistics.token_count)
+        for embedding in result.embeddings or []
+        if (statistics := embedding.statistics) is not None and statistics.token_count is not None
+    ]
+    return sum(statistics_counts) if statistics_counts else None
+
+
+def _count_tokens_config(embed_config: Any) -> types.CountTokensConfig | None:
+    """Carry the caller's per-request HTTP options over to the countTokens request.
+
+    Only ``http_options`` transfers: a timeout and extra headers apply to every request of the
+    call, while the rest of an embedding config (output dimensionality, task type) means nothing
+    to countTokens.
+    """
+    if isinstance(embed_config, types.EmbedContentConfig):
+        http_options = embed_config.http_options
+    elif isinstance(embed_config, dict):
+        http_options = embed_config.get("http_options")
+    else:
+        http_options = None
+    return types.CountTokensConfig(http_options=http_options) if http_options else None
+
+
 def _create_openai_embedding_response_from_google(
-    model: str, result: types.EmbedContentResponse
+    model: str, result: types.EmbedContentResponse, prompt_tokens: int | None = None
 ) -> CreateEmbeddingResponse:
-    """Convert a Google embedding response to an OpenAI-compatible format."""
+    """Convert a Google embedding response to an OpenAI-compatible format.
+
+    ``prompt_tokens`` is the count the caller resolved for a response that reports none of its
+    own, as the Developer API's ``batchEmbedContents`` does. Left out, the count comes from the
+    response.
+    """
 
     data = [
         Embedding(
@@ -1051,7 +1147,9 @@ def _create_openai_embedding_response_from_google(
         if embedding.values
     ]
 
-    usage = Usage(prompt_tokens=0, total_tokens=0)
+    if prompt_tokens is None:
+        prompt_tokens = _extract_embedding_prompt_tokens(result) or 0
+    usage = Usage(prompt_tokens=prompt_tokens, total_tokens=prompt_tokens)
 
     return CreateEmbeddingResponse(
         data=data,
@@ -1156,6 +1254,7 @@ def _create_openai_chunk_from_google_chunk(
     delta = ChoiceDelta(
         content=content or None,
         role="assistant",
+        annotations=_grounding_annotations(candidate) or None,
         refusal=_GEMINI_CONTENT_FILTER_REFUSAL if finish_reason == "content_filter" else None,
         reasoning=Reasoning(content=reasoning_content) if reasoning_content else None,
         tool_calls=tool_calls_list or None,
@@ -1182,7 +1281,7 @@ def _create_openai_chunk_from_google_chunk(
     )
 
 
-def _convert_models_list(models_list: Pager[types.Model]) -> list[Model]:
+def _convert_models_list(models_list: Iterable[types.Model]) -> list[Model]:
     return [
         Model(
             id=_MODEL_RESOURCE_PREFIX.sub("", model.name) if model.name else "Unknown",

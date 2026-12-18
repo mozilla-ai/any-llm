@@ -174,10 +174,14 @@ def _openai_messages_to_responses_input(messages: list[dict[str, Any]]) -> list[
                     url = (part.get("image_url") or {}).get("url", "")
                     parts.append({"type": "input_image", "image_url": url, "detail": "auto"})
                 elif ptype == "file":
-                    file_data = (part.get("file") or {}).get("file_data", "")
+                    file_obj = part.get("file") or {}
+                    file_data = file_obj.get("file_data", "")
                     # A URL document reaches here as a plain URL in file_data; Responses takes it as file_url.
                     if file_data.startswith("data:"):
-                        parts.append({"type": "input_file", "file_data": file_data})
+                        input_file: dict[str, Any] = {"type": "input_file", "file_data": file_data}
+                        if file_obj.get("filename"):
+                            input_file["filename"] = file_obj["filename"]
+                        parts.append(input_file)
                     else:
                         parts.append({"type": "input_file", "file_url": file_data})
                 else:

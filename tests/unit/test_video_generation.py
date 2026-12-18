@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -250,29 +251,75 @@ async def test_apoll_video_returns_a_failed_job_instead_of_raising() -> None:
 async def test_apoll_video_times_out_with_the_last_status() -> None:
     base = _base()
     base.aretrieve_video = AsyncMock(return_value=_job("in_progress"))
+    loop = asyncio.get_running_loop()
+    start = loop.time()
 
-    with (
-        patch("any_llm.any_llm.asyncio.sleep", AsyncMock()),
-        patch("any_llm.any_llm.time", Mock(monotonic=Mock(side_effect=[0.0, 1.0, 10.0]))),
-        pytest.raises(TimeoutError, match="vid-1 is still in_progress after 10 seconds"),
-    ):
-        await AnyLLM.apoll_video(base, "vid-1", poll_interval=1.0, timeout=10)
+    with pytest.raises(TimeoutError, match=r"vid-1 is still in_progress after 0\.05 seconds"):
+        await AnyLLM.apoll_video(base, "vid-1", poll_interval=5.0, timeout=0.05)
+
+    assert loop.time() - start < 1.0
+    # The wait between polls overruns the budget, so no retrieval follows it.
+    assert base.aretrieve_video.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_apoll_video_times_out_when_a_retrieval_crosses_the_deadline() -> None:
+    base = _base()
+
+    async def slow_retrieval(*args: object, **kwargs: object) -> VideoJob:
+        await asyncio.sleep(0.3)
+        return _job("completed")
+
+    base.aretrieve_video = AsyncMock(side_effect=slow_retrieval)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    with pytest.raises(TimeoutError, match=r"vid-1 is still unknown after 0\.05 seconds"):
+        await AnyLLM.apoll_video(base, "vid-1", timeout=0.05)
+
+    assert loop.time() - start < 1.0
+    assert base.aretrieve_video.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_apoll_video_keeps_the_last_status_when_a_later_retrieval_times_out() -> None:
+    base = _base()
+    retrievals = 0
+
+    async def retrieval(*args: object, **kwargs: object) -> VideoJob:
+        nonlocal retrievals
+        retrievals += 1
+        if retrievals == 1:
+            return _job("queued")
+        await asyncio.sleep(0.3)
+        return _job("completed")
+
+    base.aretrieve_video = AsyncMock(side_effect=retrieval)
+
+    with pytest.raises(TimeoutError, match=r"vid-1 is still queued after 0\.1 seconds"):
+        await AnyLLM.apoll_video(base, "vid-1", poll_interval=0.02, timeout=0.1)
 
     assert base.aretrieve_video.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_apoll_video_without_timeout_never_checks_the_clock() -> None:
+async def test_apoll_video_passes_a_provider_timeout_through_unchanged() -> None:
     base = _base()
-    base.aretrieve_video = AsyncMock(side_effect=[_job("queued"), _job("completed")])
+    base.aretrieve_video = AsyncMock(side_effect=TimeoutError("provider timed out"))
 
-    with (
-        patch("any_llm.any_llm.asyncio.sleep", AsyncMock()),
-        patch("any_llm.any_llm.time", Mock(monotonic=Mock(side_effect=AssertionError("clock read")))),
-    ):
-        result = await AnyLLM.apoll_video(base, "vid-1", timeout=None)
+    with pytest.raises(TimeoutError, match=r"^provider timed out$"):
+        await AnyLLM.apoll_video(base, "vid-1", timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_apoll_video_without_timeout_keeps_polling_until_done() -> None:
+    base = _base()
+    base.aretrieve_video = AsyncMock(side_effect=[_job("queued"), _job("in_progress"), _job("completed")])
+
+    result = await AnyLLM.apoll_video(base, "vid-1", poll_interval=0, timeout=None)
 
     assert result.done
+    assert base.aretrieve_video.await_count == 3
 
 
 @pytest.mark.asyncio

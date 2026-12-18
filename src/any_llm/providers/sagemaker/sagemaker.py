@@ -12,6 +12,7 @@ from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.logging import logger
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
+from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -22,6 +23,7 @@ try:
         _convert_response,
         _create_openai_chunk_from_sagemaker_chunk,
         _create_openai_embedding_response_from_sagemaker,
+        _iter_sagemaker_stream_lines,
     )
 except ImportError as e:
     MISSING_PACKAGES_ERROR = e
@@ -130,7 +132,7 @@ class SagemakerProvider(AnyLLM):
         """Create a chat completion using AWS SageMaker."""
         logger.warning("AWS SageMaker client does not support async. Calls made with this method will be blocking.")
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         call_sync_partial: Callable[[], ChatCompletion | Iterator[ChatCompletionChunk]] = functools.partial(
             self._completion, params, **kwargs
@@ -142,7 +144,8 @@ class SagemakerProvider(AnyLLM):
             return result
 
         async def _stream() -> AsyncIterator[ChatCompletionChunk]:
-            for chunk in result:
+            # Each read from the boto3 EventStream blocks on the network, so pull it off the event loop.
+            while (chunk := await asyncio.to_thread(next, result, None)) is not None:
                 yield chunk
 
         return _stream()
@@ -159,6 +162,10 @@ class SagemakerProvider(AnyLLM):
             raise UnsupportedParameterError(param, "sagemaker")
 
         if params.stream:
+            # Without "stream" in the body the container answers with a single non-streaming completion.
+            completion_kwargs["stream"] = True
+            if params.stream_options is not None:
+                completion_kwargs["stream_options"] = params.stream_options
             response = self.client.invoke_endpoint_with_response_stream(
                 EndpointName=params.model_id,
                 Body=json.dumps(completion_kwargs),
@@ -168,7 +175,7 @@ class SagemakerProvider(AnyLLM):
             event_stream = response["Body"]
             return (
                 self._convert_completion_chunk_response(event, model=params.model_id)
-                for event in event_stream
+                for event in _iter_sagemaker_stream_lines(event_stream)
                 if _create_openai_chunk_from_sagemaker_chunk(event, model=params.model_id) is not None
             )
 
@@ -190,7 +197,7 @@ class SagemakerProvider(AnyLLM):
     ) -> CreateEmbeddingResponse:
         logger.warning("AWS SageMaker client does not support async. Calls made with this method will be blocking.")
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         call_sync_partial: Callable[[], CreateEmbeddingResponse] = functools.partial(
             self._embedding, model, inputs, **kwargs
@@ -206,6 +213,7 @@ class SagemakerProvider(AnyLLM):
         **kwargs: Any,
     ) -> CreateEmbeddingResponse:
         """Create embeddings using AWS SageMaker."""
+        encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         input_texts = [inputs] if isinstance(inputs, str) else inputs
 
         embedding_data = []
@@ -235,11 +243,16 @@ class SagemakerProvider(AnyLLM):
                 )
             elif "embedding" in response_body:
                 embedding = response_body["embedding"]
+            elif isinstance(response_body, list) and response_body and isinstance(response_body[0], list):
+                # Text Embeddings Inference, the Hugging Face embedding container, answers with a bare
+                # list holding one vector per input.
+                embedding = response_body[0]
             else:
                 embedding = response_body
 
             embedding_data.append({"embedding": embedding, "index": index})
-            total_tokens += response_body.get("usage", {}).get("prompt_tokens", len(text.split()))
+            usage = response_body.get("usage", {}) if isinstance(response_body, dict) else {}
+            total_tokens += usage.get("prompt_tokens", len(text.split()))
 
         response_data = {"embedding_data": embedding_data, "model": model, "total_tokens": total_tokens}
-        return self._convert_embedding_response(response_data)
+        return apply_encoding_format(self._convert_embedding_response(response_data), encoding_format)

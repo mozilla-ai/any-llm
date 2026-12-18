@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
@@ -47,6 +47,7 @@ from any_llm.types.moderation import ModerationResponse
 from any_llm.types.responses import ParsedResponse, Response, ResponsesParams, ResponseStreamEvent
 from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.decide import question_to_dict
+from any_llm.utils.exception_handler import raise_for_error_chunk
 from any_llm.utils.reasoning import strip_extra_content
 from any_llm.utils.structured_output import (
     build_responses_text_format,
@@ -113,7 +114,9 @@ class OpenAIChunkStream(AsyncIterator[ChatCompletionChunk]):
         if self._closed:
             raise StopAsyncIteration
         try:
-            chunk = self._convert(await anext(self._iterator))
+            raw_chunk = await anext(self._iterator)
+            raise_for_error_chunk(raw_chunk)
+            chunk = self._convert(raw_chunk)
         except StopAsyncIteration:
             await self.aclose()
             if self._open_choices:
@@ -297,9 +300,20 @@ class BaseOpenAIProvider(AnyLLM):
     def _convert_completion_response_async(
         self, response: OpenAIChatCompletion | AsyncStream[OpenAIChatCompletionChunk]
     ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
-        """Convert an OpenAI completion response to an AnyLLM completion response."""
+        """Convert an OpenAI completion response to an AnyLLM completion response.
+
+        The SDK returns the body unparsed as text when a 200 response does not carry a JSON
+        content type, so anything that is neither a completion nor a stream is reported as a
+        provider fault instead of being iterated.
+        """
         if isinstance(response, OpenAIChatCompletion):
             return self._convert_completion_response(response)
+        if not isinstance(response, AsyncIterable):
+            msg = (
+                f"Provider returned a {type(response).__name__} where a chat completion or stream was expected; "
+                "a 200 response without a JSON content type is handed back unparsed by the OpenAI SDK."
+            )
+            raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
 
         return OpenAIChunkStream(response, self._convert_completion_chunk_response)
 

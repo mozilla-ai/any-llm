@@ -137,7 +137,7 @@ for chunk in completion(
     output += chunk_content
 ```
 
-Ollama and Gemini (including native Gemini models on Vertex AI) raise `ProviderError` if a stream closes before the provider's terminal signal (Ollama's `done`, or a Gemini finish reason or prompt block). OpenAI-compatible providers, Azure, Bedrock (other than the TwelveLabs Pegasus models), HuggingFace, Liner, otari, Sarvam, Together and watsonx raise it when a choice has started but the stream closes before that choice's `finish_reason`; a stream that sent no choices at all ends normally. In each case, chunks received before the error are still yielded.
+Ollama, Gemini (including native Gemini models on Vertex AI) and Cohere raise `ProviderError` if a stream closes before the provider's terminal signal (Ollama's `done`, a Gemini finish reason or prompt block, or Cohere's `message-end`). OpenAI-compatible providers, Azure, Bedrock, Cerebras, Groq, HuggingFace, Liner, Mistral, otari, Sarvam, Together and watsonx raise it when a choice has started but the stream closes before that choice's `finish_reason`; for those providers, a stream that sent no choices at all ends normally. In each case, chunks received before the error are still yielded. Anthropic raises it if the stream closes before `message_stop`, for both completion streams and its native `messages(stream=True)` iterator. Catch `ProviderError` around iteration, not just when opening the stream, and don't replay a partial turn as a completed message.
 
 ### Rebuilding the message from a stream
 
@@ -174,7 +174,7 @@ For [providers that support reasoning](providers.md), you can request thinking t
 from any_llm import completion
 
 response = completion(
-    model="claude-sonnet-4-5-20250929",
+    model="claude-sonnet-4-6",
     provider="anthropic",
     messages=[{"role": "user", "content": "How many r's are in strawberry?"}],
     reasoning_effort="high",
@@ -206,6 +206,10 @@ print(response.output_text)
 ```
 
 Coverage varies by provider. Check the Responses column in [providers](providers.md), and the notes below for parameters a provider rejects.
+
+When any-llm parses a structured response locally, such as with a dataclass `response_format`,
+it parses final-answer messages and messages without a phase into the requested type. Commentary
+text stays available in `response.output`.
 
 ### Gemini
 
@@ -246,6 +250,31 @@ embedding_vector = result.data[0].embedding
 print(f"Embedding vector length: {len(embedding_vector)}")
 print(f"Tokens used: {result.usage.total_tokens}")
 ```
+
+### Images, audio and video
+
+Each element of `inputs` is either a string or a list of content parts (the same `text`, `image_url`, `input_audio` and `file` parts used in chat messages). Every element produces one vector, and `data[i].index` matches `inputs[i]`; the parts inside one element are fused into a single vector.
+
+```python
+from any_llm import embedding
+
+result = embedding(
+    model="gemini-embedding-2",
+    provider="gemini",
+    inputs=[
+        "a car running a red light at night",
+        [{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}],
+        [{"type": "file", "file": {"file_data": "data:video/mp4;base64,..."}}],
+        [
+            {"type": "text", "text": "front camera, rain"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}},
+        ],
+    ],
+)
+print(len(result.data))  # 4: one vector per element of inputs
+```
+
+A provider advertises what it accepts through `embedding_image`, `embedding_audio` and `embedding_video` in its provider metadata (`SUPPORTS_EMBEDDING_IMAGE`, `SUPPORTS_EMBEDDING_AUDIO` and `SUPPORTS_EMBEDDING_VIDEO` on the class). Passing a modality the provider does not support raises `UnsupportedParameterError` before any request is sent. Today only the `gemini` provider supports non-text embedding inputs; whether a given model accepts a modality (for example `gemini-embedding-001` is text only) is checked by the provider's API.
 
 ## Moderation
 

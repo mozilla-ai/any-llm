@@ -6,6 +6,7 @@ from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
 from any_llm.utils.reasoning import replay_reasoning_content_as_reasoning
+from any_llm.utils.streaming import raise_on_incomplete_stream
 from any_llm.utils.structured_output import get_strict_json_schema, is_structured_output_type
 
 MISSING_PACKAGES_ERROR = None
@@ -103,7 +104,11 @@ class CerebrasProvider(AnyLLM):
 
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
-        self.client = cerebras.AsyncCerebras(api_key=api_key, **kwargs)
+        base_url = kwargs.pop("base_url", None) or api_base or None
+        if base_url:
+            # The SDK adds /v1 to every request path, so accept bases given with or without it.
+            base_url = str(base_url).rstrip("/").removesuffix("/v1")
+        self.client = cerebras.AsyncCerebras(api_key=api_key, base_url=base_url, **kwargs)
 
     async def _stream_completion_async(
         self,
@@ -118,8 +123,10 @@ class CerebrasProvider(AnyLLM):
             **kwargs,
         )
 
-        async for chunk in cast("cerebras.AsyncStream[ChatCompletion]", cerebras_stream):
-            yield self._convert_completion_chunk_response(chunk)
+        stream = cast("cerebras.AsyncStream[ChatCompletion]", cerebras_stream)
+        chunks = (self._convert_completion_chunk_response(chunk) async for chunk in stream)
+        async for converted in raise_on_incomplete_stream(chunks, self.PROVIDER_NAME):
+            yield converted
 
     @override
     async def _acompletion(

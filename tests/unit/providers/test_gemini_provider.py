@@ -48,6 +48,8 @@ from any_llm.types.completion import (
     ReasoningEffort,
     ServerToolUsage,
 )
+from any_llm.types.messages import MessagesParams
+from any_llm.utils.messages_compat import messages_params_to_completion_params
 from any_llm.utils.redirects import async_request_hook, request_hook
 
 TEST_IMAGE_BYTES = b"test-image-bytes"
@@ -3193,6 +3195,66 @@ def test_convert_messages_replays_assistant_text_ahead_of_its_tool_calls() -> No
     assert parts[1].thought_signature == b"call"
 
 
+def test_convert_messages_assistant_text_parts_become_one_text_part() -> None:
+    """Assistant content given as OpenAI text parts is sent as text, like a string."""
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "Hi"},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Hello, "}, {"type": "text", "text": "how can I help?"}],
+        },
+    ]
+
+    formatted_messages, _ = _convert_messages(messages)
+
+    parts = formatted_messages[1].parts
+    assert parts is not None
+    assert [part.text for part in parts] == ["Hello, how can I help?"]
+
+
+def test_convert_messages_assistant_refusal_part_is_kept_in_order() -> None:
+    """A refusal part is the model's own words, so it is replayed in place, not dropped."""
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "Hi"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Part one. "},
+                {"type": "refusal", "refusal": "I can't help with that."},
+            ],
+        },
+    ]
+
+    formatted_messages, _ = _convert_messages(messages)
+
+    parts = formatted_messages[1].parts
+    assert parts is not None
+    assert [part.text for part in parts] == ["Part one. I can't help with that."]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ([{"type": "refusal", "refusal": "No."}], "No."),
+        ([{"type": "refusal"}, {"type": "text", "text": "Hi"}], "Hi"),
+        ([{"type": "image_url", "image_url": {"url": "x"}}, {"type": "text", "text": "Hi"}], "Hi"),
+        ([], ""),
+    ],
+)
+def test_convert_messages_assistant_content_parts_skip_what_has_no_text(content: Any, expected: str) -> None:
+    """A refusal alone is replayed, and parts without text (or of other types) add nothing."""
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": content},
+    ]
+
+    formatted_messages, _ = _convert_messages(messages)
+
+    parts = formatted_messages[1].parts
+    assert parts is not None
+    assert [part.text for part in parts] == [expected]
+
+
 @pytest.mark.parametrize("content", [None, "", [{"type": "text", "text": "ignored"}]])
 def test_convert_messages_tool_call_turn_without_text_emits_only_function_calls(content: Any) -> None:
     """Only a non-empty string adds a text part to a tool-call turn; the first call keeps the skip sentinel."""
@@ -4446,6 +4508,29 @@ def test_convert_messages_file_uri_takes_its_mime_type_from_the_filename() -> No
     assert parts[0].file_data.mime_type == "application/pdf"
 
 
+def test_messages_url_document_without_extension_reaches_gemini_as_pdf() -> None:
+    params = MessagesParams(
+        model="gemini-2.5-flash",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "document", "source": {"type": "url", "url": "https://example.com/download?id=7"}},
+                ],
+            }
+        ],
+        max_tokens=1024,
+    )
+
+    formatted_messages, _ = _convert_messages(messages_params_to_completion_params(params)["messages"])
+
+    parts = formatted_messages[0].parts
+    assert parts is not None
+    assert parts[0].file_data is not None
+    assert parts[0].file_data.file_uri == "https://example.com/download?id=7"
+    assert parts[0].file_data.mime_type == "application/pdf"
+
+
 def test_convert_messages_file_uri_without_a_usable_filename_falls_back_to_octet_stream() -> None:
     messages = [
         {
@@ -4645,10 +4730,80 @@ async def test_functions_or_built_in_tools_alone_leave_server_side_tool_invocati
     ],
 )
 def test_convert_models_list_strips_resource_prefix(name: str | None, expected_id: str) -> None:
-    models = _convert_models_list(cast("Any", [types.Model(name=name)]))
+    models = _convert_models_list([types.Model(name=name)])
 
     assert [model.id for model in models] == [expected_id]
     assert models[0].owned_by == "google"
+
+
+@pytest.mark.asyncio
+async def test_alist_models_follows_every_page() -> None:
+    requested_tokens: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        page_token = request.url.params.get("pageToken")
+        requested_tokens.append(page_token)
+        start, count = (0, 50) if page_token is None else (50, 15)
+        body: dict[str, object] = {"models": [{"name": f"models/fake-{start + i}"} for i in range(count)]}
+        if page_token is None:
+            body["nextPageToken"] = "page-2"
+        return httpx.Response(200, json=body)
+
+    provider = GeminiProvider(
+        api_key="test-api-key",
+        http_options=types.HttpOptions(async_client_args={"transport": httpx.MockTransport(handler)}),
+    )
+    models = await provider.alist_models()
+    await provider.client.aio.aclose()
+
+    assert len(models) == 65
+    assert models[0].id == "fake-0"
+    assert models[-1].id == "fake-64"
+    assert requested_tokens == [None, "page-2"]
+
+
+@pytest.mark.asyncio
+async def test_alist_models_skips_past_a_page_with_no_models() -> None:
+    pages: dict[str | None, dict[str, object]] = {
+        None: {"models": [{"name": "models/fake-1"}], "nextPageToken": "page-2"},
+        "page-2": {"models": [], "nextPageToken": "page-3"},
+        "page-3": {"models": [{"name": "models/fake-3"}]},
+    }
+    requested_tokens: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        page_token = request.url.params.get("pageToken")
+        requested_tokens.append(page_token)
+        return httpx.Response(200, json=pages[page_token])
+
+    provider = GeminiProvider(
+        api_key="test-api-key",
+        http_options=types.HttpOptions(async_client_args={"transport": httpx.MockTransport(handler)}),
+    )
+    models = await provider.alist_models()
+    await provider.client.aio.aclose()
+
+    assert [model.id for model in models] == ["fake-1", "fake-3"]
+    assert requested_tokens == [None, "page-2", "page-3"]
+
+
+@pytest.mark.asyncio
+async def test_alist_models_stops_after_last_page() -> None:
+    requested_tokens: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested_tokens.append(request.url.params.get("pageToken"))
+        return httpx.Response(200, json={"models": [{"name": "models/fake-0"}]})
+
+    provider = GeminiProvider(
+        api_key="test-api-key",
+        http_options=types.HttpOptions(async_client_args={"transport": httpx.MockTransport(handler)}),
+    )
+    models = await provider.alist_models()
+    await provider.client.aio.aclose()
+
+    assert [model.id for model in models] == ["fake-0"]
+    assert requested_tokens == [None]
 
 
 PCM_FRAMES = b"\x00\x01\x02\x03\x04\x05\x06\x07"
@@ -4866,3 +5021,102 @@ def test_gemini_redirect_guard_covers_caller_httpx_clients() -> None:
     finally:
         sync_client.close()
         asyncio.run(async_client.aclose())
+
+
+_MARSEILLE_CITATION = {
+    "type": "url_citation",
+    "url_citation": {"url": "https://example.com/marseille", "title": "Marseille"},
+}
+
+
+def _grounded_response_with_citations(
+    grounding_metadata: types.GroundingMetadata | None = None,
+) -> types.GenerateContentResponse:
+    if grounding_metadata is None:
+        grounding_metadata = types.GroundingMetadata(
+            grounding_chunks=[
+                types.GroundingChunk(
+                    web=types.GroundingChunkWeb(uri="https://example.com/marseille", title="Marseille")
+                )
+            ]
+        )
+    return types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(parts=[types.Part(text="Grounded.")], role="model"),
+                finish_reason=types.FinishReason.STOP,
+                grounding_metadata=grounding_metadata,
+            )
+        ]
+    )
+
+
+def test_convert_response_carries_grounding_sources_as_annotations() -> None:
+    message = _convert_response_to_response_dict(_grounded_response_with_citations())["choices"][0]["message"]
+
+    assert message["annotations"] == [_MARSEILLE_CITATION]
+
+
+def test_convert_completion_response_exposes_grounding_annotations() -> None:
+    response_dict = _convert_response_to_response_dict(_grounded_response_with_citations())
+    completion = GoogleProvider._convert_completion_response((response_dict, "gemini-3.5-flash"))
+
+    assert completion.choices[0].message.annotations == [_MARSEILLE_CITATION]
+
+
+def test_stream_chunk_carries_grounding_sources_as_annotations() -> None:
+    chunk = _create_openai_chunk_from_google_chunk(_grounded_response_with_citations())
+
+    assert chunk.choices[0].delta.annotations == [_MARSEILLE_CITATION]
+
+
+def test_grounding_annotations_skip_chunks_without_uri_and_fall_back_to_uri_title() -> None:
+    metadata = types.GroundingMetadata(
+        grounding_chunks=[
+            types.GroundingChunk(web=types.GroundingChunkWeb(title="No URI")),
+            types.GroundingChunk(),
+            types.GroundingChunk(web=types.GroundingChunkWeb(uri="https://example.com/untitled")),
+        ]
+    )
+
+    message = _convert_response_to_response_dict(_grounded_response_with_citations(metadata))["choices"][0]["message"]
+
+    assert message["annotations"] == [
+        {
+            "type": "url_citation",
+            "url_citation": {"url": "https://example.com/untitled", "title": "https://example.com/untitled"},
+        }
+    ]
+
+
+def test_grounding_without_web_sources_leaves_annotations_unset() -> None:
+    metadata = types.GroundingMetadata(web_search_queries=["marseille"])
+
+    message = _convert_response_to_response_dict(_grounded_response_with_citations(metadata))["choices"][0]["message"]
+    chunk = _create_openai_chunk_from_google_chunk(_grounded_response_with_citations(metadata))
+
+    assert message["annotations"] is None
+    assert chunk.choices[0].delta.annotations is None
+
+
+def test_ungrounded_response_leaves_annotations_unset() -> None:
+    response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(parts=[types.Part(text="Plain.")], role="model"),
+                finish_reason=types.FinishReason.STOP,
+            )
+        ]
+    )
+
+    message = _convert_response_to_response_dict(response)["choices"][0]["message"]
+    chunk = _create_openai_chunk_from_google_chunk(response)
+
+    assert message["annotations"] is None
+    assert chunk.choices[0].delta.annotations is None
+
+
+def test_stream_chunk_without_candidates_has_no_annotations() -> None:
+    chunk = _create_openai_chunk_from_google_chunk(types.GenerateContentResponse(candidates=[]))
+
+    assert all(choice.delta.annotations is None for choice in chunk.choices)

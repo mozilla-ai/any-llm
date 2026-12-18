@@ -461,12 +461,18 @@ def _convert_document_block_to_openai(block: dict[str, Any]) -> dict[str, Any]:
             msg = "document block base64 source carries no data"
             raise InvalidRequestError(msg)
         media_type = source.get("media_type", "application/pdf")
-        return {"type": "file", "file": {"file_data": f"data:{media_type};base64,{data}"}}
+        file_part: dict[str, Any] = {"file_data": f"data:{media_type};base64,{data}"}
+        # OpenAI Chat Completions rejects inline file_data that has no filename.
+        if media_type == "application/pdf":
+            file_part["filename"] = "document.pdf"
+        return {"type": "file", "file": file_part}
     url = source.get("url", "")
     if not url:
         msg = f"document block source carries no payload (source type {source_type!r})"
         raise InvalidRequestError(msg)
-    return {"type": "file", "file": {"file_data": url}}
+    # Anthropic URL documents are always PDFs. The filename carries that to backends that
+    # guess the MIME type, since the URL may have no extension.
+    return {"type": "file", "file": {"file_data": url, "filename": "document.pdf"}}
 
 
 def _flatten_document_content_source(content: Any) -> str:
@@ -541,7 +547,8 @@ def _convert_user_blocks_to_openai(
 ) -> list[dict[str, Any]]:
     """Convert Anthropic user content blocks to OpenAI format.
 
-    Handles tool_result blocks (→ role:tool messages) and content blocks (text, image).
+    Handles tool_result blocks (→ role:tool messages) and content blocks (text, image, document,
+    and search_result, which has no OpenAI part and is rendered as text).
 
     A tool result marked ``is_error`` has its text prefixed with ``Error: ``, unless it already
     starts with one, rather than carrying the flag as a message key. OpenAI has no field for it, the OpenAI SDK forwards unknown message
@@ -597,8 +604,12 @@ def _convert_user_blocks_to_openai(
             continue
         if block_type == "text":
             content_blocks.append({"type": "text", "text": block.get("text", "")})
+        elif block_type == "search_result":
+            content_blocks.append({"type": "text", "text": _render_tool_result_block_as_text(block)})
         elif block_type == "image":
             content_blocks.append(_convert_image_block_to_openai(block))
+        elif block_type == "document":
+            content_blocks.append(_convert_document_block_to_openai(block))
         else:
             content_blocks.append(block)
         content_marks.append(block.get("cache_control"))
@@ -969,6 +980,8 @@ class StreamingState:
         """Content block index of each open tool_use block, keyed by OpenAI ``tool_calls[].index``."""
         self.tool_call_blocks: dict[int, int] = {}
         """Content block index of every tool_use block of the message, open or closed, by the same key."""
+        self.tool_call_ids: dict[int, str] = {}
+        """Id of the call that owns each of those blocks, by the same key."""
         self.pending_text = ""
         """Text that arrived while tool_use blocks were open, emitted as a text block once they close."""
         self.pending_code_result: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
@@ -1148,17 +1161,27 @@ def chat_completion_chunk_to_message_stream_events(
     if delta.tool_calls:
         for tc in delta.tool_calls:
             # An id repeated on later fragments of the same tool call must not open a second block.
-            if tc.id and tc.index not in state.tool_call_blocks:
+            # Several converters number calls within a chunk, so separate calls can share an index;
+            # a different id that comes with a name is a new call, as in ``ChatCompletionAccumulator``.
+            is_new_call = tc.index not in state.tool_call_blocks or bool(
+                tc.id != state.tool_call_ids[tc.index] and tc.function and tc.function.name
+            )
+            if tc.id and is_new_call:
                 # Parallel tool calls share one tool_use section: only a text or thinking block
                 # is closed here, so a block stays open for every call still receiving arguments.
                 if state.current_block_type != "tool_use":
                     _close_current_block(state, events)
+                # The call this one replaces at its index can get no more fragments.
+                replaced_block = state.tool_block_indexes.pop(tc.index, None)
+                if replaced_block is not None:
+                    events.append(ContentBlockStopEvent(type="content_block_stop", index=replaced_block))
                 state.current_block_index += 1
                 state.current_block_type = "tool_use"
                 state.tool_call_id = tc.id
                 state.tool_call_name = tc.function.name if tc.function else ""
                 state.tool_block_indexes[tc.index] = state.current_block_index
                 state.tool_call_blocks[tc.index] = state.current_block_index
+                state.tool_call_ids[tc.index] = tc.id
                 events.append(
                     ContentBlockStartEvent(
                         type="content_block_start",

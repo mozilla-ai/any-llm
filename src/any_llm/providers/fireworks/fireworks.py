@@ -97,6 +97,10 @@ class FireworksProvider(BaseOpenAIProvider):
     fireworks_client: "AsyncFireworks"
 
     @override
+    def _owned_clients(self) -> list[object]:
+        return [self.client, self.fireworks_client]
+
+    @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
         super()._init_client(api_key=api_key, api_base=api_base, **kwargs)
         self.fireworks_client = AsyncFireworks(

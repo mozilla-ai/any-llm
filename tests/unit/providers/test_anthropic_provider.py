@@ -1,17 +1,16 @@
 import asyncio
 import dataclasses
 import json
-import logging
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Self, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, Self, cast, get_args
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx2
 import pytest
-from anthropic import APIStatusError, transform_schema
+from anthropic import APIConnectionError, APIStatusError, transform_schema
 from anthropic.lib.streaming import MessageStopEvent as StreamMessageStopEvent
 from anthropic.types import (
     CacheCreation,
@@ -24,6 +23,7 @@ from anthropic.types import (
     MessageStartEvent,
     MessageStopEvent,
     RawMessageStreamEvent,
+    ServerToolUsage,
     TextBlock,
     TextDelta,
     Usage,
@@ -46,8 +46,10 @@ from any_llm.providers.anthropic.utils import (
     _convert_tool_spec,
     _create_openai_chunk_from_anthropic_chunk,
     _normalize_anthropic_type_arrays,
+    _StreamBlockState,
 )
 from any_llm.types.completion import ChatCompletionMessageFunctionToolCall, CompletionParams, ReasoningEffort
+from any_llm.utils.streaming import accumulate_chunks
 
 if TYPE_CHECKING:
     from anthropic.lib.streaming import MessageStreamEvent
@@ -1394,6 +1396,56 @@ def test_convert_response_preserves_zero_cache_read_tokens() -> None:
     assert result.usage.prompt_tokens_details.cached_tokens == 0
 
 
+def test_convert_response_maps_server_tool_usage() -> None:
+    mock_response = MagicMock()
+    mock_response.id = "msg_search"
+    mock_response.model = "claude-3-haiku"
+    mock_response.stop_reason = "end_turn"
+    mock_response.content = [MagicMock(type="text", text="Found it.")]
+    mock_response.usage = Usage(
+        input_tokens=3,
+        output_tokens=1,
+        server_tool_use=ServerToolUsage(web_search_requests=3, web_fetch_requests=1),
+    )
+
+    result = _convert_response(mock_response)
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is not None
+    assert result.usage.server_tool_use.web_search_requests == 3
+
+
+def test_convert_response_omits_server_tool_usage_when_absent() -> None:
+    mock_response = MagicMock()
+    mock_response.id = "msg_plain"
+    mock_response.model = "claude-3-haiku"
+    mock_response.stop_reason = "end_turn"
+    mock_response.content = [MagicMock(type="text", text="Hello!")]
+    mock_response.usage = Usage(input_tokens=3, output_tokens=1)
+
+    result = _convert_response(mock_response)
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is None
+
+
+def test_streaming_chunk_maps_server_tool_usage() -> None:
+    chunk = MessageStopEvent(type="message_stop")
+    chunk.message = MagicMock(  # type: ignore[attr-defined]
+        usage=Usage(
+            input_tokens=3,
+            output_tokens=1,
+            server_tool_use=ServerToolUsage(web_search_requests=2, web_fetch_requests=0),
+        )
+    )
+
+    result = _create_openai_chunk_from_anthropic_chunk(chunk, "claude-3-haiku")
+
+    assert result.usage is not None
+    assert result.usage.server_tool_use is not None
+    assert result.usage.server_tool_use.web_search_requests == 2
+
+
 def test_streaming_chunk_includes_cache_tokens_in_usage() -> None:
     """Test that streaming chunks correctly include cache tokens in usage."""
     from anthropic.types import MessageStopEvent, Usage
@@ -1527,12 +1579,13 @@ def test_streaming_tool_chunks_preserve_parallel_tool_index() -> None:
 
     from any_llm.providers.anthropic.utils import _create_openai_chunk_from_anthropic_chunk
 
+    open_blocks: dict[int, _StreamBlockState] = {}
     start_chunk = ContentBlockStartEvent(
         type="content_block_start",
         index=1,
         content_block=ToolUseBlock(type="tool_use", id="toolu_456", name="get_weather", input={}),
     )
-    start_result = _create_openai_chunk_from_anthropic_chunk(start_chunk, "claude-3-haiku")
+    start_result = _create_openai_chunk_from_anthropic_chunk(start_chunk, "claude-3-haiku", open_blocks)
 
     assert start_result.choices[0].delta.tool_calls is not None
     assert start_result.choices[0].delta.tool_calls[0].index == 1
@@ -1545,12 +1598,160 @@ def test_streaming_tool_chunks_preserve_parallel_tool_index() -> None:
         index=1,
         delta=InputJSONDelta(type="input_json_delta", partial_json='{"city":"Rome"}'),
     )
-    delta_result = _create_openai_chunk_from_anthropic_chunk(delta_chunk, "claude-3-haiku")
+    delta_result = _create_openai_chunk_from_anthropic_chunk(delta_chunk, "claude-3-haiku", open_blocks)
 
     assert delta_result.choices[0].delta.tool_calls is not None
     assert delta_result.choices[0].delta.tool_calls[0].index == 1
     assert delta_result.choices[0].delta.tool_calls[0].function is not None
     assert delta_result.choices[0].delta.tool_calls[0].function.arguments == '{"city":"Rome"}'
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "web_search",
+        "web_fetch",
+        "code_execution",
+        "bash_code_execution",
+        "text_editor_code_execution",
+        "tool_search_tool_regex",
+        "tool_search_tool_bm25",
+    ],
+)
+def test_streaming_server_tool_use_is_emitted_whole_on_stop(
+    tool_name: Literal[
+        "web_search",
+        "web_fetch",
+        "code_execution",
+        "bash_code_execution",
+        "text_editor_code_execution",
+        "tool_search_tool_regex",
+        "tool_search_tool_bm25",
+    ],
+) -> None:
+    from anthropic.types import InputJSONDelta, ServerToolUseBlock
+
+    open_blocks: dict[int, _StreamBlockState] = {}
+    events: list[RawMessageStreamEvent] = [
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=0,
+            content_block=ServerToolUseBlock(type="server_tool_use", id="srvtoolu_1", name=tool_name, input={}),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=0,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='{"query":'),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=0,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='"any-llm"}'),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=0),
+    ]
+
+    deltas = [
+        _create_openai_chunk_from_anthropic_chunk(event, "claude-3-haiku", open_blocks).choices[0].delta
+        for event in events
+    ]
+
+    assert all(delta.tool_calls is None for delta in deltas)
+    assert all(delta.extra_content is None for delta in deltas[:-1])
+    assert deltas[-1].extra_content == {
+        "anthropic": {
+            "content_blocks": [
+                {"type": "server_tool_use", "id": "srvtoolu_1", "name": tool_name, "input": {"query": "any-llm"}}
+            ]
+        }
+    }
+    assert open_blocks == {}
+
+
+def test_streaming_server_tool_result_is_emitted_whole_on_stop() -> None:
+    from anthropic.types import WebSearchToolResultBlock, WebSearchToolResultError
+
+    open_blocks: dict[int, _StreamBlockState] = {}
+    result_block = WebSearchToolResultBlock(
+        type="web_search_tool_result",
+        tool_use_id="srvtoolu_1",
+        content=WebSearchToolResultError(type="web_search_tool_result_error", error_code="max_uses_exceeded"),
+    )
+    start = ContentBlockStartEvent(type="content_block_start", index=1, content_block=result_block)
+    stop = ContentBlockStopEvent(type="content_block_stop", index=1)
+
+    start_delta = _create_openai_chunk_from_anthropic_chunk(start, "claude-3-haiku", open_blocks).choices[0].delta
+    stop_delta = _create_openai_chunk_from_anthropic_chunk(stop, "claude-3-haiku", open_blocks).choices[0].delta
+
+    assert start_delta.extra_content is None
+    assert stop_delta.extra_content == {
+        "anthropic": {"content_blocks": [result_block.model_dump(mode="json", exclude_none=True)]}
+    }
+
+
+def test_streaming_server_tool_use_keeps_start_input_when_streamed_input_is_not_json() -> None:
+    from anthropic.types import InputJSONDelta, ServerToolUseBlock, TextDelta
+
+    open_blocks: dict[int, _StreamBlockState] = {}
+    events: list[RawMessageStreamEvent] = [
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=0,
+            content_block=ServerToolUseBlock(type="server_tool_use", id="srvtoolu_1", name="web_search", input={}),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=0,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='{"query":'),
+        ),
+        ContentBlockDeltaEvent(type="content_block_delta", index=0, delta=TextDelta(type="text_delta", text="ignored")),
+        ContentBlockStopEvent(type="content_block_stop", index=0),
+    ]
+
+    deltas = [
+        _create_openai_chunk_from_anthropic_chunk(event, "claude-3-haiku", open_blocks).choices[0].delta
+        for event in events
+    ]
+
+    assert all(delta.content is None for delta in deltas[1:])
+    assert deltas[-1].extra_content == {
+        "anthropic": {
+            "content_blocks": [{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}}]
+        }
+    }
+
+
+def test_streaming_redacted_thinking_blocks_remain_hidden() -> None:
+    from anthropic.types import RedactedThinkingBlock
+
+    open_blocks: dict[int, _StreamBlockState] = {}
+    events: list[RawMessageStreamEvent] = [
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=0,
+            content_block=RedactedThinkingBlock(type="redacted_thinking", data="encrypted"),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=0),
+    ]
+
+    results = [_create_openai_chunk_from_anthropic_chunk(event, "claude-3-haiku", open_blocks) for event in events]
+
+    assert all(result.choices[0].delta.extra_content is None for result in results)
+
+
+def test_streaming_input_json_delta_without_start_event_is_not_a_tool_call() -> None:
+    from anthropic.types import InputJSONDelta
+
+    event = ContentBlockDeltaEvent(
+        type="content_block_delta",
+        index=0,
+        delta=InputJSONDelta(type="input_json_delta", partial_json='{"query":"any-llm"}'),
+    )
+
+    delta = _create_openai_chunk_from_anthropic_chunk(event, "claude-3-haiku").choices[0].delta
+
+    assert delta.tool_calls is None
+    assert delta.extra_content is None
 
 
 def test_streaming_thinking_signature_delta_sets_extra_content() -> None:
@@ -1922,12 +2123,8 @@ def test_non_streaming_response_keeps_visible_thinking_next_to_redacted_thinking
     assert result.choices[0].message.extra_content == {"anthropic": {"signature": "sig-12345"}}
 
 
-def test_non_streaming_response_skips_server_tool_blocks(caplog: pytest.LogCaptureFixture) -> None:
-    """Anthropic's server-side tools add blocks with no Chat Completions equivalent.
-
-    They are reported instead of raised, matching how the streaming converter already
-    ignores block types it does not map.
-    """
+def test_non_streaming_response_preserves_server_tool_blocks() -> None:
+    """Provider-executed invocations and results remain available without becoming client tool calls."""
     from anthropic.types import (
         Message,
         ServerToolUseBlock,
@@ -1957,12 +2154,30 @@ def test_non_streaming_response_skips_server_tool_blocks(caplog: pytest.LogCaptu
         usage=Usage(input_tokens=10, output_tokens=5),
     )
 
-    with caplog.at_level(logging.WARNING, logger="any_llm"):
-        result = _convert_response(response)
+    result = _convert_response(response)
 
     assert result.choices[0].message.content == "Here is the answer."
-    assert "server_tool_use" in caplog.text
-    assert "web_search_tool_result" in caplog.text
+    assert result.choices[0].message.tool_calls is None
+    assert result.choices[0].message.extra_content == {
+        "anthropic": {
+            "content_blocks": [
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "web_search",
+                    "input": {"query": "any-llm"},
+                },
+                {
+                    "type": "web_search_tool_result",
+                    "tool_use_id": "srvtoolu_1",
+                    "content": {
+                        "type": "web_search_tool_result_error",
+                        "error_code": "max_uses_exceeded",
+                    },
+                },
+            ]
+        }
+    }
 
 
 def test_convert_messages_replays_thinking_block_with_tool_call() -> None:
@@ -2252,6 +2467,132 @@ def test_convert_messages_replays_thinking_block_with_empty_string_content() -> 
     ]
 
 
+@pytest.mark.parametrize(
+    "tool_type",
+    [
+        "web_search_20250305",
+        "web_search_20260209",
+        "web_search_20260318",
+        "web_fetch_20250910",
+        "web_fetch_20260209",
+        "web_fetch_20260309",
+        "web_fetch_20260318",
+        "code_execution_20250522",
+        "code_execution_20250825",
+        "code_execution_20260120",
+        "code_execution_20260521",
+        "tool_search_tool_bm25",
+        "tool_search_tool_bm25_20251119",
+        "tool_search_tool_regex",
+        "tool_search_tool_regex_20251119",
+    ],
+)
+def test_convert_tool_spec_preserves_server_tools(tool_type: str) -> None:
+    tool = {"type": tool_type, "name": "native_tool", "cache_control": {"type": "ephemeral"}}
+
+    converted = _convert_tool_spec([tool])
+
+    assert converted == [tool]
+    assert converted[0] is not tool
+    assert tool["cache_control"] == {"type": "ephemeral"}
+
+
+def test_convert_tool_spec_preserves_mixed_tool_order_and_options() -> None:
+    search = {
+        "type": "web_search_20250305",
+        "name": "web_search",
+        "max_uses": 1,
+        "allowed_domains": ["python.org"],
+        "user_location": {"type": "approximate", "country": "US"},
+    }
+    function = {"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}
+    fetch = {"type": "web_fetch_20250910", "name": "web_fetch", "max_content_tokens": 1000}
+
+    converted = _convert_tool_spec([search, function, fetch])
+
+    assert converted == [
+        search,
+        {
+            "name": "ping",
+            "description": "",
+            "input_schema": {"type": "object", "properties": {}, "required": []},
+        },
+        fetch,
+    ]
+    assert function == {"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        {"type": "custom", "name": "native_tool", "input_schema": {"type": "object"}},
+        {"type": "web_search"},
+        {"type": "web_search_unknown_version", "name": "web_search", "future_option": {"enabled": True}},
+        {"type": "bash_20250124", "name": "bash"},
+        {"name": "missing_type"},
+        {"type": None},
+        {"type": []},
+        {"type": {}},
+    ],
+)
+def test_convert_tool_spec_passes_unknown_tools_through_for_api_validation(tool: dict[str, Any]) -> None:
+    converted = _convert_tool_spec([tool])
+
+    assert converted == [tool]
+    assert converted[0] is not tool
+
+
+@pytest.mark.parametrize("provider_name", ["anthropic", "azureanthropic", "vertexaianthropic"])
+@pytest.mark.parametrize("custom", [{"name": "freeform"}, {}, None])
+def test_convert_tool_spec_rejects_openai_custom_tools(provider_name: str, custom: Any) -> None:
+    with pytest.raises(UnsupportedParameterError, match="OpenAI custom tools") as exc_info:
+        _convert_tool_spec([{"type": "custom", "custom": custom}], provider_name=provider_name)
+
+    assert exc_info.value.provider_name == provider_name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completion_rejects_openai_custom_tools_before_sdk_call(stream: bool) -> None:
+    with mock_anthropic_provider() as mock_anthropic:
+        provider = AnthropicProvider(api_key="test-api-key")
+        with (
+            patch.object(provider, "_stream_completion_async") as stream_completion,
+            pytest.raises(UnsupportedParameterError, match="OpenAI custom tools"),
+        ):
+            await provider.acompletion(
+                model="model-id",
+                messages=[{"role": "user", "content": "Hello"}],
+                tools=[{"type": "custom", "custom": {"name": "freeform"}}],
+                stream=stream,
+            )
+
+        mock_anthropic.return_value.messages.create.assert_not_called()
+        stream_completion.assert_not_called()
+
+
+def test_convert_tool_spec_empty_tools() -> None:
+    assert _convert_tool_spec([]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completion_forwards_server_tools(stream: bool) -> None:
+    search = {"type": "web_search_20250305", "name": "web_search", "max_uses": 1}
+    with mock_anthropic_provider() as mock_anthropic:
+        provider = AnthropicProvider(api_key="test-api-key")
+        with patch.object(provider, "_stream_completion_async", return_value=AsyncMock()) as stream_completion:
+            await provider.acompletion(
+                model="model-id",
+                messages=[{"role": "user", "content": "Search the web."}],
+                tools=[search],
+                stream=stream,
+            )
+
+        call = stream_completion if stream else mock_anthropic.return_value.messages.create
+        assert call.call_args.kwargs["tools"] == [search]
+
+
 def test_convert_tool_spec_none_parameters() -> None:
     """Regression: parameters=None must not raise 'NoneType' object is not subscriptable."""
     tools = _convert_tool_spec([{"type": "function", "function": {"name": "ping", "parameters": None}}])
@@ -2529,6 +2870,106 @@ async def test_stream_usage_reaches_openai_style_consumer() -> None:
     assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (13, 5, 18)
 
 
+@pytest.mark.asyncio
+async def test_stream_accumulates_server_tool_blocks_apart_from_client_tool_calls() -> None:
+    from anthropic.types import InputJSONDelta, ServerToolUseBlock, ToolUseBlock
+
+    final_message = Message(
+        id="msg_1",
+        type="message",
+        role="assistant",
+        model="claude-sonnet-4-6",
+        content=[],
+        stop_reason="tool_use",
+        usage=Usage(input_tokens=13, output_tokens=5),
+    )
+    events: list[Any] = [
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=0,
+            content_block=ServerToolUseBlock(type="server_tool_use", id="srvtoolu_1", name="code_execution", input={}),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=0,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='{"code":"print(1)"}'),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=0),
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=1,
+            content_block=ToolUseBlock(type="tool_use", id="toolu_1", name="get_weather", input={}),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=1,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='{"city":"Rome"}'),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=1),
+        MessageDeltaEvent(
+            type="message_delta",
+            delta=Delta(stop_reason="tool_use", stop_sequence=None),
+            usage=MessageDeltaUsage(output_tokens=5),
+        ),
+        StreamMessageStopEvent(type="message_stop", message=final_message),
+    ]
+
+    class FakeMessageStream:
+        def __init__(self) -> None:
+            self._events = iter(events)
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            pass
+
+        def __aiter__(self) -> Self:
+            return self
+
+        async def __anext__(self) -> Any:
+            try:
+                return next(self._events)
+            except StopIteration:
+                raise StopAsyncIteration from None
+
+    provider = AnthropicProvider(api_key="sk-test")
+    with patch.object(provider.client.messages, "stream", return_value=FakeMessageStream()):
+        stream = await provider.acompletion(
+            model="claude-sonnet-4-6",
+            messages=[{"role": "user", "content": "Run code and check the weather."}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}},
+                }
+            ],
+            stream=True,
+        )
+        results = [chunk async for chunk in stream]
+
+    message = accumulate_chunks(results).choices[0].message
+    assert message.tool_calls is not None
+    assert len(message.tool_calls) == 1
+    client_call = message.tool_calls[0]
+    assert isinstance(client_call, ChatCompletionMessageFunctionToolCall)
+    assert client_call.id == "toolu_1"
+    assert client_call.function.name == "get_weather"
+    assert client_call.function.arguments == '{"city":"Rome"}'
+    assert message.extra_content == {
+        "anthropic": {
+            "content_blocks": [
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "code_execution",
+                    "input": {"code": "print(1)"},
+                }
+            ]
+        }
+    }
+
+
 _ANTHROPIC_STREAM_MESSAGE: dict[str, Any] = {
     "id": "msg_01",
     "type": "message",
@@ -2711,8 +3152,12 @@ async def test_streaming_completion_propagates_a_dropped_connection() -> None:
         )
         assert isinstance(stream, AsyncIterator)
         chunks: list[Any] = []
-        with pytest.raises(RuntimeError, match="connection reset"):
+        # anthropic 2.17 wraps a transport error raised mid-stream in APIConnectionError; older versions let it through.
+        with pytest.raises((RuntimeError, APIConnectionError)) as exc_info:
             await _consume(stream, chunks)
+        transport_error = exc_info.value if isinstance(exc_info.value, RuntimeError) else exc_info.value.__cause__
+        assert isinstance(transport_error, RuntimeError)
+        assert str(transport_error) == "connection reset"
         assert _chunk_text(chunks) == "A traditional"
     finally:
         await provider.client.close()
@@ -2799,6 +3244,24 @@ def test_sync_streaming_completion_raises_if_anthropic_never_sends_message_stop(
         with pytest.raises(ProviderError, match="before Anthropic sent message_stop"):
             _consume_sync(stream, chunks)
         assert _chunk_text(chunks) == "A traditional"
+    finally:
+        asyncio.run(provider.client.close())
+
+
+def test_sync_streaming_messages_raises_if_anthropic_never_sends_message_stop() -> None:
+    provider = _streaming_provider(_sse(*_text_stream_events("A traditional")))
+    try:
+        stream = provider.messages(
+            model="model-id",
+            messages=[{"role": "user", "content": "Hello"}],
+            max_tokens=16,
+            stream=True,
+        )
+        assert isinstance(stream, Iterator)
+        events: list[Any] = []
+        with pytest.raises(ProviderError, match="Messages stream ended before Anthropic sent message_stop"):
+            _consume_sync(stream, events)
+        assert [event.type for event in events] == ["message_start", "content_block_start", "content_block_delta"]
     finally:
         asyncio.run(provider.client.close())
 

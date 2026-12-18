@@ -42,9 +42,11 @@ try:
         _convert_response_to_response_dict,
         _convert_tool_choice,
         _convert_tool_spec,
+        _count_tokens_config,
         _create_openai_chunk_from_google_chunk,
         _create_openai_embedding_response_from_google,
         _enable_server_side_tool_invocations,
+        _extract_embedding_prompt_tokens,
         _has_additional_properties,
         _prompt_was_blocked,
     )
@@ -57,6 +59,7 @@ if TYPE_CHECKING:
     from google import genai
 
     from any_llm.types.batch import Batch, BatchResult
+    from any_llm.types.completion import EmbeddingInputs
     from any_llm.types.model import Model
 
 REASONING_EFFORT_TO_THINKING_BUDGETS = {
@@ -239,6 +242,11 @@ class GoogleProvider(AnyLLM):
             http_options.timeout = timeout_ms
 
     @override
+    def _owned_clients(self) -> list[object]:
+        # genai.Client.close() closes only the sync transport; requests go through the async one on .aio.
+        return [self.client.aio, self.client]
+
+    @override
     def _apply_max_retries(self, max_retries: int, client_kwargs: dict[str, Any]) -> None:
         """Set ``http_options.retry_options`` unless the caller already configured one.
 
@@ -356,6 +364,7 @@ class GoogleProvider(AnyLLM):
                 extra_content=message_dict.get("extra_content"),
                 images=message_dict.get("images"),
                 audio=message_dict.get("audio"),
+                annotations=message_dict.get("annotations"),
             )
             from typing import Literal
 
@@ -411,7 +420,7 @@ class GoogleProvider(AnyLLM):
         """Convert Google embedding response to OpenAI format."""
         # We need the model parameter for conversion
         model = response.get("model", "google-model")
-        return _create_openai_embedding_response_from_google(model, response["result"])
+        return _create_openai_embedding_response_from_google(model, response["result"], response.get("prompt_tokens"))
 
     @staticmethod
     @override
@@ -423,7 +432,7 @@ class GoogleProvider(AnyLLM):
     async def _aembedding(
         self,
         model: str,
-        inputs: str | list[str],
+        inputs: EmbeddingInputs,
         **kwargs: Any,
     ) -> CreateEmbeddingResponse:
         encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
@@ -432,8 +441,18 @@ class GoogleProvider(AnyLLM):
             model=model,
             **embedding_kwargs,
         )
+        prompt_tokens = _extract_embedding_prompt_tokens(result)
+        if prompt_tokens is None:
+            # batchEmbedContents reports neither usage metadata nor per-embedding statistics, so
+            # counting the contents that were just embedded is the only count left to report.
+            counted = await self.client.aio.models.count_tokens(
+                model=model,
+                contents=embedding_kwargs["contents"],
+                config=_count_tokens_config(embedding_kwargs.get("config")),
+            )
+            prompt_tokens = counted.total_tokens or 0
 
-        response_data = {"model": model, "result": result}
+        response_data = {"model": model, "result": result, "prompt_tokens": prompt_tokens}
         return apply_encoding_format(self._convert_embedding_response(response_data), encoding_format)
 
     @override
@@ -537,7 +556,15 @@ class GoogleProvider(AnyLLM):
     @override
     async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:
         models_list = await self.client.aio.models.list(**kwargs)
-        return self._convert_list_models_response(models_list)
+        # `async for` stops with a bare IndexError on an empty page that still has a nextPageToken.
+        models: list[types.Model] = []
+        while True:
+            models.extend(models_list.page)
+            try:
+                await models_list.next_page()
+            except IndexError:
+                break
+        return _convert_models_list(models)
 
     @override
     async def _acreate_batch(

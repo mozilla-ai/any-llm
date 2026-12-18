@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from openai.types.chat.chat_completion import ChoiceLogprobs
 
+from any_llm.exceptions import ProviderError
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -23,9 +24,33 @@ from any_llm.types.completion import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterable, Iterable
+    from collections.abc import AsyncIterable, AsyncIterator, Iterable
 
     from openai.types.chat.chat_completion_token_logprob import ChatCompletionTokenLogprob
+
+
+async def raise_on_incomplete_stream(
+    chunks: AsyncIterable[ChatCompletionChunk], provider_name: str | None = None
+) -> AsyncIterator[ChatCompletionChunk]:
+    """Yield ``chunks``, then raise if a choice that started never got a ``finish_reason``.
+
+    A stream that sent no choices ends normally. A choice stays finished once it has a ``finish_reason``,
+    even if a later chunk (a usage-only one, say) mentions it again without one.
+    """
+    started: set[int] = set()
+    finished: set[int] = set()
+    async for chunk in chunks:
+        for choice in chunk.choices:
+            started.add(choice.index)
+            if choice.finish_reason is not None:
+                finished.add(choice.index)
+        yield chunk
+    if unfinished := started - finished:
+        msg = (
+            "The stream ended before the provider sent a finish_reason for choice(s) "
+            f"{sorted(unfinished)}; the response is incomplete."
+        )
+        raise ProviderError(msg, provider_name=provider_name)
 
 
 def _merge_extra_content(target: dict[str, Any], update: dict[str, Any]) -> None:
@@ -89,6 +114,7 @@ class _ChoiceState:
     open_tool_calls: dict[int, _ToolCallState] = field(default_factory=dict)
     extra_content: dict[str, Any] = field(default_factory=dict)
     images: list[ImageContent] = field(default_factory=list)
+    annotations: list[dict[str, Any]] = field(default_factory=list)
     logprob_content: list[ChatCompletionTokenLogprob] = field(default_factory=list)
     logprob_refusal: list[ChatCompletionTokenLogprob] = field(default_factory=list)
     has_logprobs: bool = False
@@ -153,6 +179,10 @@ class ChatCompletionAccumulator:
                 _merge_extra_content(state.extra_content, delta.extra_content)
             if delta.images:
                 state.images.extend(delta.images)
+            for annotation in delta.annotations or []:
+                # Gemini can repeat a candidate's grounding sources on more than one chunk.
+                if annotation not in state.annotations:
+                    state.annotations.append(annotation)
             for tool_call in delta.tool_calls or []:
                 current = state.open_tool_calls.get(tool_call.index)
                 if current is None or current.is_new_call(tool_call):
@@ -236,6 +266,7 @@ class ChatCompletionAccumulator:
             tool_calls=tool_calls or None,
             extra_content=copy.deepcopy(state.extra_content) or None,
             images=state.images or None,
+            annotations=state.annotations or None,
         )
 
 

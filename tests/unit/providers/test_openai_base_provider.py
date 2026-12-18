@@ -13,9 +13,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from openai import AsyncStream
+from openai._models import construct_type
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk as OpenAIChatCompletionChunk
 from openai.types.model import Model as OpenAIModel
 from openai.types.responses import (
+    ParsedResponseOutputMessage,
+    ParsedResponseOutputText,
     ResponseCompactionItem,
     ResponseCompletedEvent,
     ResponseCreatedEvent,
@@ -36,11 +39,12 @@ from openai.types.responses.response_reasoning_item import Content, Summary
 from openai.types.responses.response_reasoning_summary_part_added_event import Part
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
 from openresponses_types import CompactionBody, ResponseResource
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from typing_extensions import override
 
 from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
 from any_llm.providers.azureopenai.azureopenai import AzureopenaiProvider
+from any_llm.providers.github.github import GithubProvider
 from any_llm.providers.openai.base import BaseOpenAIProvider, OpenAIChunkStream
 from any_llm.providers.openai.messages_responses import (
     ResponsesStreamingState,
@@ -338,6 +342,49 @@ async def test_aresponses_dataclass_uses_create_and_is_parsed(mock_openai_class:
     assert isinstance(result, ParsedResponse)
     assert isinstance(result.output_parsed, _CityDataclass)
     assert result.output_parsed.city_name == "Paris"
+
+
+@pytest.mark.asyncio
+async def test_aresponses_dataclass_parses_final_answer_after_commentary() -> None:
+    commentary = _make_openai_response("Looking up the answer.").output[0].model_copy(update={"phase": "commentary"})
+    response = _make_openai_response('{"city_name": "Paris"}')
+    final_answer = response.output[0].model_copy(update={"id": "msg-2", "phase": "final_answer"})
+    response.output = [commentary, final_answer]
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=response.model_dump(mode="json")))
+    async with (
+        httpx.AsyncClient(transport=transport) as client,
+        OpenaiProvider(api_key="key", http_client=client) as provider,
+    ):
+        result = await provider.aresponses(
+            model="gpt-5.6", input_data="Capital of France?", response_format=_CityDataclass
+        )
+
+    assert isinstance(result, ParsedResponse)
+    assert result.output_parsed == _CityDataclass(city_name="Paris")
+    message = result.output[0]
+    assert isinstance(message, ParsedResponseOutputMessage)
+    assert message.model_dump()["phase"] == "commentary"
+    part = message.content[0]
+    assert isinstance(part, ParsedResponseOutputText)
+    assert part.text == "Looking up the answer."
+    assert part.parsed is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_format", [_CityDataclass, _City])
+async def test_aresponses_rejects_malformed_final_answer(response_format: type) -> None:
+    response = _make_openai_response("not JSON")
+    response.output = [response.output[0].model_copy(update={"phase": "final_answer"})]
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=response.model_dump(mode="json")))
+    async with (
+        httpx.AsyncClient(transport=transport) as client,
+        OpenaiProvider(api_key="key", http_client=client) as provider,
+    ):
+        with pytest.raises(ValidationError, match="Invalid JSON") as exc_info:
+            await provider.aresponses(model="gpt-5.6", input_data="Capital of France?", response_format=response_format)
+
+    assert exc_info.value.errors()[0]["input"] == "not JSON"
 
 
 @pytest.mark.asyncio
@@ -958,6 +1005,29 @@ async def test_chunk_stream_requires_finish_reason_for_every_choice() -> None:
         [chunk async for chunk in stream]
 
 
+@pytest.mark.asyncio
+async def test_chunk_stream_raises_the_error_a_flat_error_chunk_carries() -> None:
+    """A vLLM-style ``{"object": "error"}`` payload passes the OpenAI SDK's own error check."""
+
+    async def iterate() -> AsyncIterator[Any]:
+        yield construct_type(
+            type_=OpenAIChatCompletionChunk,
+            value={"object": "error", "message": "KV cache exhausted", "type": "InternalServerError", "code": 500},
+        )
+
+    response = MagicMock(spec=AsyncStream)
+    response.__aiter__.side_effect = iterate
+    close = AsyncMock()
+    setattr(response, "aclose" if hasattr(response, "aclose") else "close", close)
+    stream = OpenAIChunkStream(response, BaseOpenAIProvider._convert_completion_chunk_response)
+
+    with pytest.raises(ProviderError, match="KV cache exhausted") as raised:
+        await anext(stream)
+
+    assert raised.value.status_code == 500
+    close.assert_awaited_once()
+
+
 def _sse(*chunks: dict[str, Any]) -> bytes:
     events = [
         "data: "
@@ -1518,8 +1588,26 @@ def test_messages_params_to_responses_params_documents() -> None:
     parts = converted.input[1]["content"]
     assert parts == [
         {"type": "input_file", "file_url": "https://example.com/a.pdf"},
-        {"type": "input_file", "file_data": "data:application/pdf;base64,JVBERi0="},
+        {"type": "input_file", "file_data": "data:application/pdf;base64,JVBERi0=", "filename": "document.pdf"},
     ]
+
+
+def test_messages_params_to_responses_params_inline_file_without_filename() -> None:
+    params = MessagesParams(
+        model="gpt-4o",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "document", "source": {"type": "base64", "media_type": "text/csv", "data": "YSxi"}}
+                ],
+            }
+        ],
+        max_tokens=1024,
+    )
+    converted = messages_params_to_responses_params(params)
+    assert isinstance(converted.input, list)
+    assert converted.input[0]["content"] == [{"type": "input_file", "file_data": "data:text/csv;base64,YSxi"}]
 
 
 def test_response_to_message_response_separates_summary_parts() -> None:
@@ -1734,7 +1822,7 @@ def test_messages_params_to_responses_params_maps_request_fields() -> None:
             "content": [
                 {"type": "input_text", "text": "And this?"},
                 {"type": "input_image", "image_url": "https://example.com/a.png", "detail": "auto"},
-                {"type": "document", "source": {"type": "url", "url": "https://example.com/a.pdf"}},
+                {"type": "input_file", "file_url": "https://example.com/a.pdf"},
             ],
         },
     ]
@@ -2048,3 +2136,59 @@ async def test_amessages_tools_and_thinking_rejects_safeguards() -> None:
                     safeguards=[{"type": "dangerous_tool_use"}],
                 )
         mock_aresponses.assert_not_awaited()
+
+
+def _plain_text_transport(body: str, content_type: str) -> httpx.MockTransport:
+    return httpx.MockTransport(
+        lambda _: httpx.Response(200, headers={"content-type": content_type}, content=body.encode())
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_cls", [OpenaiProvider, GithubProvider, SambanovaProvider], ids=["openai", "github", "sambanova"]
+)
+@pytest.mark.parametrize("content_type", ["text/plain", "text/html; charset=utf-8"])
+async def test_non_json_completion_body_raises_provider_error(
+    provider_cls: type[BaseOpenAIProvider], content_type: str
+) -> None:
+    """A 200 the SDK cannot read as JSON reaches the base layer as the body text, not a completion."""
+    transport = _plain_text_transport("<html>maintenance window</html>", content_type)
+    provider = provider_cls(api_key="key", http_client=httpx.AsyncClient(transport=transport))
+    try:
+        with pytest.raises(ProviderError, match="where a chat completion or stream was expected") as raised:
+            await provider.acompletion(model="openai/gpt-4o-mini", messages=[{"role": "user", "content": "Hi"}])
+    finally:
+        await provider.client.close()
+
+    assert raised.value.provider_name == provider_cls.PROVIDER_NAME
+    assert content_type not in str(raised.value)
+    assert "maintenance window" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_cls", [OpenaiProvider, SambanovaProvider], ids=["openai", "sambanova"])
+async def test_json_completion_body_still_converts(provider_cls: type[BaseOpenAIProvider]) -> None:
+    """The malformed-body guard leaves an ordinary non-streaming completion alone."""
+    body = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "openai/gpt-4o-mini",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hi there"}}],
+    }
+    provider = provider_cls(
+        api_key="key",
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, headers={"content-type": "application/json"}, json=body)
+            )
+        ),
+    )
+    try:
+        completion = await provider.acompletion(model="gpt-4o-mini", messages=[{"role": "user", "content": "Hi"}])
+    finally:
+        await provider.client.close()
+
+    assert isinstance(completion, ChatCompletion)
+    assert completion.choices[0].message.content == "Hi there"

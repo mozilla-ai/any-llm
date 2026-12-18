@@ -1,6 +1,8 @@
+from collections.abc import Sequence
 from typing import Any, Generic, Literal, TypeVar
 
 from openai.types import CreateEmbeddingResponse as OpenAICreateEmbeddingResponse
+from openai.types.chat import ChatCompletionContentPartParam
 from openai.types.chat.chat_completion import ChatCompletion as OpenAIChatCompletion
 from openai.types.chat.chat_completion import Choice as OpenAIChoice
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk as OpenAIChatCompletionChunk
@@ -201,6 +203,8 @@ class ChatCompletionMessage(OpenAIChatCompletionMessage):
 
     Example extra_content structure for Anthropic:
         {"anthropic": {"signature": "<encrypted-signature>"}}
+
+    Anthropic server-tool invocations and results are available as raw ``content_blocks``.
     """
 
     images: list[ImageContent] | None = None
@@ -245,12 +249,14 @@ class ChoiceDeltaToolCall(OpenAIChoiceDeltaToolCall):
 
 class ChoiceDelta(OpenAIChoiceDelta):
     reasoning: Reasoning | None = None
+    annotations: list[dict[str, Any]] | None = None
     tool_calls: list[ChoiceDeltaToolCall] | None = None  # type: ignore[assignment]
     extra_content: dict[str, Any] | None = None
     """Streaming counterpart of ``ChatCompletionMessage.extra_content``.
 
     Carries provider-specific metadata (e.g. Anthropic's thinking block ``signature``)
-    that arrives as part of a streaming delta rather than the final message.
+    that arrives as part of a streaming delta rather than the final message. Each finished
+    Anthropic server-tool block arrives as a one-item ``content_blocks`` list.
     """
 
     images: list[ImageContent] | None = None
@@ -271,6 +277,9 @@ class ChatCompletionChunk(OpenAIChatCompletionChunk):
 Function = OpenAIFunction
 CreateEmbeddingResponse = OpenAICreateEmbeddingResponse
 Embedding = OpenAIEmbedding
+EmbeddingInput = str | list[ChatCompletionContentPartParam]
+"""One embedding input: a string, or a list of chat content parts (text, image_url, input_audio, file) fused into one vector."""
+EmbeddingInputs = str | Sequence[EmbeddingInput]
 Usage = OpenAIUsage
 ChoiceDeltaToolCallFunction = OpenAIChoiceDeltaToolCallFunction
 

@@ -14,7 +14,7 @@ history before assuming a recent break: list the recent failed runs
 of the ones you need (`gh run view <id> --log-failed`). Root-cause each failure as one of:
 
 - **An any-llm bug**: fix it and add a test.
-- **A deprecated or wrong test model**: update `tests/conftest.py` and cite the provider's docs.
+- **A deprecated or wrong test model**: update `tests/provider_config.py` and cite the provider's docs.
 - **Missing or invalid credentials**: a 401/403 from one provider means its key is absent or
   expired. Name the secret; never turn it into a code change.
 - **Missing CI infrastructure**: skip it, naming the missing piece in the skip reason.

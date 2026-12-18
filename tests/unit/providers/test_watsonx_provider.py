@@ -431,3 +431,26 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
 )
 async def test_stream_ends_normally(chunks: list[dict[str, Any]]) -> None:
     assert len([chunk async for chunk in _watsonx_completion_stream(chunks)]) == len(chunks)
+
+
+@_SKIP_PYTHON_314
+@pytest.mark.asyncio
+async def test_streamed_chunks_share_one_id() -> None:
+    """OpenAI clients group a stream by id, so every chunk must reuse the stream's id."""
+
+    first = [
+        chunk
+        async for chunk in _watsonx_completion_stream(
+            [_watsonx_stream_chunk(None), _watsonx_stream_chunk(None), _watsonx_stream_chunk("stop")]
+        )
+    ]
+    second = [
+        chunk
+        async for chunk in _watsonx_completion_stream([_watsonx_stream_chunk(None), _watsonx_stream_chunk("stop")])
+    ]
+
+    assert len(first) == 3
+    assert len({chunk.id for chunk in first}) == 1
+    assert first[0].id.startswith("chatcmpl-")
+    # Separate completions keep separate ids.
+    assert second[0].id != first[0].id

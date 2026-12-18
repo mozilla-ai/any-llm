@@ -916,6 +916,85 @@ def test_streaming_tool_call_id_repeated_reuses_the_same_block() -> None:
     assert state.current_block_index == 0
 
 
+def test_streaming_new_tool_call_on_a_used_index_gets_its_own_block() -> None:
+    """Some converters, such as xAI's, number calls within a chunk, so a new id and name at a used index is a new call."""
+    state = StreamingState()
+    calls = [("call_a", "get_weather", '{"city":"Paris"}'), ("call_b", "get_time", '{"zone":"CET"}')]
+    chunk = _tool_calls_chunk(
+        *[
+            ChoiceDeltaToolCall(
+                index=0,
+                id=call_id,
+                type="function",
+                function=ChoiceDeltaToolCallFunction(name=name, arguments=arguments),
+            )
+            for call_id, name, arguments in calls
+        ]
+    )
+
+    events = [*chat_completion_chunk_to_message_stream_events(chunk, state), *close_open_blocks(state)]
+
+    starts = [
+        (e.index, e.content_block)
+        for e in events
+        if isinstance(e, ContentBlockStartEvent) and isinstance(e.content_block, ToolUseBlock)
+    ]
+    assert [(index, block.id, block.name) for index, block in starts] == [
+        (0, "call_a", "get_weather"),
+        (1, "call_b", "get_time"),
+    ]
+    deltas = [
+        (e.index, e.delta.partial_json)
+        for e in events
+        if isinstance(e, ContentBlockDeltaEvent) and isinstance(e.delta, InputJSONDelta)
+    ]
+    assert deltas == [(0, '{"city":"Paris"}'), (1, '{"zone":"CET"}')]
+    assert [e.index for e in events if isinstance(e, ContentBlockStopEvent)] == [0, 1]
+
+
+def test_streaming_new_id_without_a_name_on_a_used_index_stays_on_the_same_block() -> None:
+    """A fragment with a different id but no name continues the call at its index, as in the accumulator."""
+    state = StreamingState()
+    first = _tool_calls_chunk(
+        ChoiceDeltaToolCall(
+            index=0, id="call_a", function=ChoiceDeltaToolCallFunction(name="get_weather", arguments='{"city":')
+        )
+    )
+    chat_completion_chunk_to_message_stream_events(first, state)
+    second = _tool_calls_chunk(
+        ChoiceDeltaToolCall(index=0, id="call_other", function=ChoiceDeltaToolCallFunction(arguments='"Paris"}'))
+    )
+
+    events = chat_completion_chunk_to_message_stream_events(second, state)
+
+    assert len(events) == 1
+    assert [(e.type, e.index) for e in events if not isinstance(e, MessageStartEvent)] == [("content_block_delta", 0)]
+    assert state.tool_call_ids == {0: "call_a"}
+
+
+def test_streaming_new_tool_call_on_a_used_index_after_the_tool_section_closed() -> None:
+    """A new call at a used index whose block already closed opens a block without stopping one twice."""
+    state = StreamingState()
+    first = _tool_calls_chunk(
+        ChoiceDeltaToolCall(
+            index=0, id="call_a", function=ChoiceDeltaToolCallFunction(name="get_weather", arguments="{}")
+        )
+    )
+    chat_completion_chunk_to_message_stream_events(first, state)
+    close_open_blocks(state)
+    second = _tool_calls_chunk(
+        ChoiceDeltaToolCall(index=0, id="call_b", function=ChoiceDeltaToolCallFunction(name="get_time", arguments="{}"))
+    )
+
+    events = chat_completion_chunk_to_message_stream_events(second, state)
+
+    assert [(e.type, e.index) for e in events if not isinstance(e, MessageStartEvent)] == [
+        ("content_block_start", 1),
+        ("content_block_delta", 1),
+    ]
+    assert len(events) == 2
+
+
 def test_streaming_tool_call_arguments_without_a_known_index_are_dropped() -> None:
     """A fragment for an index that was never announced is not filed under the open tool block."""
     state = StreamingState()
@@ -2648,6 +2727,31 @@ def test_user_blocks_tool_result_search_result_rendered_as_text() -> None:
     assert result[0]["content"] == "Found:\nParis weather\nhttps://example.com/paris\nSunny, 15C\nDone."
 
 
+def test_user_blocks_search_result_in_user_content_rendered_as_text() -> None:
+    """A search_result in plain user content becomes a text part, not a raw Anthropic block."""
+    result = _convert_user_blocks_to_openai(
+        [
+            {
+                "type": "search_result",
+                "title": "Paris weather",
+                "source": "https://example.com/paris",
+                "content": [{"type": "text", "text": "Sunny, 15C"}],
+                "citations": {"enabled": True},
+            },
+            {"type": "text", "text": "What is the weather?"},
+        ]
+    )
+    assert result == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Paris weather\nhttps://example.com/paris\nSunny, 15C"},
+                {"type": "text", "text": "What is the weather?"},
+            ],
+        }
+    ]
+
+
 def test_user_blocks_tool_result_search_result_skips_missing_fields_and_non_text_parts() -> None:
     """Absent fields leave no blank lines, and only text parts of a search result are kept."""
     result = _convert_user_blocks_to_openai(
@@ -2838,7 +2942,9 @@ def test_user_blocks_tool_result_base64_document_emitted_as_file_part() -> None:
             },
         ]
     )
-    assert result[1]["content"] == [{"type": "file", "file": {"file_data": "data:application/pdf;base64,cGRm"}}]
+    assert result[1]["content"] == [
+        {"type": "file", "file": {"file_data": "data:application/pdf;base64,cGRm", "filename": "document.pdf"}}
+    ]
 
 
 def test_user_blocks_tool_result_url_document_emitted_as_file_part() -> None:
@@ -2854,7 +2960,9 @@ def test_user_blocks_tool_result_url_document_emitted_as_file_part() -> None:
             },
         ]
     )
-    assert result[1]["content"] == [{"type": "file", "file": {"file_data": "https://example.test/a.pdf"}}]
+    assert result[1]["content"] == [
+        {"type": "file", "file": {"file_data": "https://example.test/a.pdf", "filename": "document.pdf"}}
+    ]
 
 
 def test_user_blocks_tool_result_unknown_block_type_dropped() -> None:
@@ -2925,6 +3033,58 @@ def test_image_block_url_source_conversion() -> None:
     assert result["messages"][0]["content"] == [
         {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}}
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="},
+            {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0=", "filename": "document.pdf"}},
+            id="base64",
+        ),
+        pytest.param(
+            {"type": "base64", "media_type": "text/csv", "data": "YSxi"},
+            {"type": "file", "file": {"file_data": "data:text/csv;base64,YSxi"}},
+            id="base64-non-pdf",
+        ),
+        pytest.param(
+            {"type": "url", "url": "https://example.test/a.pdf"},
+            {"type": "file", "file": {"file_data": "https://example.test/a.pdf", "filename": "document.pdf"}},
+            id="url",
+        ),
+        pytest.param(
+            {"type": "text", "media_type": "text/plain", "data": "DOCBODY"},
+            {"type": "text", "text": "DOCBODY"},
+            id="text",
+        ),
+    ],
+)
+def test_document_block_in_user_content_conversion(source: dict[str, Any], expected: dict[str, Any]) -> None:
+    """A document in plain user content becomes the same OpenAI part as a document in a tool result."""
+    params = MessagesParams(
+        model="claude-3-5-sonnet",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "document", "source": source},
+                    {"type": "text", "text": "Summarize this."},
+                ],
+            }
+        ],
+        max_tokens=1024,
+    )
+    result = messages_params_to_completion_params(params)
+    assert result["messages"][0]["content"] == [expected, {"type": "text", "text": "Summarize this."}]
+
+
+def test_document_block_in_user_content_without_payload_raises() -> None:
+    """A document in plain user content with no payload is rejected, like one in a tool result."""
+    with pytest.raises(InvalidRequestError, match="carries no data"):
+        _convert_user_blocks_to_openai(
+            [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf"}}]
+        )
 
 
 def test_assistant_blocks_multiple_thinking_blocks_emit_no_signature() -> None:

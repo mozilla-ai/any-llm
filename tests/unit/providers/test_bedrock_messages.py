@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import struct
+import threading
 import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from typing import Any, cast
@@ -16,7 +17,7 @@ from botocore.awsrequest import AWSPreparedRequest, AWSResponse
 from botocore.exceptions import EventStreamError
 from pydantic import BaseModel
 
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import RateLimitError, UnsupportedParameterError
 from any_llm.providers.bedrock import BedrockProvider
 from any_llm.types.messages import (
     ContentBlockDeltaEvent,
@@ -867,6 +868,31 @@ async def test_claude_stream_raises_a_real_bedrock_error_event() -> None:
     assert [event.type for event in received] == ["message_start"]
 
 
+@pytest.mark.usefixtures("isolated_aws_env")
+@pytest.mark.asyncio
+async def test_claude_stream_error_event_becomes_rate_limit_error_with_unified_exceptions() -> None:
+    """Bedrock's throttling message names no rate limit; the error code is what classifies it."""
+    provider = BedrockProvider(api_key="bedrock-api-key", region_name="us-east-1", unified_exceptions=True)
+    error_event = _event_stream_message(
+        {
+            ":exception-type": "throttlingException",
+            ":content-type": "application/json",
+            ":message-type": "exception",
+        },
+        json.dumps({"message": "Too many tokens, please wait before trying again."}).encode(),
+    )
+    _capture_requests(provider, _chunk_message(_CLAUDE_STREAM[0]) + error_event)
+
+    stream = await provider.amessages(model=CLAUDE_MODEL, messages=_THINKING_HISTORY, max_tokens=64, stream=True)
+    assert isinstance(stream, AsyncIterator)
+    with pytest.raises(RateLimitError) as raised:
+        await _drain(stream, [])
+
+    assert raised.value.code == "throttlingException"
+    assert raised.value.status_code is None
+    assert raised.value.provider_name == "bedrock"
+
+
 @pytest.mark.asyncio
 async def test_claude_native_body_drops_safeguards() -> None:
     """InvokeModel's beta list cannot request safeguards, so the field is not sent."""
@@ -880,3 +906,19 @@ async def test_claude_native_body_drops_safeguards() -> None:
     )
 
     assert "safeguards" not in _sent_body(client.invoke_model)
+
+
+@pytest.mark.asyncio
+async def test_claude_messages_builds_the_timeout_client_off_the_event_loop() -> None:
+    provider, _ = _custom_client_provider(_CLAUDE_MESSAGE)
+    on_main_thread: list[bool] = []
+    build_client = provider._client_for_timeout
+
+    def record(timeout: float | None) -> Any:
+        on_main_thread.append(threading.current_thread() is threading.main_thread())
+        return build_client(timeout)
+
+    with patch.object(provider, "_client_for_timeout", side_effect=record):
+        await provider.amessages(model=CLAUDE_MODEL, messages=_THINKING_HISTORY, max_tokens=64)
+
+    assert on_main_thread == [False]

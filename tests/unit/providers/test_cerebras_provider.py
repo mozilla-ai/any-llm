@@ -333,7 +333,7 @@ def test_convert_chunk_keeps_every_choice() -> None:
     assert [(choice.index, choice.delta.content) for choice in result.choices] == [(0, "first"), (1, "second")]
 
 
-def test_convert_chunk_without_choices_keeps_one_empty_choice() -> None:
+def test_convert_chunk_without_choices_keeps_choices_empty() -> None:
     from unittest.mock import Mock
 
     mock_chunk = Mock(id="chunk-id", model="llama-3.3-70b", created=1, usage=None)
@@ -341,9 +341,40 @@ def test_convert_chunk_without_choices_keeps_one_empty_choice() -> None:
 
     result = _create_openai_chunk_from_cerebras_chunk(mock_chunk)
 
-    assert len(result.choices) == 1
-    assert result.choices[0].index == 0
-    assert result.choices[0].delta.content is None
+    assert result.choices == []
+
+
+def test_convert_chunk_without_choices_attribute_keeps_choices_empty() -> None:
+    from unittest.mock import Mock
+
+    mock_chunk = Mock(spec=["id"])
+
+    result = _create_openai_chunk_from_cerebras_chunk(mock_chunk)
+
+    assert result.choices == []
+
+
+@pytest.mark.asyncio
+async def test_stream_of_choiceless_chunks_ends_normally() -> None:
+    from cerebras.cloud.sdk.types.chat.chat_completion import ChatChunkResponse
+
+    raw = ChatChunkResponse.model_construct(
+        id="c", created=1, model="m", object="chat.completion.chunk", choices=[], usage=None
+    )
+
+    async def sdk_stream() -> AsyncIterator[ChatChunkResponse]:
+        yield raw
+
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as client_class:
+        client_class.return_value.chat.completions.create = AsyncMock(return_value=sdk_stream())
+        provider = CerebrasProvider(api_key="test-api-key")
+
+    result = await provider._acompletion(
+        CompletionParams(model_id="m", messages=[{"role": "user", "content": "Hi"}], stream=True)
+    )
+    chunks = [chunk async for chunk in result]  # type: ignore[union-attr]
+
+    assert [chunk.choices for chunk in chunks] == [[]]
 
 
 _CEREBRAS_CACHED_USAGE = {
@@ -398,3 +429,63 @@ def test_convert_completion_params_drops_stream_options_when_not_streaming() -> 
     )
 
     assert "stream_options" not in CerebrasProvider._convert_completion_params(params)
+
+
+def test_api_base_is_passed_to_client() -> None:
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key", api_base="https://proxy.example.com/v1")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://proxy.example.com")
+
+
+def test_env_api_base_is_passed_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CEREBRAS_API_BASE", "https://env.example.com/v1")
+
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://env.example.com")
+
+
+def test_client_args_base_url_is_passed_once() -> None:
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key", base_url="https://client-args.example.com/v1")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com")
+
+
+def test_client_args_base_url_takes_precedence_over_api_base() -> None:
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(
+            api_key="test-api-key",
+            api_base="https://api-base.example.com/v1",
+            base_url="https://client-args.example.com/v1",
+        )
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url="https://client-args.example.com")
+
+
+def test_empty_env_api_base_uses_sdk_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CEREBRAS_API_BASE", "")
+
+    with patch("any_llm.providers.cerebras.cerebras.cerebras.AsyncCerebras") as mock_client:
+        CerebrasProvider(api_key="test-api-key")
+
+    mock_client.assert_called_once_with(api_key="test-api-key", base_url=None)
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://proxy.example.com",
+        "https://proxy.example.com/",
+        "https://proxy.example.com/v1",
+        "https://proxy.example.com/v1/",
+    ],
+)
+def test_api_base_with_or_without_v1_gives_one_v1_in_request_path(api_base: str) -> None:
+    provider = CerebrasProvider(api_key="test-api-key", api_base=api_base)
+
+    url = provider.client._prepare_url("/v1/chat/completions")
+
+    assert str(url) == "https://proxy.example.com/v1/chat/completions"

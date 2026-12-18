@@ -98,7 +98,7 @@ ollama = [
 ]
 
 voyage = [
-  "voyageai; python_version < '3.14'",
+  "voyageai>=0.3.7; python_version < '3.14'",
 ]
 
 xai = [
@@ -292,7 +292,7 @@ docs = [
 
 lint = [
   "pre-commit==4.7.0",
-  "pre-commit-uv==4.4.1",
+  "pre-commit-uv==4.4.3",
   "mypy",
   "types-aiofiles",
   "types-pyyaml",

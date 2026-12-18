@@ -1,11 +1,13 @@
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from any_llm.types.completion import ChatCompletion, CompletionParams, CompletionUsage
+from any_llm.exceptions import ProviderError
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CompletionUsage
 
 
 @contextmanager
@@ -23,6 +25,21 @@ def mock_xai_provider():  # type: ignore[no-untyped-def]
         mock_xai.return_value.chat.create = MagicMock(return_value=create_return)
 
         yield mock_xai, mock_response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stop", "expected"), [("END", ["END"]), (["END", "STOP"], ["END", "STOP"])])
+async def test_stop_is_sent_as_a_list(stop: str | list[str], expected: list[str]) -> None:
+    """The SDK reads `stop` as a sequence of strings, so a bare "END" would become the stops "E", "N" and "D"."""
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+        await provider._acompletion(
+            CompletionParams(model_id="model", messages=[{"role": "user", "content": "Hello"}], stop=stop)
+        )
+
+    assert mock_xai.return_value.chat.create.call_args.kwargs["stop"] == expected
 
 
 @pytest.mark.asyncio
@@ -124,6 +141,8 @@ async def test_tool_call_response_reports_tool_calls_finish_reason(xai_finish_re
         ("REASON_STOP", "stop"),
         ("REASON_MAX_LEN", "length"),
         ("REASON_TOOL_CALLS", "tool_calls"),
+        # Terminal without an OpenAI counterpart: it must not look like a stream cut short.
+        ("REASON_TIME_LIMIT", "stop"),
     ],
 )
 def test_stream_chunk_finish_reason_is_mapped(xai_finish_reason_name: str, expected: str | None) -> None:
@@ -661,3 +680,143 @@ def test_client_outside_async_code_raises_a_clear_error() -> None:
 
     with pytest.raises(RuntimeError, match="bound to the running event loop"):
         _ = provider.client
+
+
+def _stream_chunk(finish_reason: str | None, *, choices: bool = True) -> ChatCompletionChunk:
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "m",
+            "choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": finish_reason}] if choices else [],
+        }
+    )
+
+
+async def _xai_completion_stream(chunks: list[ChatCompletionChunk]) -> AsyncIterator[ChatCompletionChunk]:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    async def mock_stream() -> AsyncIterator[tuple[Any, ChatCompletionChunk]]:
+        for chunk in chunks:
+            yield (MagicMock(), chunk)
+
+    with patch("any_llm.providers.xai.xai.XaiAsyncClient") as mock_xai:
+        mock_chat = MagicMock()
+        mock_chat.stream = MagicMock(return_value=mock_stream())
+        mock_xai.return_value.chat.create = MagicMock(return_value=mock_chat)
+
+        provider = XaiProvider(api_key="test-api-key")
+
+        with patch.object(XaiProvider, "_convert_completion_chunk_response", side_effect=lambda chunk, **kw: chunk):
+            result = await provider.acompletion(model="m", messages=[{"role": "user", "content": "Hi"}], stream=True)
+            assert isinstance(result, AsyncIterator)
+            async for chunk in result:
+                yield chunk
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
+    chunks = [_stream_chunk(None), _stream_chunk(None)]
+    stream = _xai_completion_stream(chunks)
+    assert [await anext(stream), await anext(stream)] == chunks
+    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]") as exc_info:
+        await anext(stream)
+    assert exc_info.value.provider_name == "xai"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [_stream_chunk(None), _stream_chunk("stop")],
+        [_stream_chunk("stop"), _stream_chunk(None)],
+        [_stream_chunk("stop"), _stream_chunk(None, choices=False)],
+        [],
+    ],
+    ids=["finished", "choice-repeated-after-finish", "trailing-usage-only", "empty"],
+)
+async def test_stream_ends_normally(chunks: list[ChatCompletionChunk]) -> None:
+    assert [chunk async for chunk in _xai_completion_stream(chunks)] == chunks
+
+
+@pytest.mark.parametrize(
+    ("api_base", "expected_host"),
+    [
+        ("https://custom.example.com/v1", "custom.example.com"),
+        ("http://localhost:50051", "localhost:50051"),
+        ("custom.example.com:443", "custom.example.com:443"),
+    ],
+)
+def test_api_base_is_passed_to_the_client_as_api_host(api_base: str, expected_host: str) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base=api_base)
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == expected_host
+
+
+def test_api_base_env_var_is_passed_to_the_client_as_api_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    monkeypatch.setenv("XAI_API_BASE", "https://custom.example.com/v1")
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == "custom.example.com"
+
+
+def test_explicit_api_host_wins_over_api_base() -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base="https://custom.example.com/v1", api_host="other:1234")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert mock_xai.call_args.kwargs["api_host"] == "other:1234"
+
+
+def test_no_api_base_leaves_api_host_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    monkeypatch.delenv("XAI_API_BASE", raising=False)
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert "api_host" not in mock_xai.call_args.kwargs
+
+
+def test_api_base_without_a_host_leaves_api_host_unset() -> None:
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key", api_base="/v1")
+
+        async def _use() -> None:
+            _ = provider.client
+
+        asyncio.run(_use())
+
+    assert "api_host" not in mock_xai.call_args.kwargs

@@ -25,8 +25,10 @@ response = llm.completion(
 print(response.choices[0].message.content)
 ```
 
-The key comes from `TINFOIL_API_KEY`. `AnyLLM.create` blocks while it picks one
-of Tinfoil's routers and verifies it, and raises if the verification fails.
+The key comes from `TINFOIL_API_KEY`. The first request that needs the enclave
+blocks while it picks one of Tinfoil's routers and verifies it, and raises if the
+verification fails. `AnyLLM.create` contacts nothing, and `list_models` reads the
+model list Tinfoil publishes in the clear, so neither verifies an enclave.
 
 ## What the provider verifies
 
@@ -77,7 +79,8 @@ SDK-managed: the SDK writes the enclave it verified, replacing one you supplied.
 
 ## Keep a record of the verification
 
-`verification_document()` returns the SDK's record of its latest verification:
+`verification_document()` returns the SDK's record of its latest verification,
+or `None` before the first request:
 the enclave, the code release and measurement, the enclave's keys, each step's
 outcome and when it ran.
 

@@ -1,9 +1,12 @@
 import base64
 import copy
 import json
+from collections.abc import AsyncGenerator, AsyncIterator
 from time import time
 from typing import Any, Literal, cast
 from uuid import uuid4
+
+from typing_extensions import override
 
 from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
 from any_llm.logging import logger
@@ -27,6 +30,7 @@ from any_llm.types.completion import (
     Reasoning,
     Usage,
 )
+from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 from any_llm.utils.token_limit import resolve_output_token_limit
 
@@ -92,9 +96,148 @@ def _is_ergo_model(model_id: str) -> bool:
     return "amazon.ergo" in model_id
 
 
+def _is_nova_2_lite_model(model_id: str) -> bool:
+    """Return True if the Bedrock model id refers to Amazon Nova 2 Lite, the Nova model that reasons."""
+    return "amazon.nova-2-lite" in model_id
+
+
+def _is_grok_reasoning_model(model_id: str) -> bool:
+    """Return True if the Bedrock model id refers to an xAI Grok model whose reasoning level can be set."""
+    return any(family in model_id for family in _GROK_REASONING_MODEL_FAMILIES)
+
+
 def _is_llama_model(model_id: str) -> bool:
     """Return True if the Bedrock model id refers to one of Meta's Llama models."""
     return "meta.llama" in model_id
+
+
+def _client_side_stop_sequences(params: CompletionParams) -> list[str]:
+    """Return the stop sequences applied here rather than sent, which is all of them for Ergo.
+
+    Ergo refuses the Converse `stopSequences` field ("This model doesn't support the
+    stopSequences field"), so its answer is cut at the earliest one instead.
+    """
+    if not params.stop or not _is_ergo_model(params.model_id):
+        return []
+    stops = [params.stop] if isinstance(params.stop, str) else params.stop
+    return [stop for stop in stops if stop]
+
+
+def _earliest_stop(text: str, stops: list[str]) -> int | None:
+    """Return where the first of ``stops`` to occur in ``text`` begins, or None."""
+    positions = [index for stop in stops if (index := text.find(stop)) != -1]
+    return min(positions) if positions else None
+
+
+def _cut_at_stop_sequence(completion: ChatCompletion, stops: list[str]) -> ChatCompletion:
+    """Cut a completion's text at the earliest stop sequence, as the model would have stopped there.
+
+    Nothing the model said past that point is kept, tool calls included. Usage is left as
+    billed, since the model did generate those tokens.
+    """
+    choice = completion.choices[0]
+    content = choice.message.content
+    index = _earliest_stop(content, stops) if content else None
+    if index is None:
+        return completion
+    choice.message.content = content[:index] if content else content
+    choice.message.tool_calls = None
+    choice.finish_reason = "stop"
+    return completion
+
+
+def _undecided_tail(text: str, stops: list[str]) -> int:
+    """Return where the tail of ``text`` that could still grow into a stop sequence begins.
+
+    That is the earliest index whose remaining text is a proper prefix of some stop sequence,
+    or ``len(text)`` when no stop sequence could begin in the tail.
+    """
+    longest = max(len(stop) for stop in stops)
+    for start in range(max(0, len(text) - longest + 1), len(text)):
+        tail = text[start:]
+        if any(len(tail) < len(stop) and stop.startswith(tail) for stop in stops):
+            return start
+    return len(text)
+
+
+class _StopSequenceCutStream(AsyncIterator[ChatCompletionChunk]):
+    """The stream `_cut_stream_at_stop_sequence` returns.
+
+    ``aclose`` also closes the source, since closing an async generator that has not started
+    skips its ``finally``, and the source would then stay open.
+    """
+
+    def __init__(self, stream: AsyncIterator[ChatCompletionChunk], stops: list[str]) -> None:
+        self._source = stream
+        self._chunks = _cut_chunks_at_stop_sequence(stream, stops)
+
+    @override
+    def __aiter__(self) -> "_StopSequenceCutStream":
+        return self
+
+    @override
+    async def __anext__(self) -> ChatCompletionChunk:
+        return await anext(self._chunks)
+
+    async def aclose(self) -> None:
+        await self._chunks.aclose()
+        await aclose_quietly(self._source)
+
+
+def _cut_stream_at_stop_sequence(
+    stream: AsyncIterator[ChatCompletionChunk], stops: list[str]
+) -> _StopSequenceCutStream:
+    """Stream a completion cut at the earliest stop sequence, as `_cut_at_stop_sequence` cuts a whole one."""
+    return _StopSequenceCutStream(stream, stops)
+
+
+async def _cut_chunks_at_stop_sequence(
+    stream: AsyncIterator[ChatCompletionChunk], stops: list[str]
+) -> AsyncGenerator[ChatCompletionChunk]:
+    """Yield the chunks of `stream` cut at the earliest stop sequence.
+
+    Text that could still begin a stop sequence is held back until later text settles it, so a
+    sequence split across chunks is found, and a match is only taken once no earlier sequence
+    could still complete. Past a match nothing more is said, but the stream is read to its end
+    so its finish and usage chunks still arrive.
+    """
+    pending = ""
+    stopped = False
+    try:
+        async for chunk in stream:
+            if not chunk.choices:
+                yield chunk
+                continue
+            choice = chunk.choices[0]
+            delta = choice.delta
+            if stopped:
+                delta.content = None
+                delta.tool_calls = None
+                delta.reasoning = None
+                if choice.finish_reason is not None:
+                    choice.finish_reason = "stop"
+                if choice.finish_reason is not None or chunk.usage is not None:
+                    yield chunk
+                continue
+            pending += delta.content or ""
+            # The text is over once a tool call starts or the choice finishes, so nothing held can grow.
+            text_over = bool(delta.tool_calls) or choice.finish_reason is not None
+            match = _earliest_stop(pending, stops)
+            settled = len(pending) if text_over else _undecided_tail(pending, stops)
+            if match is not None and match <= settled:
+                delta.content = pending[:match] or None
+                delta.tool_calls = None
+                pending = ""
+                stopped = True
+                if choice.finish_reason is not None:
+                    choice.finish_reason = "stop"
+                yield chunk
+                continue
+            delta.content = pending[:settled] or None
+            pending = pending[settled:]
+            yield chunk
+    finally:
+        await aclose_quietly(stream)
 
 
 # The model families Bedrock prices prompt-cache reads and writes for. A cachePoint is sent only to
@@ -134,6 +277,23 @@ def _cache_point(message: dict[str, Any], *, ttl: bool) -> dict[str, Any] | None
     elif ttl and "5m" in ttls:
         cache_point["ttl"] = "5m"
     return {"cachePoint": cache_point}
+
+
+def _drop_cache_points_not_after_user_text(messages: list[dict[str, Any]]) -> None:
+    """Remove the cachePoint blocks that do not directly follow text in a user message.
+
+    Ergo refuses a cachePoint on an assistant message ("This model doesn't support the cachePoint
+    field for assistant messages") and one after a tool result ("Cache point cannot be inserted
+    after the preceding content block for this model"), which a Claude Code client marks on every
+    turn. Dropping the breakpoint caches a shorter prefix instead of failing the request.
+    """
+    for message in messages:
+        kept: list[dict[str, Any]] = []
+        for block in message["content"]:
+            if "cachePoint" in block and (message["role"] != "user" or not kept or "text" not in kept[-1]):
+                continue
+            kept.append(block)
+        message["content"][:] = kept
 
 
 def _settle_cache_points(system: list[dict[str, Any]], messages: list[dict[str, Any]]) -> None:
@@ -218,6 +378,21 @@ _GPT_OSS_REASONING_EFFORTS = ("low", "medium", "high")
 # disables reasoning is left out rather than sent.
 # https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
 _ERGO_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+# Nova 2 Lite takes `reasoningConfig.maxReasoningEffort` and reasons only when asked, so an
+# effort that disables reasoning is left out. At "high" it refuses a set `maxTokens`,
+# `temperature` or `topP`, which are then left out too.
+# https://docs.aws.amazon.com/nova/latest/nova2-userguide/extended-thinking.html
+_NOVA_2_REASONING_EFFORTS = ("low", "medium", "high")
+_NOVA_2_UNSET_AT_HIGH_EFFORT = ("maxTokens", "temperature", "topP")
+
+# Grok 4.6 and 4.7 take `reasoning.effort`. Converse ignores a flat `reasoning_effort` for them
+# without an error, so the request would run at the default level. They always reason, so an
+# effort that disables reasoning is left out and the model's default applies.
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-7.html
+_GROK_REASONING_MODEL_FAMILIES = ("xai.grok-4.6", "xai.grok-4.7")
+_GROK_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 
 
 def _response_format_schema(response_format: dict[str, Any] | type, provider_name: str) -> dict[str, Any]:
@@ -404,6 +579,8 @@ def _build_tool_config(params: CompletionParams) -> dict[str, Any] | None:
             and params.reasoning_effort not in ("auto", "none")
             and not _is_gpt_oss_model(params.model_id)
             and not _is_ergo_model(params.model_id)
+            and not _is_nova_2_lite_model(params.model_id)
+            and not _is_grok_reasoning_model(params.model_id)
         ):
             msg = "tool_choice with reasoning_effort"
             raise UnsupportedParameterError(
@@ -488,6 +665,8 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
     opaque_arn = params.model_id.startswith("arn:")
     gpt_oss = _is_gpt_oss_model(params.model_id)
     ergo = _is_ergo_model(params.model_id)
+    nova_2 = _is_nova_2_lite_model(params.model_id)
+    grok = _is_grok_reasoning_model(params.model_id)
     if reasoning_enabled and gpt_oss and params.reasoning_effort not in _GPT_OSS_REASONING_EFFORTS:
         msg = f"reasoning_effort '{params.reasoning_effort}'"
         raise UnsupportedParameterError(
@@ -498,7 +677,22 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         raise UnsupportedParameterError(
             msg, "bedrock", f"Amazon Ergo on Bedrock takes one of: {', '.join(_ERGO_REASONING_EFFORTS)}."
         )
-    if reasoning_enabled and not (gpt_oss or ergo) and not _is_anthropic_model(params.model_id) and not opaque_arn:
+    if reasoning_enabled and nova_2 and params.reasoning_effort not in _NOVA_2_REASONING_EFFORTS:
+        msg = f"reasoning_effort '{params.reasoning_effort}'"
+        raise UnsupportedParameterError(
+            msg, "bedrock", f"Amazon Nova 2 Lite on Bedrock takes one of: {', '.join(_NOVA_2_REASONING_EFFORTS)}."
+        )
+    if reasoning_enabled and grok and params.reasoning_effort not in _GROK_REASONING_EFFORTS:
+        msg = f"reasoning_effort '{params.reasoning_effort}'"
+        raise UnsupportedParameterError(
+            msg, "bedrock", f"xAI Grok on Bedrock takes one of: {', '.join(_GROK_REASONING_EFFORTS)}."
+        )
+    if (
+        reasoning_enabled
+        and not (gpt_oss or ergo or nova_2 or grok)
+        and not _is_anthropic_model(params.model_id)
+        and not opaque_arn
+    ):
         # `reasoning_config` with `budget_tokens` is Claude's extended thinking; other model
         # families on Bedrock each take their own reasoning field, and reject this object.
         msg = "reasoning_effort"
@@ -517,8 +711,14 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         inference_config["temperature"] = params.temperature
     if params.top_p is not None:
         inference_config["topP"] = params.top_p
-    if params.stop:
+    if params.stop and not ergo:
         inference_config["stopSequences"] = [params.stop] if isinstance(params.stop, str) else params.stop
+    if reasoning_enabled and nova_2 and params.reasoning_effort == "high":
+        unset = [name for name in _NOVA_2_UNSET_AT_HIGH_EFFORT if inference_config.pop(name, None) is not None]
+        if unset:
+            logger.warning(
+                "Amazon Nova 2 Lite refuses %s with reasoning_effort 'high', so they were not sent.", ", ".join(unset)
+            )
 
     if inference_config:
         result_kwargs["inferenceConfig"] = inference_config
@@ -543,6 +743,19 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         merged_reasoning: dict[str, Any] = {**caller_reasoning, "effort": params.reasoning_effort}
         merged_reasoning.setdefault("summary", "auto")
         result_kwargs["additionalModelRequestFields"] = {**ergo_fields, "reasoning": merged_reasoning}
+    elif reasoning_enabled and nova_2:
+        result_kwargs["additionalModelRequestFields"] = {
+            **result_kwargs.get("additionalModelRequestFields", {}),
+            "reasoningConfig": {"type": "enabled", "maxReasoningEffort": params.reasoning_effort},
+        }
+    elif reasoning_enabled and grok:
+        grok_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
+        caller_grok_reasoning = grok_fields.get("reasoning")
+        caller_grok_reasoning = caller_grok_reasoning if isinstance(caller_grok_reasoning, dict) else {}
+        result_kwargs["additionalModelRequestFields"] = {
+            **grok_fields,
+            "reasoning": {**caller_grok_reasoning, "effort": params.reasoning_effort},
+        }
     elif reasoning_enabled:
         additional_fields: dict[str, Any] = result_kwargs.get("additionalModelRequestFields", {})
         reasoning_config: dict[str, Any] = {"type": "enabled"}
@@ -555,6 +768,7 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         params.messages,
         cache_points=_supports_prompt_caching(params.model_id),
         cache_ttl=_is_anthropic_model(params.model_id),
+        text_only_cache_points=ergo,
     )
     result_kwargs["messages"] = formatted_messages
     if "toolConfig" not in result_kwargs:
@@ -735,7 +949,11 @@ def _convert_system_content(content: Any) -> list[dict[str, Any]]:
 
 
 def _convert_messages(
-    messages: list[dict[str, Any]], *, cache_points: bool = False, cache_ttl: bool = False
+    messages: list[dict[str, Any]],
+    *,
+    cache_points: bool = False,
+    cache_ttl: bool = False,
+    text_only_cache_points: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Convert messages to AWS Bedrock format.
 
@@ -749,7 +967,9 @@ def _convert_messages(
 
     With ``cache_points``, a message carrying a ``cache_control`` breakpoint is followed by a
     cachePoint block, which caches the prompt up to the end of that message. Only with
-    ``cache_ttl`` does that block carry the TTL the breakpoint asked for.
+    ``cache_ttl`` does that block carry the TTL the breakpoint asked for. With
+    ``text_only_cache_points``, a conversation cachePoint survives only directly after text in a
+    user message (see `_drop_cache_points_not_after_user_text`).
     """
     system_message: list[dict[str, Any]] = []
 
@@ -810,6 +1030,8 @@ def _convert_messages(
     flush_tool_results()
 
     if cache_points:
+        if text_only_cache_points:
+            _drop_cache_points_not_after_user_text(formatted_messages)
         _settle_cache_points(system_message, formatted_messages)
     return system_message, formatted_messages
 

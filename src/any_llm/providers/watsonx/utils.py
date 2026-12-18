@@ -53,9 +53,14 @@ def _convert_response(response: dict[str, Any]) -> ChatCompletion:
     )
 
 
-def _convert_streaming_chunk(chunk: dict[str, Any]) -> ChatCompletionChunk:
-    """Convert Watsonx streaming chunk to OpenAI ChatCompletionChunk format."""
-    chunk_id = f"chatcmpl-{uuid.uuid4()}"
+def _convert_streaming_chunk(chunk: dict[str, Any], *, chunk_id: str | None = None) -> ChatCompletionChunk:
+    """Convert Watsonx streaming chunk to OpenAI ChatCompletionChunk format.
+
+    ``chunk_id`` is the id of the whole stream: OpenAI clients group the chunks
+    of one completion by ``id``, so every chunk must reuse it. A direct
+    conversion without one keeps its own generated id.
+    """
+    chunk_id = chunk_id or f"chatcmpl-{uuid.uuid4()}"
     created = chunk.get("created", 0)
     model = chunk.get("model", "")
 

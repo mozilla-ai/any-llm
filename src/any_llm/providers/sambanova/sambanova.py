@@ -11,6 +11,7 @@ from any_llm.providers.openai.xml_reasoning_utils import (
     convert_chat_completion_with_xml_reasoning,
 )
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
+from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 
 
@@ -42,17 +43,19 @@ class SambanovaProvider(XMLReasoningOpenAIProvider):
             msg = "This provider does not support embeddings."
             raise NotImplementedError(msg)
 
+        encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         body: dict[str, Any] = {"input": inputs, "model": model}
         if "dimensions" in kwargs:
             body["dimensions"] = kwargs["dimensions"]
 
-        return self._convert_embedding_response(
+        response = self._convert_embedding_response(
             await self.client.post(
                 "/embeddings",
                 body=body,
                 cast_to=CreateEmbeddingResponse,
             )
         )
+        return apply_encoding_format(response, encoding_format)
 
     @staticmethod
     @override

@@ -5,10 +5,12 @@ import contextlib
 import dataclasses
 import json
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
+from any_llm.utils.streaming import raise_on_incomplete_stream
 from any_llm.utils.structured_output import get_json_schema
 
 MISSING_PACKAGES_ERROR = None
@@ -95,6 +97,9 @@ class XaiProvider(AnyLLM):
         )
         if converted_params.get("reasoning_effort") in ("auto", "none"):
             converted_params.pop("reasoning_effort")
+        # The SDK takes `stop` as a sequence of strings, so a bare string would become one stop per character.
+        if isinstance(converted_params.get("stop"), str):
+            converted_params["stop"] = [converted_params["stop"]]
         converted_params.update(kwargs)
 
         return converted_params
@@ -133,6 +138,11 @@ class XaiProvider(AnyLLM):
 
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
+        if api_base and "api_host" not in kwargs:
+            # The SDK takes a grpc host (optionally host:port), not a URL.
+            parsed = urlparse(api_base if "://" in api_base else f"//{api_base}")
+            if parsed.netloc:
+                kwargs["api_host"] = parsed.netloc
         # The xAI SDK builds its grpc.aio channels eagerly, and grpc binds a channel to
         # whatever event loop is current in the constructing thread. A provider is built on
         # the caller's thread, while its requests run somewhere else: on the sync API's runner
@@ -142,6 +152,20 @@ class XaiProvider(AnyLLM):
         # belongs to the loop that will use it.
         self._client_kwargs: dict[str, Any] = {"api_key": api_key, **kwargs}
         self._clients_by_loop: dict[asyncio.AbstractEventLoop, XaiAsyncClient] = {}
+
+    @override
+    def _owned_clients(self) -> list[object]:
+        # Called from aclose(), so a loop is running. A client can only be awaited closed on its
+        # own loop; clients of loops that already closed are released synchronously instead.
+        self._discard_clients_for_closed_loops()
+        client = self._clients_by_loop.get(asyncio.get_running_loop())
+        return [] if client is None else [client]
+
+    @override
+    async def aclose(self) -> None:
+        await super().aclose()
+        # Forget the client only once it closed, so a failed close can be retried.
+        self._clients_by_loop.pop(asyncio.get_running_loop(), None)
 
     @property
     def client(self) -> XaiAsyncClient:
@@ -264,7 +288,7 @@ class XaiProvider(AnyLLM):
                 async for _, chunk in stream_iter:
                     yield self._convert_completion_chunk_response(chunk)
 
-            return _stream()
+            return raise_on_incomplete_stream(_stream(), self.PROVIDER_NAME)
 
         if params.response_format is not None and not response_format_pb:
             response, _ = await chat.parse(shape=params.response_format)  # type: ignore[arg-type]

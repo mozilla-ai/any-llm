@@ -61,6 +61,60 @@ async def test_huggingface_with_max_tokens() -> None:
         mock_huggingface.assert_called_with(base_url=None, token=api_key)
 
 
+async def _chat_completion_kwargs(
+    stream: bool, *, max_tokens: int | None = None, max_completion_tokens: int | None = None
+) -> dict[str, Any]:
+    async def empty_stream() -> AsyncGenerator[Any]:
+        return
+        yield
+
+    with mock_huggingface_provider() as mock_huggingface:
+        chat_completion = mock_huggingface.return_value.chat_completion
+        if stream:
+            chat_completion.return_value = empty_stream()
+        provider = HuggingfaceProvider(api_key="test-api-key")
+        result = await provider._acompletion(
+            CompletionParams(
+                model_id="model-id",
+                messages=[{"role": "user", "content": "Hello"}],
+                stream=stream,
+                max_tokens=max_tokens,
+                max_completion_tokens=max_completion_tokens,
+            )
+        )
+        if stream:
+            async for _ in result:  # type: ignore[union-attr]
+                pass
+    return dict(chat_completion.call_args.kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_huggingface_max_completion_tokens_is_sent_as_max_tokens(stream: bool) -> None:
+    call_kwargs = await _chat_completion_kwargs(stream, max_completion_tokens=77)
+
+    assert call_kwargs["max_tokens"] == 77
+    assert "max_completion_tokens" not in call_kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_huggingface_max_completion_tokens_wins_over_max_tokens(stream: bool) -> None:
+    call_kwargs = await _chat_completion_kwargs(stream, max_tokens=33, max_completion_tokens=77)
+
+    assert call_kwargs["max_tokens"] == 77
+    assert "max_completion_tokens" not in call_kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_huggingface_max_tokens_is_still_sent(stream: bool) -> None:
+    call_kwargs = await _chat_completion_kwargs(stream, max_tokens=33)
+
+    assert call_kwargs["max_tokens"] == 33
+    assert "max_completion_tokens" not in call_kwargs
+
+
 @pytest.mark.asyncio
 async def test_huggingface_reasoning_effort_travels_in_extra_body() -> None:
     """The inference client has no `reasoning_effort` argument, so it goes through `extra_body`."""
@@ -262,7 +316,7 @@ def make_hf_chunk(
     role: str = "assistant",
     tool_calls: list[Any] | None = None,
     reasoning: dict[str, str] | None = None,
-    finish_reason: str = "stop",
+    finish_reason: str | None = "stop",
     usage: dict[str, int] | None = None,
 ) -> Mock:
     """Create a mock HuggingFace streaming chunk for testing."""
@@ -297,7 +351,7 @@ def make_hf_chunk(
 def make_tool_call_mock(
     tc_id: str | None = "call-123",
     index: int | None = 0,
-    name: str = "function",
+    name: str | None = "function",
     arguments: str = "{}",
     has_function: bool = True,
 ) -> Mock:
@@ -362,6 +416,24 @@ def test_create_openai_chunk_with_tool_calls_missing_function() -> None:
     assert tc.function is not None
     assert tc.function.name == ""
     assert tc.function.arguments == ""
+
+
+def test_create_openai_chunk_keeps_streamed_tool_call_id_on_first_delta_only() -> None:
+    """Argument deltas after a call's first delta carry no id, so clients joining deltas by id see one call."""
+    first = make_tool_call_mock(tc_id="call_01a1", index=0, name="get_weather", arguments="")
+    second = make_tool_call_mock(tc_id=None, index=0, name=None, arguments="{")
+    third = make_tool_call_mock(tc_id=None, index=0, name=None, arguments='"location":"Paris"}')
+
+    deltas = [
+        _create_openai_chunk_from_huggingface_chunk(make_hf_chunk(tool_calls=[tc], finish_reason=None))
+        .choices[0]
+        .delta.tool_calls[0]  # type: ignore[index]
+        for tc in (first, second, third)
+    ]
+
+    assert [delta.id for delta in deltas] == ["call_01a1", None, None]
+    assert [delta.type for delta in deltas] == ["function", None, None]
+    assert "".join(delta.function.arguments or "" for delta in deltas) == '{"location":"Paris"}'  # type: ignore[union-attr]
 
 
 def test_create_openai_chunk_with_reasoning_dict() -> None:
@@ -484,6 +556,25 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
 )
 async def test_stream_ends_normally(chunks: list[Any]) -> None:
     assert len([chunk async for chunk in _hf_completion_stream(chunks)]) == len(chunks)
+
+
+@pytest.mark.asyncio
+async def test_streamed_chunks_share_one_id() -> None:
+    """OpenAI clients group a stream by id, so every chunk must reuse the stream's id."""
+
+    first = [
+        chunk
+        async for chunk in _hf_completion_stream(
+            [_hf_stream_chunk(None), _hf_stream_chunk(None), _hf_stream_chunk("stop")]
+        )
+    ]
+    second = [chunk async for chunk in _hf_completion_stream([_hf_stream_chunk(None), _hf_stream_chunk("stop")])]
+
+    assert len(first) == 3
+    assert len({chunk.id for chunk in first}) == 1
+    assert first[0].id.startswith("chatcmpl-")
+    # Separate completions keep separate ids.
+    assert second[0].id != first[0].id
 
 
 def _make_openai_response(text: str):  # type: ignore[no-untyped-def]

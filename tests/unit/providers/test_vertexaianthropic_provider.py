@@ -143,3 +143,33 @@ async def test_vertexaianthropic_constructor_arg_overrides_env_var() -> None:
         )
 
         mock_vertex.assert_called_once_with(project_id="constructor-project", region="asia-east1")
+
+
+def test_vertexaianthropic_api_base_is_passed_to_client() -> None:
+    with mock_vertexaianthropic_provider() as mock_vertex:
+        VertexaianthropicProvider(project_id="p", region="us-east5", api_base="https://proxy.example.com/v1")
+
+    mock_vertex.assert_called_once_with(project_id="p", region="us-east5", base_url="https://proxy.example.com/v1")
+
+
+def test_vertexaianthropic_env_api_base_is_passed_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VERTEXAI_ANTHROPIC_API_BASE", "https://env.example.com/v1")
+
+    with mock_vertexaianthropic_provider() as mock_vertex:
+        VertexaianthropicProvider(project_id="p", region="us-east5")
+
+    mock_vertex.assert_called_once_with(project_id="p", region="us-east5", base_url="https://env.example.com/v1")
+
+
+def test_vertexaianthropic_client_args_base_url_takes_precedence_over_api_base() -> None:
+    with mock_vertexaianthropic_provider() as mock_vertex:
+        VertexaianthropicProvider(
+            project_id="p",
+            region="us-east5",
+            api_base="https://api-base.example.com/v1",
+            base_url="https://client-args.example.com/v1",
+        )
+
+    mock_vertex.assert_called_once_with(
+        project_id="p", region="us-east5", base_url="https://client-args.example.com/v1"
+    )

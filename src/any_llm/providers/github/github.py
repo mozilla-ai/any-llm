@@ -3,7 +3,6 @@ from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urljoin
 
-import httpx
 from typing_extensions import override
 
 from any_llm.providers.openai.base import BaseOpenAIProvider
@@ -66,8 +65,9 @@ class GithubProvider(BaseOpenAIProvider):
         """Fetch available models from the GitHub Models catalog.
 
         The catalog lives at a separate path (``/catalog/models``) outside
-        the inference base URL, so we call it directly with ``httpx``
-        instead of going through the OpenAI client.
+        the inference base URL, so it is requested directly rather than
+        through the OpenAI client's methods, on that client's own HTTP client
+        so an ``http_client`` passed to the provider carries this request too.
         """
         catalog_url = self._get_catalog_url()
         headers = {
@@ -75,10 +75,9 @@ class GithubProvider(BaseOpenAIProvider):
             "Accept": "application/vnd.github+json",
         }
 
-        async with httpx.AsyncClient() as http_client:
-            response = await http_client.get(catalog_url, headers=headers, timeout=DEFAULT_TIMEOUT)
-            response.raise_for_status()
-            data = response.json()
+        response = await self.client._client.get(catalog_url, headers=headers, timeout=DEFAULT_TIMEOUT)
+        response.raise_for_status()
+        data = response.json()
 
         return self._convert_list_models_response(data)
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from openai import AsyncOpenAI
@@ -120,7 +121,7 @@ class HuggingfaceProvider(AnyLLM):
     @override
     def _convert_completion_chunk_response(response: Any, **kwargs: Any) -> ChatCompletionChunk:
         """Convert HuggingFace chunk response to OpenAI format."""
-        return _create_openai_chunk_from_huggingface_chunk(response)
+        return _create_openai_chunk_from_huggingface_chunk(response, chunk_id=kwargs.get("chunk_id"))
 
     @staticmethod
     @override
@@ -141,6 +142,10 @@ class HuggingfaceProvider(AnyLLM):
     def _convert_list_models_response(response: Any) -> Sequence[Model]:
         """Convert HuggingFace list models response to OpenAI format."""
         return _convert_models_list(response)
+
+    @override
+    def _owned_clients(self) -> list[object]:
+        return [self.client, self.responses_client]
 
     @override
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
@@ -181,8 +186,11 @@ class HuggingfaceProvider(AnyLLM):
             # later usage chunk repeats it without one; a stream that sent no choices ends normally.
             started: set[int] = set()
             finished: set[int] = set()
+            # One id for the whole stream: OpenAI clients group chunks by it, so a
+            # fresh id per chunk splits one reply into one message per token.
+            stream_id = f"chatcmpl-{uuid.uuid4()}"
             async for chunk in response:
-                converted = self._convert_completion_chunk_response(chunk)
+                converted = self._convert_completion_chunk_response(chunk, chunk_id=stream_id)
                 for choice in converted.choices:
                     started.add(choice.index)
                     if choice.finish_reason is not None:

@@ -6,10 +6,9 @@ import base64
 import importlib
 import os
 import re
-import time
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypeVar, cast, overload
 
 import httpx
 from openresponses_types import ResponseResource
@@ -59,7 +58,14 @@ from any_llm.types.responses import (
     ResponseStreamEvent,
 )
 from any_llm.types.video import VideoGenerationParams, VideoJob, VideoOutput
-from any_llm.utils.aio import aclose_quietly, async_coro_to_sync_iter, async_iter_to_sync_iter, run_async_in_sync
+from any_llm.utils.aio import (
+    aclose_quietly,
+    aclose_sdk_client,
+    async_coro_to_sync_iter,
+    async_iter_to_sync_iter,
+    run_async_in_sync,
+)
+from any_llm.utils.embedding import check_embedding_inputs
 from any_llm.utils.exception_handler import handle_exceptions, provider_exception_handler
 from any_llm.utils.structured_output import (
     build_parsed_message,
@@ -84,9 +90,10 @@ _DEEPSEEK_V4_EFFORTS: dict[str, ReasoningEffort] = {"minimal": "low", "medium": 
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Sequence
+    from types import TracebackType
 
     from any_llm.types.batch import Batch, BatchResult
-    from any_llm.types.completion import ChatCompletionChunk, CreateEmbeddingResponse
+    from any_llm.types.completion import ChatCompletionChunk, CreateEmbeddingResponse, EmbeddingInputs
     from any_llm.types.decide import DecideResponse, JSONContent
     from any_llm.types.model import Model
     from any_llm.types.moderation import ModerationResponse
@@ -127,6 +134,15 @@ class AnyLLM(FilesMixin, ABC):
 
     SUPPORTS_EMBEDDING: bool
     """OpenAI Embedding API"""
+
+    SUPPORTS_EMBEDDING_IMAGE: bool = False
+    """Image content parts in embedding inputs"""
+
+    SUPPORTS_EMBEDDING_AUDIO: bool = False
+    """Audio content parts in embedding inputs"""
+
+    SUPPORTS_EMBEDDING_VIDEO: bool = False
+    """Video content parts (``file`` parts with a video MIME type) in embedding inputs"""
 
     SUPPORTS_MODERATION: bool = False
     """OpenAI-compatible moderation API."""
@@ -199,6 +215,12 @@ class AnyLLM(FilesMixin, ABC):
 
     _READS_CACHE_CONTROL_SIDE_CHANNEL: ClassVar[bool] = False
     """Whether the Messages bridge should pass ``cache_control`` breakpoints in ``extra_content``."""
+
+    _REPLAYS_MESSAGE_REASONING: ClassVar[bool] = False
+    """Whether the provider rebuilds its thinking blocks from a replayed message's ``reasoning``.
+
+    A ``ChatCompletionMessage`` in ``messages`` is dumped without ``reasoning`` for every other
+    provider, since it is not an OpenAI message field."""
 
     TIMEOUT_SUPPORT: Literal["unsupported", "native", "mapped"] = "unsupported"
     """How the provider honors a per-request ``timeout`` (in seconds).
@@ -661,6 +683,9 @@ class AnyLLM(FilesMixin, ABC):
             image=cls.SUPPORTS_COMPLETION_IMAGE,
             pdf=cls.SUPPORTS_COMPLETION_PDF,
             embedding=cls.SUPPORTS_EMBEDDING,
+            embedding_image=cls.SUPPORTS_EMBEDDING_IMAGE,
+            embedding_audio=cls.SUPPORTS_EMBEDDING_AUDIO,
+            embedding_video=cls.SUPPORTS_EMBEDDING_VIDEO,
             moderation=cls.SUPPORTS_MODERATION,
             responses=cls.SUPPORTS_RESPONSES,
             list_models=cls.SUPPORTS_LIST_MODELS,
@@ -709,6 +734,53 @@ class AnyLLM(FilesMixin, ABC):
     def _init_client(self, api_key: str | None = None, api_base: str | None = None, **kwargs: Any) -> None:
         msg = "Subclasses must implement this method"
         raise NotImplementedError(msg)
+
+    def _owned_clients(self) -> list[object]:
+        """Return the SDK clients (or nested providers) this provider created and must close.
+
+        Most providers keep a single SDK client in ``self.client``. Providers that hold more, or
+        that wrap a client the caller passed in, override this.
+        """
+        # ``client`` is set by each provider's _init_client and is not declared on the base class.
+        client = vars(self).get("client")
+        return [] if client is None else [client]
+
+    async def aclose(self) -> None:
+        """Close the SDK clients this provider holds, on the running event loop.
+
+        SDK clients own connection pools bound to the event loop they were first used on. Call
+        this (or use the provider as an ``async with`` block) before that loop ends; otherwise the
+        clients are closed later by the garbage collector, on whatever loop is running then, which
+        fails with ``RuntimeError: Event loop is closed``. Every client is closed even if one of
+        them fails, and the first failure is raised afterwards. Do not send requests through the
+        provider once it is closed; create a new one instead.
+        """
+        first_error: Exception | None = None
+        seen: set[int] = set()
+        for client in self._owned_clients():
+            if id(client) in seen:
+                continue
+            seen.add(id(client))
+            try:
+                if isinstance(client, AnyLLM):
+                    await client.aclose()
+                else:
+                    await aclose_sdk_client(client)
+            except Exception as exc:
+                first_error = first_error or exc
+        if first_error is not None:
+            raise first_error
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.aclose()
 
     # Overloads let type checkers narrow the return type based on response_format and stream.
     # The implementation only declares these discriminating params; everything else
@@ -930,8 +1002,10 @@ class AnyLLM(FilesMixin, ABC):
         processed_messages: list[dict[str, Any]] = []
         for message in messages:
             if isinstance(message, ChatCompletionMessage):
-                # Dump the message but exclude the extra field that we extend from OpenAI Spec
-                processed_messages.append(message.model_dump(exclude_none=True, exclude={"reasoning"}))
+                # Dump the message but exclude the extra field that we extend from OpenAI Spec,
+                # unless the provider turns it back into the thinking block it must be sent.
+                exclude = set() if self._REPLAYS_MESSAGE_REASONING else {"reasoning"}
+                processed_messages.append(message.model_dump(exclude_none=True, exclude=exclude))
             else:
                 processed_messages.append(message)
 
@@ -1651,8 +1725,10 @@ class AnyLLM(FilesMixin, ABC):
         return run_async_in_sync(self.aembedding(model, inputs, **kwargs), allow_running_loop=allow_running_loop)
 
     @handle_exceptions()
-    async def aembedding(self, model: str, inputs: str | list[str], **kwargs: Any) -> CreateEmbeddingResponse:
-        return await self._aembedding(model, inputs, **kwargs)
+    async def aembedding(self, model: str, inputs: EmbeddingInputs, **kwargs: Any) -> CreateEmbeddingResponse:
+        check_embedding_inputs(self, inputs)
+        # Providers that accept content parts widen their own `_aembedding` signature.
+        return await self._aembedding(model, cast("str | list[str]", inputs), **kwargs)
 
     async def _aembedding(self, model: str, inputs: str | list[str], **kwargs: Any) -> CreateEmbeddingResponse:
         if not self.SUPPORTS_EMBEDDING:
@@ -2425,7 +2501,9 @@ class AnyLLM(FilesMixin, ABC):
         Args:
             video_id: The ID of the video job to wait for.
             poll_interval: Seconds to wait between retrievals.
-            timeout: Seconds to wait in total before giving up, or `None` to wait forever.
+            timeout: Seconds to wait in total before giving up, or `None` to wait forever. The budget
+                covers the retrievals and the waits between them, so a slow retrieval is cancelled
+                once it runs out.
             **kwargs: Additional provider-specific arguments passed to each retrieval.
 
         Returns:
@@ -2435,15 +2513,22 @@ class AnyLLM(FilesMixin, ABC):
             TimeoutError: If the job is still running after `timeout` seconds.
 
         """
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            job = await self.aretrieve_video(video_id, **kwargs)
-            if job.done:
-                return job
-            if deadline is not None and time.monotonic() >= deadline:
-                msg = f"Video job {video_id} is still {job.status} after {timeout} seconds."
-                raise TimeoutError(msg)
-            await asyncio.sleep(poll_interval)
+        timeout_scope = asyncio.timeout(timeout)
+        status: str = "unknown"
+        try:
+            async with timeout_scope:
+                while True:
+                    job = await self.aretrieve_video(video_id, **kwargs)
+                    status = job.status
+                    if job.done:
+                        return job
+                    await asyncio.sleep(poll_interval)
+        except TimeoutError:
+            if not timeout_scope.expired():
+                # The provider raised a TimeoutError of its own; pass it through unchanged.
+                raise
+            msg = f"Video job {video_id} is still {status} after {timeout} seconds."
+            raise TimeoutError(msg) from None
 
     def download_video(self, output: VideoOutput, **kwargs: Any) -> bytes:
         """Download a generated video synchronously.

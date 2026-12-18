@@ -2053,6 +2053,7 @@ def generate_types_provider_page() -> str:
 | `image` | `bool` | Whether the provider supports image inputs in completions. |
 | `pdf` | `bool` | Whether the provider supports PDF inputs in completions. |
 | `embedding` | `bool` | Whether the provider supports the Embedding API. |
+| `embedding_image` / `embedding_audio` / `embedding_video` | `bool` | Whether the provider accepts image, audio or video content parts in embedding inputs. |
 | `reasoning` | `bool` | Whether the provider supports reasoning/thinking traces. |
 | `responses` | `bool` | Whether the provider supports the Responses API. |
 | `completion` | `bool` | Whether the provider supports the Completion API. |
