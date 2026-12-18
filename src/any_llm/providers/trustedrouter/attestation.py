@@ -23,6 +23,10 @@ GCP_JWKS_URI = (
 DEFAULT_ATTESTATION_AUDIENCE = "quill-cloud"
 SUPPORTED_HWMODELS = frozenset({"GCP_AMD_SEV", "GCP_AMD_SEV_ES", "GCP_INTEL_TDX"})
 _CLOCK_SKEW_SECONDS = 60
+# Upper bounds on response bodies read during verification. A Confidential Space JWT is a few
+# kilobytes; the release manifest and Google's JWKS are small JSON documents.
+MAX_ATTESTATION_BYTES = 256 * 1024
+MAX_TRUST_DOCUMENT_BYTES = 1024 * 1024
 
 AttestationBinding = Literal["none", "tls-cert"]
 
@@ -226,13 +230,24 @@ def _normalize_string_list(value: Any, field: str) -> list[str]:
     raise AttestationVerificationError(msg)
 
 
-def _committed_cert_hashes(claims: Mapping[str, Any], eat_nonces: list[str]) -> list[str]:
+def _committed_cert_hashes(claims: Mapping[str, Any], eat_nonces: list[str], challenge: str) -> list[str]:
+    """Return certificate fingerprints the JWT commits to.
+
+    These are the labelled certificate claims plus every ``eat_nonce`` entry other than the
+    one that answers the challenge, so a single entry can't count as both the challenge and
+    the certificate commitment.
+    """
     values: list[str] = []
     for field in ("tls_cert_sha256", "workload_tls_cert_sha256"):
         value = claims.get(field)
         if isinstance(value, str):
             values.append(value.lower())
-    values.extend(nonce.lower() for nonce in eat_nonces)
+    remaining = [nonce.lower() for nonce in eat_nonces]
+    for index, entry in enumerate(remaining):
+        if _safe_eq(entry, challenge):
+            del remaining[index]
+            break
+    values.extend(remaining)
     return values
 
 
@@ -326,7 +341,7 @@ def verify_attestation_jwt(
         msg = f"challenge nonce {nonce_hex!r} not present in JWT eat_nonce"
         raise AttestationVerificationError(msg)
 
-    committed_hashes = _committed_cert_hashes(claims, eat_nonces)
+    committed_hashes = _committed_cert_hashes(claims, eat_nonces, nonce_lower)
     binding: AttestationBinding = "none"
     cert_sha256: str | None = None
     if tls_cert_der is not None:
@@ -396,11 +411,33 @@ def _require_https(url: str, description: str) -> None:
         raise AttestationVerificationError(msg)
 
 
+def _read_limited(response: httpx.Response, limit: int, description: str) -> bytes:
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        body.extend(chunk)
+        if len(body) > limit:
+            msg = f"{description} response exceeds {limit} bytes"
+            raise AttestationVerificationError(msg)
+    return bytes(body)
+
+
 def _fetch_json_object(client: httpx.Client, url: str, description: str, timeout: float) -> dict[str, Any]:
     _require_https(url, description)
     try:
-        response = client.get(url, timeout=timeout, follow_redirects=False)
-        response.raise_for_status()
+        # A standalone request, so an injected client's headers, cookies, params and auth
+        # (meant for the gateway) never reach the trust origins.
+        request = httpx.Request(
+            "GET",
+            url,
+            headers={"Accept": "application/json"},
+            extensions={"timeout": httpx.Timeout(timeout).as_dict()},
+        )
+        response = client.send(request, stream=True, auth=None, follow_redirects=False)
+        try:
+            response.raise_for_status()
+            body = _read_limited(response, MAX_TRUST_DOCUMENT_BYTES, description)
+        finally:
+            response.close()
     except httpx.HTTPStatusError as exc:
         msg = f"failed to fetch {description}: HTTP {exc.response.status_code}"
         raise AttestationVerificationError(msg) from exc
@@ -408,7 +445,7 @@ def _fetch_json_object(client: httpx.Client, url: str, description: str, timeout
         msg = f"failed to fetch {description}: {exc}"
         raise AttestationVerificationError(msg) from exc
     try:
-        payload: object = response.json()
+        payload: object = json.loads(body)
     except ValueError as exc:
         msg = f"{description} returned malformed JSON"
         raise AttestationVerificationError(msg) from exc
@@ -438,6 +475,10 @@ def verify_gateway_attestation(
     ``trust_release_url`` and ``jwks_url`` must use ``https://``; pass ``policy`` and
     ``jwks`` directly to verify without fetching them. ``timeout`` applies to every
     request, including on an injected ``http_client``, and redirects are never followed.
+    An injected client's own headers, cookies, query params and auth are sent only to the
+    gateway, never to the trust release or JWKS origins (its transport and event hooks
+    still apply). Response bodies are capped at
+    ``MAX_TRUST_DOCUMENT_BYTES`` and ``MAX_ATTESTATION_BYTES``.
     """
     nonce_hex = secrets.token_hex(32)
     attestation_endpoint = _attestation_url(api_base, nonce_hex)
@@ -457,13 +498,18 @@ def verify_gateway_attestation(
             with client.stream(
                 "GET",
                 attestation_endpoint,
+                # Explicit so an injected client's default params can't replace the challenge.
+                params={"nonce": nonce_hex},
                 headers={"Accept": "application/jwt, */*"},
                 timeout=timeout,
                 follow_redirects=False,
             ) as response:
                 response.raise_for_status()
                 tls_cert_der = _extract_peer_cert_der(response)
-                attestation_body = response.read()
+                if tls_cert_der is None and urlsplit(api_base).scheme == "https":
+                    msg = "gateway /attestation response has no peer TLS certificate for live binding"
+                    raise AttestationVerificationError(msg)
+                attestation_body = _read_limited(response, MAX_ATTESTATION_BYTES, "gateway /attestation")
         except httpx.HTTPStatusError as exc:
             msg = f"failed to fetch gateway /attestation: HTTP {exc.response.status_code}"
             raise AttestationVerificationError(msg) from exc
@@ -473,9 +519,6 @@ def verify_gateway_attestation(
 
         if not attestation_body.strip():
             msg = "gateway /attestation returned an empty response"
-            raise AttestationVerificationError(msg)
-        if tls_cert_der is None and urlsplit(api_base).scheme == "https":
-            msg = "gateway /attestation response has no peer TLS certificate for live binding"
             raise AttestationVerificationError(msg)
         return verify_attestation_jwt(
             attestation_body,

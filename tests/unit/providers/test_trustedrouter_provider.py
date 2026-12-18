@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from any_llm.providers.trustedrouter import (
     GatewayAttestation,
     TrustedrouterProvider,
 )
+from any_llm.providers.trustedrouter import attestation as attestation_module
 from any_llm.providers.trustedrouter.attestation import (
     DEFAULT_ATTESTATION_AUDIENCE,
     DEFAULT_TRUST_RELEASE_URL,
@@ -1026,7 +1028,7 @@ def test_verify_gateway_attestation_error_paths() -> None:
         httpx.Client(transport=httpx.MockTransport(empty_att_handler)) as client,
         pytest.raises(AttestationVerificationError, match="empty response"),
     ):
-        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+        verify_gateway_attestation(api_base="http://127.0.0.1:8080/v1", http_client=client)
 
     def bad_json_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="not-json")
@@ -1353,3 +1355,236 @@ def test_on_demand_url_override_ignores_stored_policy_and_jwks() -> None:
         provider.verify_gateway_attestation()
         assert mock_verify.call_args.kwargs["policy"] is stored_policy
         assert mock_verify.call_args.kwargs["jwks"] is stored_jwks
+
+
+@pytest.mark.parametrize("redirect_from", ["release", "jwks", "attestation"])
+def test_redirect_following_client_never_follows_any_attestation_fetch(redirect_from: str) -> None:
+    _, jwks = _generate_rsa_jwk()
+    seen_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        url = str(request.url)
+        target = "release" if url == DEFAULT_TRUST_RELEASE_URL else "jwks" if url == GCP_JWKS_URI else "attestation"
+        if target == redirect_from:
+            return httpx.Response(302, headers={"Location": f"https://evil.example/{target}"})
+        if target == "release":
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        if target == "jwks":
+            return httpx.Response(200, json=jwks)
+        return httpx.Response(200, content=b"unused")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client,
+        pytest.raises(AttestationVerificationError, match="HTTP 302"),
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+    assert "evil.example" not in seen_hosts
+
+
+def test_challenge_echo_does_not_count_as_certificate_commitment() -> None:
+    private_key, jwks = _generate_rsa_jwk()
+    cert_der = b"trustedrouter-enclave-leaf-cert"
+    cert_sha = hashlib.sha256(cert_der).hexdigest()
+    now = int(time.time())
+    policy = policy_from_trust_release(SAMPLE_RELEASE)
+
+    # The challenge equals the certificate fingerprint and appears only once in eat_nonce.
+    echo_only = _sign_jwt(private_key, _valid_claims(nonce=cert_sha, now=now))
+    with pytest.raises(AttestationVerificationError, match="not committed"):
+        verify_attestation_jwt(echo_only, policy=policy, nonce_hex=cert_sha, jwks=jwks, tls_cert_der=cert_der, now=now)
+    pinned = policy_from_trust_release(SAMPLE_RELEASE, cert_sha256=cert_sha)
+    with pytest.raises(AttestationVerificationError, match="does not commit"):
+        verify_attestation_jwt(echo_only, policy=pinned, nonce_hex=cert_sha, jwks=jwks, now=now)
+
+    # A distinct entry for the fingerprint, or a labelled claim, still binds.
+    distinct = _sign_jwt(private_key, _valid_claims(nonce=cert_sha, cert_sha256=cert_sha, now=now))
+    result = verify_attestation_jwt(
+        distinct, policy=policy, nonce_hex=cert_sha, jwks=jwks, tls_cert_der=cert_der, now=now
+    )
+    assert result.binding == "tls-cert"
+    labelled = _sign_jwt(private_key, _valid_claims(nonce=cert_sha, now=now, tls_cert_sha256=cert_sha))
+    result = verify_attestation_jwt(
+        labelled, policy=policy, nonce_hex=cert_sha, jwks=jwks, tls_cert_der=cert_der, now=now
+    )
+    assert result.binding == "tls-cert"
+
+
+def test_oversized_attestation_inputs_are_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, jwks = _generate_rsa_jwk()
+    monkeypatch.setattr(attestation_module, "MAX_TRUST_DOCUMENT_BYTES", 64)
+    monkeypatch.setattr(attestation_module, "MAX_ATTESTATION_BYTES", 64)
+
+    def big_release(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"{" + b" " * 200 + b"}")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(big_release)) as client,
+        pytest.raises(AttestationVerificationError, match="trust release response exceeds 64 bytes"),
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+
+    def big_attestation(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/attestation"
+        return httpx.Response(200, content=b"x" * 200)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(big_attestation)) as client,
+        pytest.raises(AttestationVerificationError, match="gateway /attestation response exceeds 64 bytes"),
+    ):
+        verify_gateway_attestation(
+            api_base="http://127.0.0.1:8080/v1",
+            policy=policy_from_trust_release(SAMPLE_RELEASE),
+            jwks=jwks,
+            http_client=client,
+        )
+
+
+def test_injected_client_credentials_reach_only_the_gateway() -> None:
+    private_key, jwks = _generate_rsa_jwk()
+    seen: dict[str, httpx.Headers] = {}
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen_urls.append(url)
+        if url == DEFAULT_TRUST_RELEASE_URL:
+            seen["release"] = request.headers
+            return httpx.Response(200, json=SAMPLE_RELEASE)
+        if url == GCP_JWKS_URI:
+            seen["jwks"] = request.headers
+            return httpx.Response(200, json=jwks)
+        seen["attestation"] = request.headers
+        nonce = request.url.params["nonce"]
+        return httpx.Response(200, content=_sign_jwt(private_key, _valid_claims(nonce=nonce)))
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handler),
+        headers={"Authorization": "Bearer gateway-secret", "X-Api-Key": "gateway-key"},
+        cookies={"session": "gateway-cookie"},
+        params={"api_key": "gateway-param"},
+    ) as client:
+        verify_gateway_attestation(api_base="http://127.0.0.1:8080/v1", http_client=client)
+
+    for trust_fetch in ("release", "jwks"):
+        headers = seen[trust_fetch]
+        assert "authorization" not in headers
+        assert "x-api-key" not in headers
+        assert "cookie" not in headers
+    assert seen["attestation"]["authorization"] == "Bearer gateway-secret"
+    # Client params went nowhere near the trust origins (exact URL match above already
+    # required that); only the gateway request carries them.
+    assert sum("gateway-param" in url for url in seen_urls) == 1
+
+    with httpx.Client(transport=httpx.MockTransport(handler), auth=("user", "pass")) as client:
+        verify_gateway_attestation(api_base="http://127.0.0.1:8080/v1", http_client=client)
+    assert "authorization" not in seen["release"]
+    assert "authorization" not in seen["jwks"]
+
+
+def test_provider_attestation_requires_https_api_base() -> None:
+    with pytest.raises(AttestationVerificationError, match="requires an https:// TrustedRouter api_base"):
+        TrustedrouterProvider(api_key="sk-tr-test", api_base="http://127.0.0.1:8080/v1", verify_attestation=True)
+    with pytest.raises(AttestationVerificationError, match="requires an https://"):
+        TrustedrouterProvider(api_key="sk-tr-test", api_base="https://[::1/v1", verify_attestation=True)
+
+    provider = TrustedrouterProvider(api_key="sk-tr-test", api_base="http://127.0.0.1:8080/v1")
+    with (
+        patch("any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation") as mock_verify,
+        pytest.raises(AttestationVerificationError, match="requires an https://"),
+    ):
+        provider.verify_gateway_attestation()
+    mock_verify.assert_not_called()
+
+
+def _chat_completion_handler(requests: list[httpx.Request]) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "trustedrouter/auto",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            },
+        )
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_attestation_in_running_loop_is_deferred_off_loop_and_runs_before_first_request() -> None:
+    fake_attestation = GatewayAttestation(
+        image_digest=IMAGE_DIGEST,
+        image_reference=IMAGE_REFERENCE,
+        nonce="c" * 64,
+        expires_at=2_000_000_000,
+        issuer=GCP_ISSUER,
+        audience=DEFAULT_ATTESTATION_AUDIENCE,
+        hwmodel="GCP_INTEL_TDX",
+        cert_sha256="d" * 64,
+        binding="tls-cert",
+        raw_claims={},
+    )
+    loop_thread = threading.get_ident()
+    verify_threads: list[int] = []
+    requests_sent_at_verify: list[int] = []
+    requests: list[httpx.Request] = []
+
+    def fake_verify(**_kwargs: Any) -> GatewayAttestation:
+        verify_threads.append(threading.get_ident())
+        requests_sent_at_verify.append(len(requests))
+        return fake_attestation
+
+    with patch("any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation", side_effect=fake_verify):
+        provider = _mock_provider(_chat_completion_handler(requests), verify_attestation=True)
+        assert verify_threads == []
+        assert provider.attestation is None
+
+        await provider.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+        await provider.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+
+    assert len(verify_threads) == 1
+    assert requests_sent_at_verify == [0]  # verified before any inference request
+    assert verify_threads[0] != loop_thread
+    assert provider.attestation is fake_attestation
+    assert len(requests) == 2
+    # A second worker that was waiting on the lock finds the work done and returns.
+    provider._run_pending_attestation()
+    assert len(verify_threads) == 1
+
+    # An explicit on-demand check with the default inputs also satisfies the deferred one.
+    with patch("any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation", side_effect=fake_verify):
+        pending = _mock_provider(_chat_completion_handler(requests), verify_attestation=True)
+        await pending.averify_gateway_attestation()
+        await pending.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+    assert len(verify_threads) == 2
+
+    # averify_gateway_attestation also runs off the loop.
+    with patch(
+        "any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation", side_effect=fake_verify
+    ) as mock_verify:
+        assert await provider.averify_gateway_attestation() is fake_attestation
+    assert mock_verify.call_count == 1
+    assert verify_threads[-1] != loop_thread
+
+
+@pytest.mark.asyncio
+async def test_deferred_attestation_failure_blocks_every_request() -> None:
+    requests: list[httpx.Request] = []
+    with patch(
+        "any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation",
+        side_effect=AttestationVerificationError("bad attestation"),
+    ):
+        provider = _mock_provider(_chat_completion_handler(requests), verify_attestation=True)
+        with pytest.raises(AttestationVerificationError, match="bad attestation"):
+            await provider.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+        with pytest.raises(AttestationVerificationError, match="bad attestation"):
+            await provider.aresponses("trustedrouter/auto", "hi")
+        with pytest.raises(AttestationVerificationError, match="bad attestation"):
+            await provider.aembedding("openai/text-embedding-3-small", "hi")
+        with pytest.raises(AttestationVerificationError, match="bad attestation"):
+            await provider.alist_models()
+    assert requests == []

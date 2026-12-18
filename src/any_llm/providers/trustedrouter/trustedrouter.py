@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from typing_extensions import override
 
@@ -46,8 +49,13 @@ class TrustedrouterProvider(BaseOpenAIProvider):
       endpoints) the peer TLS leaf certificate presented on that ``/attestation`` connection.
       Verification applies to the ``/attestation`` fetch only and does not pin the TLS leaf
       certificate on subsequent inference connections made by the underlying OpenAI client.
-      Off by default to avoid blocking network calls during client construction; call
-      ``verify_gateway_attestation()`` at any time to verify on demand.
+      Requires an ``https://`` API base, since attestation over ``http://`` can't cover the
+      connection that carries the API key and prompts. Off by default to avoid blocking network
+      calls during client construction. When the provider is constructed inside a running event
+      loop (as the async ``acompletion``/``aresponses``/``aembedding`` helpers do), verification
+      runs in a worker thread before the first request instead, and no request is sent unless it
+      succeeds. Call ``verify_gateway_attestation()`` or ``await averify_gateway_attestation()``
+      at any time to verify on demand.
     - ``trust_release_url``: override the release manifest URL
       (default: ``https://trust.trustedrouter.com/gcp-release.json``).
     - ``attestation_jwks_url``: override Google's Confidential Space JWKS URL.
@@ -85,6 +93,7 @@ class TrustedrouterProvider(BaseOpenAIProvider):
     _attestation_timeout: float = 10.0
     _attestation_policy: AttestationPolicy | None = None
     _attestation_jwks: Mapping[str, Any] | None = None
+    _attestation_pending: bool = False
     attestation: GatewayAttestation | None = None
 
     @staticmethod
@@ -112,16 +121,24 @@ class TrustedrouterProvider(BaseOpenAIProvider):
         self._attestation_policy = attestation_policy
         self._attestation_jwks = attestation_jwks
         self.attestation = None
+        self._attestation_lock = threading.Lock()
+        self._attestation_pending = False
 
         if verify_attestation:
-            self.attestation = verify_gateway_attestation(
-                api_base=self._effective_api_base,
-                trust_release_url=trust_release_url,
-                jwks_url=attestation_jwks_url,
-                timeout=attestation_timeout,
-                policy=attestation_policy,
-                jwks=attestation_jwks,
-            )
+            _require_https_api_base(self._effective_api_base)
+            if _event_loop_running():
+                # Don't block the running loop with network fetches; verify in a worker thread
+                # before the first request instead (see _ensure_attestation).
+                self._attestation_pending = True
+            else:
+                self.attestation = verify_gateway_attestation(
+                    api_base=self._effective_api_base,
+                    trust_release_url=trust_release_url,
+                    jwks_url=attestation_jwks_url,
+                    timeout=attestation_timeout,
+                    policy=attestation_policy,
+                    jwks=attestation_jwks,
+                )
 
         super()._init_client(api_key=api_key, api_base=self._effective_api_base, **kwargs)
 
@@ -141,6 +158,7 @@ class TrustedrouterProvider(BaseOpenAIProvider):
         Does not pin TLS certificates on subsequent inference connections made by ``self.client``.
         """
         try:
+            _require_https_api_base(self._effective_api_base)
             result = verify_gateway_attestation(
                 api_base=self._effective_api_base,
                 trust_release_url=self._trust_release_url if trust_release_url is None else trust_release_url,
@@ -153,7 +171,46 @@ class TrustedrouterProvider(BaseOpenAIProvider):
             provider_exception_handler(self)(exc)
             raise  # pragma: no cover
         self.attestation = result
+        if trust_release_url is None and jwks_url is None and policy is None and jwks is None:
+            # Same inputs as the deferred startup check, so it no longer needs to run.
+            self._attestation_pending = False
         return result
+
+    async def averify_gateway_attestation(
+        self,
+        *,
+        trust_release_url: str | None = None,
+        jwks_url: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109  # per-request HTTP timeout for the attestation fetches
+        policy: AttestationPolicy | None = None,
+        jwks: Mapping[str, Any] | None = None,
+    ) -> GatewayAttestation:
+        """Async ``verify_gateway_attestation()`` that runs the fetches in a worker thread."""
+        return await asyncio.to_thread(
+            self.verify_gateway_attestation,
+            trust_release_url=trust_release_url,
+            jwks_url=jwks_url,
+            timeout=timeout,
+            policy=policy,
+            jwks=jwks,
+        )
+
+    def _run_pending_attestation(self) -> None:
+        with self._attestation_lock:
+            if not self._attestation_pending:
+                return
+            self.verify_gateway_attestation()
+            self._attestation_pending = False
+
+    async def _ensure_attestation(self) -> None:
+        """Finish attestation deferred from construction before any request is sent (fail closed)."""
+        if self._attestation_pending:
+            await asyncio.to_thread(self._run_pending_attestation)
+
+    @override
+    async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:
+        await self._ensure_attestation()
+        return await super()._alist_models(**kwargs)
 
     @staticmethod
     @override
@@ -176,6 +233,7 @@ class TrustedrouterProvider(BaseOpenAIProvider):
     ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
         min_privacy = kwargs.pop("min_privacy", None)
         merge_min_privacy(kwargs, min_privacy=min_privacy, default_min_privacy=self._default_min_privacy)
+        await self._ensure_attestation()
         return await super()._acompletion(params, **kwargs)
 
     @override
@@ -184,6 +242,7 @@ class TrustedrouterProvider(BaseOpenAIProvider):
     ) -> ResponseResource | Response | ParsedResponse[Any] | AsyncIterator[ResponseStreamEvent]:
         min_privacy = kwargs.pop("min_privacy", None)
         merge_min_privacy(kwargs, min_privacy=min_privacy, default_min_privacy=self._default_min_privacy)
+        await self._ensure_attestation()
         return await super()._aresponses(params, **kwargs)
 
     @override
@@ -195,4 +254,26 @@ class TrustedrouterProvider(BaseOpenAIProvider):
     ) -> CreateEmbeddingResponse:
         min_privacy = kwargs.pop("min_privacy", None)
         merge_min_privacy(kwargs, min_privacy=min_privacy, default_min_privacy=self._default_min_privacy)
+        await self._ensure_attestation()
         return await super()._aembedding(model, inputs, **kwargs)
+
+
+def _event_loop_running() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _require_https_api_base(api_base: str) -> None:
+    try:
+        scheme = urlsplit(api_base).scheme
+    except ValueError:
+        scheme = ""
+    if scheme != "https":
+        msg = (
+            f"verify_attestation requires an https:// TrustedRouter api_base, got {api_base!r}; "
+            "attestation over http:// can't protect the connection that carries the API key and prompts"
+        )
+        raise AttestationVerificationError(msg)
