@@ -144,7 +144,7 @@ def _jwt_split(token: bytes | str) -> tuple[dict[str, Any], dict[str, Any], byte
         header: object = json.loads(_b64url_decode(header_b64))
         payload: object = json.loads(_b64url_decode(payload_b64))
         signature = _b64url_decode(sig_b64)
-    except (ValueError, UnicodeError) as exc:
+    except (ValueError, UnicodeError, RecursionError) as exc:
         msg = f"invalid JWT encoding: {exc}"
         raise AttestationVerificationError(msg) from exc
     if not isinstance(header, dict) or not isinstance(payload, dict):
@@ -446,7 +446,7 @@ def _fetch_json_object(client: httpx.Client, url: str, description: str, timeout
         raise AttestationVerificationError(msg) from exc
     try:
         payload: object = json.loads(body)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         msg = f"{description} returned malformed JSON"
         raise AttestationVerificationError(msg) from exc
     if not isinstance(payload, dict):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import threading
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -94,6 +95,7 @@ class TrustedrouterProvider(BaseOpenAIProvider):
     _attestation_policy: AttestationPolicy | None = None
     _attestation_jwks: Mapping[str, Any] | None = None
     _attestation_pending: bool = False
+    _attestation_attempt_future: concurrent.futures.Future[None] | None = None
     attestation: GatewayAttestation | None = None
 
     @staticmethod
@@ -123,6 +125,7 @@ class TrustedrouterProvider(BaseOpenAIProvider):
         self.attestation = None
         self._attestation_lock = threading.Lock()
         self._attestation_pending = False
+        self._attestation_attempt_future = None
 
         if verify_attestation:
             _require_https_api_base(self._effective_api_base)
@@ -195,17 +198,49 @@ class TrustedrouterProvider(BaseOpenAIProvider):
             jwks=jwks,
         )
 
-    def _run_pending_attestation(self) -> None:
+    def _attestation_attempt(self) -> concurrent.futures.Future[None]:
+        """Return the deferred attestation already running, or start one on its own thread.
+
+        Every waiting request shares one attempt, so waiting doesn't hold executor threads.
+        A failed attempt is replaced by a fresh one on the next request.
+        """
         with self._attestation_lock:
-            if not self._attestation_pending:
-                return
+            attempt = self._attestation_attempt_future
+            if attempt is None or attempt.done():
+                attempt = concurrent.futures.Future()
+                self._attestation_attempt_future = attempt
+                threading.Thread(
+                    target=self._run_attestation_attempt,
+                    args=(attempt,),
+                    name="trustedrouter-attestation",
+                    daemon=True,
+                ).start()
+            return attempt
+
+    def _run_attestation_attempt(self, attempt: concurrent.futures.Future[None]) -> None:
+        try:
             self.verify_gateway_attestation()
-            self._attestation_pending = False
+        except Exception as exc:  # handed to every waiting request
+            attempt.set_exception(exc)
+        else:
+            attempt.set_result(None)
 
     async def _ensure_attestation(self) -> None:
         """Finish attestation deferred from construction before any request is sent (fail closed)."""
         if self._attestation_pending:
-            await asyncio.to_thread(self._run_pending_attestation)
+            await asyncio.wrap_future(self._attestation_attempt())
+
+    @override
+    async def aresponses(self, *args: Any, **kwargs: Any) -> Any:
+        """Accept the per-request ``min_privacy`` option, which ``ResponsesParams`` doesn't model.
+
+        It is moved into ``extra_body["provider"]["min_privacy"]`` before the public parameters
+        are validated, without changing the caller's dictionaries.
+        """
+        min_privacy = kwargs.pop("min_privacy", None)
+        if min_privacy is not None:
+            merge_min_privacy(kwargs, min_privacy=min_privacy, default_min_privacy=None)
+        return await super().aresponses(*args, **kwargs)
 
     @override
     async def _alist_models(self, **kwargs: Any) -> Sequence[Model]:

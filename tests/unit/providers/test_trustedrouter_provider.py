@@ -1,4 +1,6 @@
+import asyncio
 import base64
+import concurrent.futures
 import hashlib
 import json
 import sys
@@ -1551,8 +1553,8 @@ async def test_attestation_in_running_loop_is_deferred_off_loop_and_runs_before_
     assert verify_threads[0] != loop_thread
     assert provider.attestation is fake_attestation
     assert len(requests) == 2
-    # A second worker that was waiting on the lock finds the work done and returns.
-    provider._run_pending_attestation()
+    # Once verified, later requests don't start another attempt.
+    await provider._ensure_attestation()
     assert len(verify_threads) == 1
 
     # An explicit on-demand check with the default inputs also satisfies the deferred one.
@@ -1588,3 +1590,99 @@ async def test_deferred_attestation_failure_blocks_every_request() -> None:
         with pytest.raises(AttestationVerificationError, match="bad attestation"):
             await provider.alist_models()
     assert requests == []
+
+
+def test_deeply_nested_json_is_a_verification_error() -> None:
+    nested = b"[" * 100_000 + b"]" * 100_000
+
+    def nested_release(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=nested)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(nested_release)) as client,
+        pytest.raises(AttestationVerificationError, match="trust release returned malformed JSON") as exc_info,
+    ):
+        verify_gateway_attestation(api_base="https://api.trustedrouter.com/v1", http_client=client)
+    assert isinstance(exc_info.value.__cause__, RecursionError)
+
+    _, jwks = _generate_rsa_jwk()
+    token = f"{_b64url(nested)}.{_b64url(b'{}')}.{_b64url(b'sig')}"
+    with pytest.raises(AttestationVerificationError, match="invalid JWT encoding") as jwt_exc:
+        verify_attestation_jwt(token, policy=policy_from_trust_release(SAMPLE_RELEASE), nonce_hex="a" * 64, jwks=jwks)
+    assert isinstance(jwt_exc.value.__cause__, RecursionError)
+
+
+@pytest.mark.asyncio
+async def test_waiting_requests_share_one_attempt_and_leave_the_default_executor_free() -> None:
+    fake_attestation = GatewayAttestation(
+        image_digest=IMAGE_DIGEST,
+        image_reference=IMAGE_REFERENCE,
+        nonce="c" * 64,
+        expires_at=2_000_000_000,
+        issuer=GCP_ISSUER,
+        audience=DEFAULT_ATTESTATION_AUDIENCE,
+        hwmodel="GCP_INTEL_TDX",
+        cert_sha256="d" * 64,
+        binding="tls-cert",
+        raw_claims={},
+    )
+    release = threading.Event()
+    calls: list[int] = []
+    requests: list[httpx.Request] = []
+
+    def slow_verify(**_kwargs: Any) -> GatewayAttestation:
+        calls.append(1)
+        assert release.wait(10)
+        return fake_attestation
+
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=1))
+    with patch("any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation", side_effect=slow_verify):
+        provider = _mock_provider(_chat_completion_handler(requests), verify_attestation=True)
+        waiting = [
+            asyncio.create_task(
+                provider.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+            )
+            for _ in range(20)
+        ]
+        await asyncio.sleep(0.05)
+        # Unrelated work on the one-thread default executor still runs while 20 requests wait.
+        assert await asyncio.wait_for(loop.run_in_executor(None, lambda: 42), timeout=2) == 42
+        assert requests == []
+        release.set()
+        await asyncio.gather(*waiting)
+
+    assert len(calls) == 1
+    assert len(requests) == 20
+
+
+@pytest.mark.asyncio
+async def test_aresponses_accepts_min_privacy_keyword_and_aliases() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp-1",
+                "object": "response",
+                "created_at": 0,
+                "model": "trustedrouter/auto",
+                "status": "completed",
+                "output": [],
+                "parallel_tool_calls": False,
+                "tool_choice": "auto",
+                "tools": [],
+            },
+        )
+
+    provider = _mock_provider(handler, min_privacy="zdr")
+    caller_extra: dict[str, Any] = {"provider": {"allow_fallbacks": False}}
+    for value, expected in (("e2e", "confidential"), ("E2EE", "confidential"), ("trusted", "trusted")):
+        await provider.aresponses("trustedrouter/auto", "hi", min_privacy=value, extra_body=caller_extra)
+        assert json.loads(requests[-1].content)["provider"] == {"allow_fallbacks": False, "min_privacy": expected}
+    assert caller_extra == {"provider": {"allow_fallbacks": False}}
+
+    with pytest.raises(ValueError, match="unsupported min_privacy"):
+        await provider.aresponses("trustedrouter/auto", "hi", min_privacy="nope")
