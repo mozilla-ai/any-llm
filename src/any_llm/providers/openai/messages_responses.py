@@ -222,9 +222,9 @@ def _incomplete_stop_reason(response: Any, current: StopReason | None) -> StopRe
     reason = _item_attr(_item_attr(response, "incomplete_details"), "reason")
     if current == "refusal" or reason == "content_filter":
         return "refusal"
-    if reason in (None, "max_output_tokens"):
+    if reason in (None, "max_output_tokens") or current in (None, "end_turn"):
         return "max_tokens"
-    return current or "end_turn"
+    return current
 
 
 def response_to_message_response(response: Any) -> MessageResponse:

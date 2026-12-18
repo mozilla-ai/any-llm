@@ -1906,6 +1906,11 @@ def test_response_to_message_response_incomplete_without_output() -> None:
             [{"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": '{"city":"Paris"}'}],
             "tool_use",
         ),
+        (
+            {"reason": "steered"},
+            [{"type": "message", "content": [{"type": "output_text", "text": "Partial"}]}],
+            "max_tokens",
+        ),
     ],
     ids=[
         "tool_call_max_output_tokens",
@@ -1913,6 +1918,7 @@ def test_response_to_message_response_incomplete_without_output() -> None:
         "tool_call_missing_details",
         "refusal_max_output_tokens",
         "tool_call_steered",
+        "text_only_steered",
     ],
 )
 def test_response_to_message_response_incomplete_stop_reason_precedence(
@@ -1982,13 +1988,14 @@ def test_responses_stream_function_call_arguments() -> None:
 
 
 @pytest.mark.parametrize(
-    ("incomplete_details", "include_refusal", "expected_stop_reason"),
+    ("incomplete_details", "item_kind", "expected_stop_reason"),
     [
-        ({"reason": "max_output_tokens"}, False, "max_tokens"),
-        ({"reason": "content_filter"}, False, "refusal"),
-        (None, False, "max_tokens"),
-        ({"reason": "max_output_tokens"}, True, "refusal"),
-        ({"reason": "steered"}, False, "tool_use"),
+        ({"reason": "max_output_tokens"}, "tool", "max_tokens"),
+        ({"reason": "content_filter"}, "tool", "refusal"),
+        (None, "tool", "max_tokens"),
+        ({"reason": "max_output_tokens"}, "refusal", "refusal"),
+        ({"reason": "steered"}, "tool", "tool_use"),
+        ({"reason": "steered"}, "text", "max_tokens"),
     ],
     ids=[
         "tool_call_max_output_tokens",
@@ -1996,21 +2003,29 @@ def test_responses_stream_function_call_arguments() -> None:
         "tool_call_missing_details",
         "refusal_max_output_tokens",
         "tool_call_steered",
+        "text_only_steered",
     ],
 )
 def test_responses_stream_incomplete_function_call_stop_reason_precedence(
     incomplete_details: dict[str, str] | None,
-    include_refusal: bool,
+    item_kind: str,
     expected_stop_reason: str,
 ) -> None:
     stream: list[dict[str, Any]] = [
         {"type": "response.created", "response": {"id": "resp-inc", "model": "gpt-5.6"}},
     ]
-    if include_refusal:
+    if item_kind == "refusal":
         stream.extend(
             [
                 {"type": "response.output_item.added", "item": {"type": "message", "id": "msg-1"}},
                 {"type": "response.refusal.delta", "item_id": "msg-1", "delta": "Cannot help."},
+            ]
+        )
+    elif item_kind == "text":
+        stream.extend(
+            [
+                {"type": "response.output_item.added", "item": {"type": "message", "id": "msg-1"}},
+                {"type": "response.output_text.delta", "item_id": "msg-1", "delta": "Partial"},
             ]
         )
     else:
