@@ -567,7 +567,10 @@ class AnyLLM(FilesMixin, ABC):
         """Convert a provider key to an LLMProvider, normalizing case and surrounding whitespace."""
         if not isinstance(provider_key, str):
             raise UnsupportedProviderError(provider_key, cls.get_supported_providers())
-        return LLMProvider.from_string(provider_key)
+        try:
+            return LLMProvider.from_string(provider_key)
+        except UnsupportedProviderError as exc:
+            raise UnsupportedProviderError(provider_key, cls.get_supported_providers()) from exc
 
     @classmethod
     def split_model_provider(cls, model: str, *, stacklevel: int = 3) -> tuple[str | LLMProvider, str]:
