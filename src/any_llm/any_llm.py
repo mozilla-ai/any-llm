@@ -565,6 +565,8 @@ class AnyLLM(FilesMixin, ABC):
     @classmethod
     def get_provider_enum(cls, provider_key: str) -> LLMProvider:
         """Convert a provider key to an LLMProvider, normalizing case and surrounding whitespace."""
+        if not isinstance(provider_key, str):
+            raise UnsupportedProviderError(str(provider_key), cls.get_supported_providers())
         return LLMProvider.from_string(provider_key)
 
     @classmethod
