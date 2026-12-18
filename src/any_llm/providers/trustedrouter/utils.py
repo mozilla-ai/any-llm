@@ -12,12 +12,18 @@ from any_llm.types.model import Model
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-VALID_MIN_PRIVACY = frozenset({"any", "no_store", "zdr", "confidential", "e2e", "e2ee"})
+VALID_MIN_PRIVACY = frozenset({"any", "no_store", "zdr", "confidential", "e2e", "e2ee", "trusted"})
+# The Confidential and Trusted hostnames accept only the literal tier names, so aliases are
+# sent in canonical form.
+_MIN_PRIVACY_ALIASES = {"e2e": "confidential", "e2ee": "confidential"}
 _HIDDEN_MODEL_FLAGS = ("internal_only", "configuration_hidden", "synthetic_monitor")
 
 
 def normalize_min_privacy(min_privacy: str) -> str:
-    """Validate and normalize a TrustedRouter ``min_privacy`` privacy tier."""
+    """Validate and normalize a TrustedRouter ``min_privacy`` privacy tier.
+
+    ``"e2e"`` and ``"e2ee"`` are aliases of ``"confidential"`` and are returned as ``"confidential"``.
+    """
     if not isinstance(min_privacy, str):
         msg = f"min_privacy must be one of {sorted(VALID_MIN_PRIVACY)}, got {type(min_privacy).__name__}"
         raise ValueError(msg)
@@ -25,7 +31,7 @@ def normalize_min_privacy(min_privacy: str) -> str:
     if normalized not in VALID_MIN_PRIVACY:
         msg = f"unsupported min_privacy {min_privacy!r}; expected one of {sorted(VALID_MIN_PRIVACY)}"
         raise ValueError(msg)
-    return normalized
+    return _MIN_PRIVACY_ALIASES.get(normalized, normalized)
 
 
 def merge_min_privacy(
@@ -38,7 +44,9 @@ def merge_min_privacy(
 
     An explicit per-request ``min_privacy`` overrides any value in ``extra_body['provider']``;
     an instance-level default fills in ``min_privacy`` when ``extra_body['provider']`` omits it
-    or sets it to ``None``.
+    or sets it to ``None``. A value already set in ``extra_body['provider']`` is sent as given:
+    the Confidential and Trusted hostnames require the literal ``"confidential"`` or ``"trusted"``
+    there, so use the ``min_privacy`` option to have aliases canonicalized.
     """
     explicit = normalize_min_privacy(min_privacy) if min_privacy is not None else None
     effective = explicit or default_min_privacy

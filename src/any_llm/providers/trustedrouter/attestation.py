@@ -40,6 +40,13 @@ class AttestationPolicy:
     expected_image_references: tuple[str, ...] = ()
     expected_cert_sha256: str | None = None
 
+    def __post_init__(self) -> None:
+        for field in ("expected_image_digests", "expected_image_references"):
+            pins = getattr(self, field)
+            if not isinstance(pins, tuple) or any(not isinstance(pin, str) or not pin.strip() for pin in pins):
+                msg = f"attestation policy {field} must be a tuple of non-empty strings"
+                raise AttestationVerificationError(msg)
+
     @property
     def pins_image_identity(self) -> bool:
         """Return whether the policy pins at least one image digest or reference."""
@@ -354,7 +361,11 @@ def verify_attestation_jwt(
 
 
 def _attestation_url(api_base: str, nonce_hex: str) -> str:
-    parsed = urlsplit(api_base)
+    try:
+        parsed = urlsplit(api_base)
+    except ValueError as exc:
+        msg = f"invalid TrustedRouter api_base URL for attestation: {api_base!r}"
+        raise AttestationVerificationError(msg) from exc
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         msg = f"invalid TrustedRouter api_base URL for attestation: {api_base!r}"
         raise AttestationVerificationError(msg)
@@ -374,9 +385,21 @@ def _extract_peer_cert_der(response: httpx.Response) -> bytes | None:
     return peer_cert if isinstance(peer_cert, bytes) else None
 
 
-def _fetch_json_object(client: httpx.Client, url: str, description: str) -> dict[str, Any]:
+def _require_https(url: str, description: str) -> None:
     try:
-        response = client.get(url)
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        msg = f"invalid {description} URL: {url!r}"
+        raise AttestationVerificationError(msg) from exc
+    if parsed.scheme != "https" or not parsed.netloc:
+        msg = f"{description} URL must use https://, got {url!r}"
+        raise AttestationVerificationError(msg)
+
+
+def _fetch_json_object(client: httpx.Client, url: str, description: str, timeout: float) -> dict[str, Any]:
+    _require_https(url, description)
+    try:
+        response = client.get(url, timeout=timeout, follow_redirects=False)
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         msg = f"failed to fetch {description}: HTTP {exc.response.status_code}"
@@ -411,6 +434,10 @@ def verify_gateway_attestation(
     ``/attestation`` connection to be present and committed in the verified JWT.
     This verifies the ``/attestation`` fetch itself and does not pin TLS
     certificates on separate inference HTTP clients.
+
+    ``trust_release_url`` and ``jwks_url`` must use ``https://``; pass ``policy`` and
+    ``jwks`` directly to verify without fetching them. ``timeout`` applies to every
+    request, including on an injected ``http_client``, and redirects are never followed.
     """
     nonce_hex = secrets.token_hex(32)
     attestation_endpoint = _attestation_url(api_base, nonce_hex)
@@ -419,16 +446,20 @@ def verify_gateway_attestation(
         resolved_policy = (
             policy
             if policy is not None
-            else policy_from_trust_release(_fetch_json_object(client, trust_release_url, "trust release"))
+            else policy_from_trust_release(_fetch_json_object(client, trust_release_url, "trust release", timeout))
         )
         resolved_jwks = (
-            jwks if jwks is not None else _fetch_json_object(client, jwks_url, "Google Confidential Space JWKS")
+            jwks
+            if jwks is not None
+            else _fetch_json_object(client, jwks_url, "Google Confidential Space JWKS", timeout)
         )
         try:
             with client.stream(
                 "GET",
                 attestation_endpoint,
                 headers={"Accept": "application/jwt, */*"},
+                timeout=timeout,
+                follow_redirects=False,
             ) as response:
                 response.raise_for_status()
                 tls_cert_der = _extract_peer_cert_der(response)

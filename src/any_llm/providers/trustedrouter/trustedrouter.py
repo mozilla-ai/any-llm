@@ -37,7 +37,8 @@ class TrustedrouterProvider(BaseOpenAIProvider):
 
     Extra client options accepted by ``AnyLLM.create("trustedrouter", ...)``:
     - ``min_privacy``: optional default privacy tier (``"any"``, ``"no_store"``, ``"zdr"``,
-      ``"confidential"``, ``"e2e"``, ``"e2ee"``) merged into ``extra_body["provider"]["min_privacy"]``.
+      ``"confidential"``, ``"trusted"``, or the aliases ``"e2e"``/``"e2ee"`` for ``"confidential"``)
+      merged into ``extra_body["provider"]["min_privacy"]``. Aliases are sent as ``"confidential"``.
       May also be passed per request on ``completion``/``responses``/``embedding``.
     - ``verify_attestation``: when ``True``, fetches ``GET <origin>/attestation?nonce=<hex>``
       and verifies the Google Confidential Space RS256 JWT against Google's JWKS, the release
@@ -53,6 +54,8 @@ class TrustedrouterProvider(BaseOpenAIProvider):
     - ``attestation_timeout``: timeout in seconds for attestation HTTP fetches (default: ``10.0``).
     - ``attestation_policy`` / ``attestation_jwks``: optional pre-built policy or JWKS dict,
       stored as defaults for subsequent ``verify_gateway_attestation()`` calls unless overridden.
+      Passing ``trust_release_url`` (or ``jwks_url``) to ``verify_gateway_attestation()`` without a
+      ``policy`` (or ``jwks``) fetches from that URL instead of using the stored default.
     """
 
     API_BASE = "https://api.trustedrouter.com/v1"
@@ -143,8 +146,8 @@ class TrustedrouterProvider(BaseOpenAIProvider):
                 trust_release_url=self._trust_release_url if trust_release_url is None else trust_release_url,
                 jwks_url=self._attestation_jwks_url if jwks_url is None else jwks_url,
                 timeout=self._attestation_timeout if timeout is None else timeout,
-                policy=self._attestation_policy if policy is None else policy,
-                jwks=self._attestation_jwks if jwks is None else jwks,
+                policy=policy if policy is not None or trust_release_url is not None else self._attestation_policy,
+                jwks=jwks if jwks is not None or jwks_url is not None else self._attestation_jwks,
             )
         except Exception as exc:
             provider_exception_handler(self)(exc)
