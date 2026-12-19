@@ -4,7 +4,7 @@ import asyncio
 import base64
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 
 from pydantic import BaseModel
 from typing_extensions import override
@@ -18,6 +18,7 @@ from any_llm.utils.token_limit import resolve_output_token_limit
 MISSING_PACKAGES_ERROR = None
 try:
     from mistralai.client import Mistral
+    from mistralai.client.errors import MistralError
     from mistralai.client.models.responseformat import ResponseFormat
     from mistralai.extra import response_format_from_pydantic_model
 
@@ -37,7 +38,7 @@ except ImportError as e:
     MISSING_PACKAGES_ERROR = e
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
     from mistralai.client import Mistral  # noqa: TC004
     from mistralai.client.models import APIEndpoint
@@ -61,6 +62,29 @@ _MISTRAL_REASONING_EFFORT = "high"
 # Mistral's speech endpoint encodes pcm, wav, mp3, flac and opus
 # (https://docs.mistral.ai/api/endpoint/audio/speech); aac is the one any-llm format it lacks.
 _SPEECH_RESPONSE_FORMATS = frozenset({"pcm", "wav", "mp3", "flac", "opus"})
+
+
+_T = TypeVar("_T")
+
+
+async def _start_chat(request: Callable[..., Awaitable[_T]], **kwargs: Any) -> _T:
+    """Retry only a rejected request, before any stream events can be delivered."""
+    try:
+        return await request(**kwargs)
+    except MistralError as exc:
+        if exc.status_code != 400 or kwargs.get("temperature") in (None, 1.0):
+            raise
+        try:
+            body = json.loads(exc.body)
+        except ValueError:
+            body = None
+        message = body.get("message") if isinstance(body, dict) else None
+        if not isinstance(message, str) or not message.startswith(
+            "temperature is controlled by reasoning_effort for this model"
+        ):
+            raise
+    del kwargs["temperature"]
+    return await request(**kwargs)
 
 
 class MistralProvider(AnyLLM):
@@ -198,7 +222,7 @@ class MistralProvider(AnyLLM):
     async def _stream_completion_async(
         self, model: str, messages: list[dict[str, Any]], **kwargs: Any
     ) -> AsyncIterator[ChatCompletionChunk]:
-        mistral_stream = await self.client.chat.stream_async(model=model, messages=messages, **kwargs)  # type: ignore[arg-type]
+        mistral_stream = await _start_chat(self.client.chat.stream_async, model=model, messages=messages, **kwargs)
 
         chunks = (self._convert_completion_chunk_response(event) async for event in mistral_stream)
         async for chunk in raise_on_incomplete_stream(chunks, self.PROVIDER_NAME):
@@ -216,7 +240,8 @@ class MistralProvider(AnyLLM):
                 **completion_kwargs,
             )
 
-        response = await self.client.chat.complete_async(
+        response = await _start_chat(
+            self.client.chat.complete_async,
             model=params.model_id,
             **completion_kwargs,
         )

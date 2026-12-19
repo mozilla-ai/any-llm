@@ -651,6 +651,75 @@ async def test_user_parameter_excluded() -> None:
         assert len(completion_call_kwargs["messages"]) == 1
 
 
+_TEMPERATURE_ERROR = json.dumps(
+    {"message": "temperature is controlled by reasoning_effort for this model; omit it or use 1.0."}
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_mistral_retries_without_rejected_temperature(stream: bool) -> None:
+    from mistralai.client.errors import SDKError
+
+    from any_llm.providers.mistral.mistral import MistralProvider
+
+    rejection = SDKError("API error occurred", Mock(status_code=400, headers={}), _TEMPERATURE_ERROR)
+    chat = AsyncMock(side_effect=[rejection, AsyncMock()])
+    with (
+        patch("any_llm.providers.mistral.mistral.Mistral") as client,
+        patch("any_llm.providers.mistral.mistral._create_mistral_completion_from_response"),
+    ):
+        provider = MistralProvider(api_key="test-api-key")
+        if stream:
+            client.return_value.chat.stream_async = chat
+        else:
+            client.return_value.chat.complete_async = chat
+        result = await provider._acompletion(
+            CompletionParams(
+                model_id="mistral-medium-3-5",
+                messages=[{"role": "user", "content": "Hello"}],
+                stream=stream,
+                reasoning_effort="medium",
+                temperature=0.0,
+            )
+        )
+        if stream:
+            async for _ in cast("AsyncIterator[Any]", result):
+                pass
+
+    first, retry = chat.await_args_list
+    assert first.kwargs["temperature"] == 0.0
+    assert retry.kwargs["reasoning_effort"] == "high"
+    assert retry.kwargs == {key: value for key, value in first.kwargs.items() if key != "temperature"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "temperature", "attempts"),
+    [
+        (400, _TEMPERATURE_ERROR, None, 1),
+        (400, _TEMPERATURE_ERROR, 1.0, 1),
+        (500, _TEMPERATURE_ERROR, 0.5, 1),
+        (400, '{"message":"invalid tools"}', 0.5, 1),
+        (400, "bad request", 0.5, 1),
+        (400, _TEMPERATURE_ERROR, 0.5, 2),
+    ],
+)
+async def test_mistral_propagates_chat_rejection(
+    status: int, body: str, temperature: float | None, attempts: int
+) -> None:
+    from mistralai.client.errors import SDKError
+
+    from any_llm.providers.mistral.mistral import _start_chat
+
+    rejection = SDKError("API error occurred", Mock(status_code=status, headers={}), body)
+    chat = AsyncMock(side_effect=rejection)
+    with pytest.raises(SDKError) as caught:
+        await _start_chat(chat, temperature=temperature)
+    assert caught.value is rejection
+    assert chat.await_count == attempts
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reasoning_effort", ["auto", "none"])
 async def test_reasoning_effort_filtered_out(reasoning_effort: str) -> None:
