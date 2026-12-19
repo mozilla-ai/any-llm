@@ -80,10 +80,19 @@ REASONING_EFFORT_TO_THINKING_LEVELS = {
 }
 _SUPPORTED_BATCH_ENDPOINTS = frozenset({"/v1/chat/completions"})
 _ALL_THINKING_LEVELS = frozenset(REASONING_EFFORT_TO_THINKING_LEVELS.values())
-# Known model capabilities differ within the Gemini 3 family, so these exceptions refine rather than replace
-# the permissive version routing used for custom, dated, and newly released model IDs.
+# Known model capabilities differ within the Gemini 3 and Gemini 4 families, so these exceptions refine rather
+# than replace the permissive version routing used for custom, dated, and newly released model IDs.
 # Source: https://ai.google.dev/gemini-api/docs/generate-content/thinking#thinking-levels
+# Gemini 4 source: https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thinking
 _THINKING_LEVELS_BY_MODEL = {
+    "gemini-4-neon": frozenset(
+        {types.ThinkingLevel.LOW, types.ThinkingLevel.MEDIUM, types.ThinkingLevel.HIGH, types.ThinkingLevel.XHIGH}
+    ),
+    "gemini-4-hydrogen": frozenset(
+        {types.ThinkingLevel.LOW, types.ThinkingLevel.MEDIUM, types.ThinkingLevel.HIGH, types.ThinkingLevel.XHIGH}
+    ),
+    "gemini-4-carbon": frozenset({types.ThinkingLevel.LOW, types.ThinkingLevel.MEDIUM, types.ThinkingLevel.HIGH}),
+    "gemini-4-argon": frozenset({types.ThinkingLevel.LOW, types.ThinkingLevel.MEDIUM, types.ThinkingLevel.HIGH}),
     "gemini-3.8-flash": frozenset({types.ThinkingLevel.LOW, types.ThinkingLevel.MEDIUM, types.ThinkingLevel.HIGH}),
     "gemini-3.7-flash": frozenset({types.ThinkingLevel.LOW, types.ThinkingLevel.MEDIUM, types.ThinkingLevel.HIGH}),
     "gemini-3.6-flash": _ALL_THINKING_LEVELS,
@@ -157,6 +166,13 @@ def _convert_reasoning_effort(
         # Source: https://ai.google.dev/gemini-api/docs/openai#thinking
         if _matches_known_model(model_name, "gemini-3.1-pro-preview") and reasoning_effort == "minimal":
             thinking_level = types.ThinkingLevel.LOW
+        # `xhigh` and `max` alias `high` except on models that document a level above it.
+        if (
+            reasoning_effort in ("xhigh", "max")
+            and supported_levels is not None
+            and types.ThinkingLevel.XHIGH in supported_levels
+        ):
+            thinking_level = types.ThinkingLevel.XHIGH
         if thinking_level is None or (supported_levels is not None and thinking_level not in supported_levels):
             raise UnsupportedParameterError(parameter_name, provider_name, additional_message)
         return types.ThinkingConfig(include_thoughts=True, thinking_level=thinking_level)
