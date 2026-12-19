@@ -208,13 +208,22 @@ class TrustedrouterProvider(BaseOpenAIProvider):
             attempt = self._attestation_attempt_future
             if attempt is None or attempt.done():
                 attempt = concurrent.futures.Future()
-                self._attestation_attempt_future = attempt
-                threading.Thread(
+                # A running future can't be cancelled, so a cancelled waiter (asyncio.wrap_future
+                # cancels its source) never cancels the attempt the other waiters share.
+                attempt.set_running_or_notify_cancel()
+                worker = threading.Thread(
                     target=self._run_attestation_attempt,
                     args=(attempt,),
                     name="trustedrouter-attestation",
                     daemon=True,
-                ).start()
+                )
+                try:
+                    worker.start()
+                except Exception as exc:  # e.g. RuntimeError("can't start new thread")
+                    # Not stored, so the next request starts a fresh attempt.
+                    attempt.set_exception(exc)
+                    return attempt
+                self._attestation_attempt_future = attempt
             return attempt
 
     def _run_attestation_attempt(self, attempt: concurrent.futures.Future[None]) -> None:

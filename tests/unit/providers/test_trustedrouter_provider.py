@@ -1516,6 +1516,21 @@ def _chat_completion_handler(requests: list[httpx.Request]) -> Callable[[httpx.R
     return handler
 
 
+def _fake_gateway_attestation() -> GatewayAttestation:
+    return GatewayAttestation(
+        image_digest=IMAGE_DIGEST,
+        image_reference=IMAGE_REFERENCE,
+        nonce="c" * 64,
+        expires_at=2_000_000_000,
+        issuer=GCP_ISSUER,
+        audience=DEFAULT_ATTESTATION_AUDIENCE,
+        hwmodel="GCP_INTEL_TDX",
+        cert_sha256="d" * 64,
+        binding="tls-cert",
+        raw_claims={},
+    )
+
+
 @pytest.mark.asyncio
 async def test_attestation_in_running_loop_is_deferred_off_loop_and_runs_before_first_request() -> None:
     fake_attestation = GatewayAttestation(
@@ -1654,6 +1669,82 @@ async def test_waiting_requests_share_one_attempt_and_leave_the_default_executor
 
     assert len(calls) == 1
     assert len(requests) == 20
+
+
+@pytest.mark.asyncio
+async def test_cancelled_waiter_does_not_cancel_the_shared_attempt() -> None:
+    release = threading.Event()
+    worker_errors: list[BaseException] = []
+    requests: list[httpx.Request] = []
+
+    def slow_verify(**_kwargs: Any) -> GatewayAttestation:
+        assert release.wait(10)
+        return _fake_gateway_attestation()
+
+    original_run = TrustedrouterProvider._run_attestation_attempt
+
+    def recording_run(self: TrustedrouterProvider, attempt: concurrent.futures.Future[None]) -> None:
+        try:
+            original_run(self, attempt)
+        except BaseException as exc:  # pragma: no cover - only on regression
+            worker_errors.append(exc)
+            raise
+
+    with (
+        patch("any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation", side_effect=slow_verify),
+        patch.object(TrustedrouterProvider, "_run_attestation_attempt", recording_run),
+    ):
+        provider = _mock_provider(_chat_completion_handler(requests), verify_attestation=True)
+        cancelled = asyncio.create_task(
+            provider.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+        )
+        survivor = asyncio.create_task(
+            provider.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+        )
+        await asyncio.sleep(0.05)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        shared = provider._attestation_attempt_future
+        assert shared is not None
+        assert not shared.cancelled()
+        release.set()
+        await asyncio.wait_for(survivor, timeout=5)
+
+    assert worker_errors == []
+    assert provider.attestation is not None
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_thread_start_is_not_stored_and_the_next_request_retries() -> None:
+    requests: list[httpx.Request] = []
+    real_start = threading.Thread.start
+    starts: list[str] = []
+
+    def flaky_start(self: threading.Thread) -> None:
+        if self.name == "trustedrouter-attestation" and not starts:
+            starts.append("failed")
+            msg = "can't start new thread"
+            raise RuntimeError(msg)
+        real_start(self)
+
+    with (
+        patch(
+            "any_llm.providers.trustedrouter.trustedrouter.verify_gateway_attestation",
+            return_value=_fake_gateway_attestation(),
+        ),
+        patch.object(threading.Thread, "start", flaky_start),
+    ):
+        provider = _mock_provider(_chat_completion_handler(requests), verify_attestation=True)
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            await provider.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+        assert provider._attestation_attempt_future is None
+        assert requests == []
+        await provider.acompletion(model="trustedrouter/auto", messages=[{"role": "user", "content": "hi"}])
+
+    assert provider.attestation is not None
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
