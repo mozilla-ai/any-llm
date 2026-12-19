@@ -564,13 +564,13 @@ class AnyLLM(FilesMixin, ABC):
 
     @classmethod
     def get_provider_enum(cls, provider_key: str) -> LLMProvider:
-        """Convert a string provider key to a ProviderName enum, registry rows included."""
+        """Convert a provider key to an LLMProvider, normalizing case and surrounding whitespace."""
+        if not isinstance(provider_key, str):
+            raise UnsupportedProviderError(provider_key, cls.get_supported_providers())
         try:
-            return LLMProvider(provider_key)
-        except ValueError as e:
-            # Report everything resolvable, not just the enum, so the message does
-            # not omit registry-only gateways.
-            raise UnsupportedProviderError(provider_key, cls.get_supported_providers()) from e
+            return LLMProvider.from_string(provider_key)
+        except UnsupportedProviderError as exc:
+            raise UnsupportedProviderError(provider_key, cls.get_supported_providers()) from exc
 
     @classmethod
     def split_model_provider(cls, model: str, *, stacklevel: int = 3) -> tuple[str | LLMProvider, str]:

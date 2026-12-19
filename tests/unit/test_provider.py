@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from typing_extensions import override
 
 from any_llm import AnyLLM
 from any_llm.constants import LLMProvider
@@ -79,6 +80,31 @@ def test_get_provider_enum_valid_provider() -> None:
     """Test get_provider_enum returns correct enum for valid provider."""
     provider_enum = AnyLLM.get_provider_enum("openai")
     assert provider_enum == LLMProvider.OPENAI
+
+
+@pytest.mark.parametrize("provider_key", ["OpenAI", " OPENAI "])
+def test_get_provider_enum_normalizes_provider_name(provider_key: str) -> None:
+    assert AnyLLM.get_provider_enum(provider_key) is LLMProvider.OPENAI
+
+
+@pytest.mark.parametrize("provider_key", [None, 42])
+def test_get_provider_enum_rejects_non_string_provider_name(provider_key: Any) -> None:
+    with pytest.raises(UnsupportedProviderError) as excinfo:
+        AnyLLM.get_provider_enum(provider_key)
+    assert excinfo.value.provider_key is provider_key
+
+
+def test_get_provider_enum_uses_calling_class_supported_providers() -> None:
+    class CustomAnyLLM(AnyLLM):
+        @override
+        @classmethod
+        def get_supported_providers(cls) -> list[str]:
+            return ["custom"]
+
+    with pytest.raises(UnsupportedProviderError) as excinfo:
+        CustomAnyLLM.get_provider_enum("invalid_provider")
+
+    assert excinfo.value.supported_providers == ["custom"]
 
 
 def test_get_provider_enum_invalid_provider() -> None:
