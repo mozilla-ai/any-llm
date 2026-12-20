@@ -275,6 +275,42 @@ def test_convert_openai_request_to_inlined_request_basic() -> None:
     assert result.config.max_output_tokens == 100
 
 
+def test_convert_openai_request_forwards_tools_tool_choice_and_response_format() -> None:
+    pytest.importorskip("google.genai")
+    from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
+
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Get weather",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+        },
+    }
+    entry = {
+        "custom_id": "req-1",
+        "body": {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "Weather in Paris?"}],
+            "tools": [tool],
+            "tool_choice": "required",
+            "response_format": {"type": "json_object"},
+        },
+    }
+
+    result = _convert_openai_request_to_inlined_request(entry)
+
+    config = result.config
+    assert config is not None
+    assert config.tools is not None
+    assert config.tools[0].function_declarations is not None
+    assert config.tools[0].function_declarations[0].name == "get_weather"
+    assert config.tool_config is not None
+    assert config.tool_config.function_calling_config is not None
+    assert config.tool_config.function_calling_config.mode.value == "ANY"
+    assert config.response_mime_type == "application/json"
+
+
 def test_convert_openai_request_sends_tool_result_images_as_parts_for_the_model() -> None:
     pytest.importorskip("google.genai")
     from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
