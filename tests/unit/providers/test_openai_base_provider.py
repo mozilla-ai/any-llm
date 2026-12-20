@@ -1206,6 +1206,30 @@ def test_messages_params_to_responses_params_sets_summary_auto() -> None:
 
 
 @pytest.mark.parametrize(
+    ("strict", "expected"),
+    [
+        ({}, {"strict": False}),
+        ({"strict": False}, {"strict": False}),
+        ({"strict": True}, {}),
+    ],
+)
+def test_messages_params_to_responses_params_tool_strictness(
+    strict: dict[str, bool], expected: dict[str, bool]
+) -> None:
+    """Responses enforces strict mode when it is omitted, unlike the Completions bridge."""
+    params = MessagesParams(
+        model="gpt-5.6",
+        max_tokens=128,
+        messages=[{"role": "user", "content": "What's the weather in Paris?"}],
+        tools=[{**_WEATHER_TOOL, **strict}],
+        thinking={"type": "enabled", "budget_tokens": 2048},
+    )
+    converted = messages_params_to_responses_params(params)
+    assert converted.tools is not None
+    assert {key: value for key, value in converted.tools[0].items() if key == "strict"} == expected
+
+
+@pytest.mark.parametrize(
     ("thinking", "expected"),
     [
         (None, {"effort": "high"}),
