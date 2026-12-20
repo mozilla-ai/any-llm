@@ -82,16 +82,19 @@ def _convert_streaming_chunk(chunk: dict[str, Any], *, chunk_id: str | None = No
         if tool_calls_data:
             openai_tool_calls = []
             for idx, tc in enumerate(tool_calls_data):
-                tc_id = tc.get("id") or f"call_{uuid.uuid4()}"
                 tc_index = tc.get("index") if tc.get("index") is not None else idx
                 func = tc.get("function") or {}
+                name = func.get("name", "")
+                # OpenAI-style streams send the id and name only on a call's first delta. Later deltas must keep
+                # the id absent: clients join deltas by id, so an id minted for each one splits one call into several.
+                tc_id = tc.get("id") or (f"call_{uuid.uuid4()}" if name else None)
                 openai_tool_calls.append(
                     ChoiceDeltaToolCall(
                         index=tc_index,
                         id=tc_id,
-                        type="function",
+                        type="function" if tc_id else None,
                         function=ChoiceDeltaToolCallFunction(
-                            name=func.get("name", ""),
+                            name=name,
                             arguments=func.get("arguments", ""),
                         ),
                     )

@@ -323,6 +323,30 @@ def test_convert_streaming_chunk_with_tool_calls_missing_fields() -> None:
     assert tool_call.id.startswith("call_")
 
 
+def test_convert_streaming_chunk_keeps_tool_call_id_on_first_delta_only() -> None:
+    """Argument deltas after a call's first delta carry no id, so clients joining deltas by id see one call."""
+
+    def tool_call_chunk(tool_call: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "created": 123456,
+            "model": "test-model",
+            "choices": [{"index": 0, "delta": {"tool_calls": [tool_call]}, "finish_reason": None}],
+        }
+
+    first = {"index": 0, "id": "call_01a1", "type": "function", "function": {"name": "get_weather", "arguments": ""}}
+    second = {"index": 0, "function": {"arguments": "{"}}
+    third = {"index": 0, "function": {"arguments": '"location":"Paris"}'}}
+
+    deltas = [
+        _convert_streaming_chunk(tool_call_chunk(tc)).choices[0].delta.tool_calls[0]  # type: ignore[index]
+        for tc in (first, second, third)
+    ]
+
+    assert [delta.id for delta in deltas] == ["call_01a1", None, None]
+    assert [delta.type for delta in deltas] == ["function", None, None]
+    assert "".join(delta.function.arguments or "" for delta in deltas) == '{"location":"Paris"}'  # type: ignore[union-attr]
+
+
 def test_convert_streaming_chunk_with_text_content() -> None:
     """Test streaming chunk conversion with text content."""
     chunk = {
