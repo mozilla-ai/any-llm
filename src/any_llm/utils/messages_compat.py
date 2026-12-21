@@ -248,7 +248,10 @@ def messages_params_to_completion_params(params: MessagesParams, *, cache_breakp
 
 
 def _convert_message_to_openai(msg: dict[str, Any], *, cache_breakpoints: bool = False) -> list[dict[str, Any]]:
-    """Convert a single Anthropic-format message to one or more OpenAI-format messages."""
+    """Convert a single Anthropic-format message to one or more OpenAI-format messages.
+
+    Assistant content can mix dictionaries and model instances from a replayed ``response.content``.
+    """
     role = msg.get("role", "user")
     content = msg.get("content")
 
@@ -259,9 +262,10 @@ def _convert_message_to_openai(msg: dict[str, Any], *, cache_breakpoints: bool =
         return [{"role": role, "content": content}]
 
     if role == "assistant":
-        converted = _convert_assistant_blocks_to_openai(content)
+        blocks = [_block_dict(block) or block for block in content]
+        converted = _convert_assistant_blocks_to_openai(blocks)
         if cache_breakpoints:
-            _mark_cache_breakpoint(converted[0], _block_cache_controls(content))
+            _mark_cache_breakpoint(converted[0], _block_cache_controls(blocks))
         return converted
 
     if role == "user":
