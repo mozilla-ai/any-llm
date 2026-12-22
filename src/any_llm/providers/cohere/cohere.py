@@ -198,6 +198,10 @@ class CohereProvider(AnyLLM):
         responses = [self._convert_embedding_response({"model": model, "result": result}) for result in results]
         response = responses[0]
         if len(responses) > 1:
+            for index, (batch, part) in enumerate(zip(batches, responses, strict=True), start=1):
+                if len(part.data) != len(batch):
+                    msg = f"Cohere returned {len(part.data)} embeddings for {len(batch)} inputs in batch {index}."
+                    raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
             vectors = [item.embedding for part in responses for item in part.data]
             prompt_tokens = sum(part.usage.prompt_tokens for part in responses)
             response = response.model_copy(

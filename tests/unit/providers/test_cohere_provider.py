@@ -1668,6 +1668,21 @@ async def test_aembedding_splits_inputs_over_cohere_limit() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_count", [95, 97])
+async def test_aembedding_rejects_misaligned_batch_results(first_count: int) -> None:
+    provider = _mk_provider()
+    provider.client.embed = AsyncMock(
+        side_effect=[
+            _mock_embed_by_type_response([[0.5]] * first_count, input_tokens=96),
+            _mock_embed_by_type_response([[0.75]], input_tokens=1),
+        ],
+    )
+
+    with pytest.raises(ProviderError, match=rf"Cohere returned {first_count} embeddings for 96 inputs"):
+        await provider.aembedding("embed-v4.0", [str(i) for i in range(97)])
+
+
+@pytest.mark.asyncio
 async def test_aembedding_sends_one_request_at_the_cohere_limit() -> None:
     pytest.importorskip("cohere")
     from any_llm.providers.cohere.cohere import CohereProvider
