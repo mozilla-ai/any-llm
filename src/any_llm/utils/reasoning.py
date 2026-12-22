@@ -300,10 +300,10 @@ def normalize_reasoning_from_provider_fields_and_xml_tags(
             # either: joining ["", "B"] verbatim would report reasoning that opens with a blank
             # line, and ["", ""] would report a lone newline as if it were reasoning.
             extracted_reasoning = "\n".join(match for match in matches if match)
-            if reasoning_content:
-                reasoning_content = f"{reasoning_content}\n{extracted_reasoning}"
-            else:
+            if not reasoning_content:
                 reasoning_content = extracted_reasoning
+            elif extracted_reasoning:
+                reasoning_content = f"{reasoning_content}\n{extracted_reasoning}"
             content = think_pattern.sub("", content)
 
         # Streaming flushes an unterminated block as reasoning (issue #1671), so do the same here.
