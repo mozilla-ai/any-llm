@@ -820,3 +820,93 @@ def test_api_base_without_a_host_leaves_api_host_unset() -> None:
         asyncio.run(_use())
 
     assert "api_host" not in mock_xai.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_text_parts_are_sent_as_text_for_every_role() -> None:
+    from xai_sdk.proto import chat_pb2
+
+    from any_llm.providers.xai.xai import XaiProvider
+
+    def parts(*texts: str) -> list[dict[str, str]]:
+        return [{"type": "text", "text": text} for text in texts]
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+        await provider._acompletion(
+            CompletionParams(
+                model_id="model",
+                messages=[
+                    {"role": "system", "content": parts("Be brief.")},
+                    {"role": "developer", "content": parts("Answer in French.")},
+                    {"role": "user", "content": parts("Hello", "there")},
+                    {
+                        "role": "assistant",
+                        "content": parts("Checking."),
+                        "tool_calls": [
+                            {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": parts("line 1", "line 2")},
+                ],
+            )
+        )
+
+    sent = mock_xai.return_value.chat.create.call_args.kwargs["messages"]
+    assert [message.role for message in sent] == [
+        chat_pb2.ROLE_SYSTEM,
+        chat_pb2.ROLE_DEVELOPER,
+        chat_pb2.ROLE_USER,
+        chat_pb2.ROLE_ASSISTANT,
+        chat_pb2.ROLE_TOOL,
+    ]
+    assert [[part.text for part in message.content] for message in sent] == [
+        ["Be brief."],
+        ["Answer in French."],
+        ["Hello", "there"],
+        ["Checking."],
+        ["line 1\nline 2"],
+    ]
+    assert sent[4].tool_call_id == "call_1"
+
+
+@pytest.mark.asyncio
+async def test_messages_api_text_blocks_reach_xai() -> None:
+    """The Messages bridge turns Anthropic blocks into a list of text parts."""
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, mock_response):
+        mock_response.finish_reason = "REASON_STOP"
+        mock_response.proto.usage.prompt_tokens = 1
+        provider = XaiProvider(api_key="test-api-key")
+        await provider.amessages(
+            model="grok-4",
+            messages=[{"role": "user", "content": [{"type": "text", "text": "Hello"}]}],
+            max_tokens=100,
+        )
+
+    sent = mock_xai.return_value.chat.create.call_args.kwargs["messages"]
+    assert [part.text for part in sent[-1].content] == ["Hello"]
+
+
+@pytest.mark.asyncio
+async def test_non_text_part_raises_unsupported_parameter() -> None:
+    from any_llm.exceptions import UnsupportedParameterError
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+        with pytest.raises(UnsupportedParameterError, match="text content only, in a 'user' message"):
+            await provider._acompletion(
+                CompletionParams(
+                    model_id="model",
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [{"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}}],
+                        }
+                    ],
+                )
+            )
+
+    mock_xai.return_value.chat.create.assert_not_called()
