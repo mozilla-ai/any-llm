@@ -163,7 +163,7 @@ class MissingApiKeyError(AnyLLMError):
 class UnsupportedProviderError(AnyLLMError):
     """Raised when an unsupported provider is specified."""
 
-    def __init__(self, provider_key: object, supported_providers: list[str]) -> None:
+    def __init__(self, provider_key: str, supported_providers: list[str]) -> None:
         self.provider_key = provider_key
         self.supported_providers = supported_providers
 
