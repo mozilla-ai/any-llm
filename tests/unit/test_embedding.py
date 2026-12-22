@@ -309,19 +309,19 @@ async def test_aembedding_rejects_image_for_text_only_provider_before_any_reques
 
 @pytest.mark.asyncio
 async def test_aembedding_maps_provider_errors_like_instance_api() -> None:
-    provider = OpenaiProvider(api_key="test_key", unified_exceptions=True)
-
-    with (
-        patch.object(
-            OpenaiProvider,
-            "_aembedding",
-            new_callable=AsyncMock,
-            side_effect=RuntimeError("simulated SDK transport failure"),
-        ),
-        patch("any_llm.api.AnyLLM.create", return_value=provider),
+    with patch.object(
+        OpenaiProvider,
+        "_aembedding",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("simulated SDK transport failure"),
     ):
         with pytest.raises(ProviderError, match="simulated SDK transport failure"):
-            await aembedding("openai:test-model", "hello", api_key="test_key")
+            await aembedding(
+                "openai:test-model",
+                "hello",
+                api_key="test_key",
+                client_args={"unified_exceptions": True},
+            )
 
 
 @pytest.mark.parametrize("part", [{"type": "text"}, {"type": "text", "text": 1}])
