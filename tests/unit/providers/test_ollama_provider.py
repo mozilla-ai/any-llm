@@ -1011,6 +1011,26 @@ async def test_tool_message_content_parts_are_flattened_to_text() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"role": "system", "content": [{"type": "text", "text": "Be brief."}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Be brief."}]},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Be brief."}],
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "get_time", "arguments": "{}"}}],
+        },
+    ],
+    ids=["system", "assistant", "assistant_with_tool_calls"],
+)
+async def test_non_user_content_parts_are_flattened_to_text(message: dict[str, Any]) -> None:
+    sent = await _sent_messages([message, {"role": "user", "content": "Hi"}], stream=False)
+
+    assert sent[0]["content"] == "Be brief."
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_data_url_image_is_sent_as_base64(stream: bool) -> None:
     sent = await _sent_messages(
