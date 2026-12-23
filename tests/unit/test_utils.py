@@ -434,6 +434,35 @@ async def test_aclose_quietly_suppresses_a_failing_aclose() -> None:
     assert stream.calls == ["aclose"]
 
 
+@pytest.mark.asyncio
+async def test_aclose_quietly_suppresses_cancellation_raised_by_close() -> None:
+    """A close raising CancelledError on its own is a failing close, not a cancellation."""
+
+    class Stream:
+        async def aclose(self) -> None:
+            raise asyncio.CancelledError
+
+    await aclose_quietly(Stream())
+
+
+@pytest.mark.asyncio
+async def test_aclose_quietly_propagates_real_task_cancellation() -> None:
+    """Cancelling the task awaiting the close still ends it cancelled."""
+    started = asyncio.Event()
+
+    class Stream:
+        async def aclose(self) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(aclose_quietly(Stream()))
+    await started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 def test_async_iter_to_sync_iter_preserves_contextvars() -> None:
     current_context = contextvars.ContextVar("current_context", default="unset")
 
@@ -817,3 +846,29 @@ def test_sync_bridge_initializes_iterator(on_demand: bool) -> None:
 
     assert list(_async_source_to_sync_iter(get_source, on_demand=on_demand)) == [1, 0]
     assert source.initializations == 1
+
+
+@pytest.mark.parametrize("on_demand", [False, True])
+def test_sync_bridge_cleanup_cancellation_after_exhaustion_is_clean(on_demand: bool) -> None:
+    """Cleanup raising CancelledError after exhaustion must not replace a clean end."""
+
+    class Source:
+        def __init__(self) -> None:
+            self.remaining = 1
+
+        def __aiter__(self) -> "Source":
+            return self
+
+        async def __anext__(self) -> int:
+            if not self.remaining:
+                raise StopAsyncIteration
+            self.remaining -= 1
+            return 1
+
+        async def aclose(self) -> None:
+            raise asyncio.CancelledError
+
+    async def get_source() -> AsyncIterator[int]:
+        return Source()
+
+    assert list(_async_source_to_sync_iter(get_source, on_demand=on_demand)) == [1]
