@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -148,6 +148,14 @@ def test_github_model_id_split() -> None:
     assert model_name == "openai/gpt-4.1"
 
 
+def _catalog_client(response: httpx.Response, requests: list[httpx.Request]) -> httpx.AsyncClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
 @pytest.mark.asyncio
 async def test_github_alist_models() -> None:
     catalog_response = [
@@ -157,51 +165,38 @@ async def test_github_alist_models() -> None:
             "publisher": "OpenAI",
         },
     ]
-    mock_response = Mock()
-    mock_response.json.return_value = catalog_response
-    mock_response.raise_for_status = Mock()
+    requests: list[httpx.Request] = []
+    http_client = _catalog_client(httpx.Response(200, json=catalog_response), requests)
+    provider = GithubProvider(api_key="test-token", http_client=http_client)
 
-    provider = GithubProvider(api_key="test-token")
+    models = await provider._alist_models()
 
-    with patch("any_llm.providers.github.github.httpx.AsyncClient") as mock_client_class:
-        mock_client = AsyncMock()
-        mock_client.get.return_value = mock_response
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
-        mock_client_class.return_value = mock_client
+    [request] = requests
+    assert str(request.url) == "https://models.github.ai/catalog/models"
+    assert request.headers["Authorization"] == "Bearer test-token"
+    assert request.headers["Accept"] == "application/vnd.github+json"
+    assert len(models) == 1
+    assert models[0].id == "openai/gpt-4.1-nano"
+    assert models[0].owned_by == "OpenAI"
 
-        models = await provider._alist_models()
 
-        mock_client.get.assert_called_once()
-        call_args = mock_client.get.call_args
-        assert call_args[0][0] == "https://models.github.ai/catalog/models"
-        headers = call_args[1]["headers"]
-        assert headers["Authorization"] == "Bearer test-token"
-        assert headers["Accept"] == "application/vnd.github+json"
-        assert call_args[1]["timeout"] == 60.0
+@pytest.mark.asyncio
+async def test_github_alist_models_uses_the_http_client_it_was_given() -> None:
+    """The catalog request goes through an injected ``http_client``, so whatever that client enforces applies."""
+    requests: list[httpx.Request] = []
+    http_client = _catalog_client(httpx.Response(200, json=[]), requests)
+    provider = GithubProvider(api_key="test-token", api_base="https://example.test/inference", http_client=http_client)
 
-        assert len(models) == 1
-        assert models[0].id == "openai/gpt-4.1-nano"
-        assert models[0].owned_by == "OpenAI"
+    with patch("httpx.AsyncClient.__init__", side_effect=AssertionError("a new client was opened")):
+        await provider._alist_models()
+
+    assert [str(request.url) for request in requests] == ["https://example.test/catalog/models"]
 
 
 @pytest.mark.asyncio
 async def test_github_alist_models_raises_on_http_error() -> None:
-    provider = GithubProvider(api_key="bad-token")
+    http_client = _catalog_client(httpx.Response(401), [])
+    provider = GithubProvider(api_key="bad-token", http_client=http_client)
 
-    mock_response = Mock()
-    mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
-        "401 Unauthorized",
-        request=httpx.Request("GET", "https://models.github.ai/catalog/models"),
-        response=httpx.Response(401),
-    )
-
-    with patch("any_llm.providers.github.github.httpx.AsyncClient") as mock_client_class:
-        mock_client = AsyncMock()
-        mock_client.get.return_value = mock_response
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
-        mock_client_class.return_value = mock_client
-
-        with pytest.raises(httpx.HTTPStatusError):
-            await provider._alist_models()
+    with pytest.raises(httpx.HTTPStatusError):
+        await provider._alist_models()
