@@ -86,7 +86,10 @@ def messages_params_to_responses_params(params: MessagesParams) -> ResponsesPara
         result["service_tier"] = params.service_tier
 
     if params.tools:
-        result["tools"] = [_flatten_responses_tool(tool) for tool in _convert_tools_to_openai(params.tools)]
+        result["tools"] = [
+            _messages_tool_to_responses(tool, converted)
+            for tool, converted in zip(params.tools, _convert_tools_to_openai(params.tools), strict=True)
+        ]
 
     if params.tool_choice is not None:
         result["tool_choice"] = _tool_choice_to_responses(params.tool_choice)
@@ -117,6 +120,15 @@ def messages_params_to_responses_params(params: MessagesParams) -> ResponsesPara
             result["response_format"] = {"type": "json_schema", **response_format["json_schema"]}
 
     return ResponsesParams(**result)
+
+
+def _messages_tool_to_responses(tool: dict[str, Any], converted: dict[str, Any]) -> dict[str, Any]:
+    flat = cast("dict[str, Any]", _flatten_responses_tool(converted))
+    # Responses attempts strict mode when the field is omitted, which can turn optional parameters
+    # into required ones. Messages tools are non-strict unless they ask for it.
+    if flat.get("type") == "function" and not tool.get("strict"):
+        flat["strict"] = False
+    return flat
 
 
 def _tool_choice_to_responses(tool_choice: dict[str, Any]) -> str | dict[str, Any]:
