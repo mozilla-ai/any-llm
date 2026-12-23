@@ -277,6 +277,8 @@ def test_convert_openai_request_to_inlined_request_basic() -> None:
 
 def test_convert_openai_request_forwards_tools_tool_choice_and_response_format() -> None:
     pytest.importorskip("google.genai")
+    from google.genai import types
+
     from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
 
     tool = {
@@ -303,10 +305,12 @@ def test_convert_openai_request_forwards_tools_tool_choice_and_response_format()
     config = result.config
     assert config is not None
     assert config.tools is not None
+    assert isinstance(config.tools[0], types.Tool)
     assert config.tools[0].function_declarations is not None
     assert config.tools[0].function_declarations[0].name == "get_weather"
     assert config.tool_config is not None
     assert config.tool_config.function_calling_config is not None
+    assert config.tool_config.function_calling_config.mode is not None
     assert config.tool_config.function_calling_config.mode.value == "ANY"
     assert config.response_mime_type == "application/json"
 
