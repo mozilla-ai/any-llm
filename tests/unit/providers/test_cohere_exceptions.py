@@ -1,6 +1,8 @@
 # ruff: noqa: E402
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 cohere = pytest.importorskip("cohere")
@@ -30,7 +32,8 @@ from any_llm.utils.exception_handler import convert_exception
 
 
 def test_too_many_requests_error_conversion() -> None:
-    original = TooManyRequestsError(body="Rate limit exceeded")
+    body: Any = "Rate limit exceeded"
+    original = TooManyRequestsError(body=body)
 
     result = convert_exception(original, "cohere")
 
@@ -100,7 +103,8 @@ def test_service_unavailable_error_conversion() -> None:
 
 
 def test_gateway_timeout_error_conversion() -> None:
-    original = GatewayTimeoutError(body="Gateway timeout")
+    body: Any = "Gateway timeout"
+    original = GatewayTimeoutError(body=body)
 
     result = convert_exception(original, "cohere")
 
