@@ -325,7 +325,7 @@ def _async_source_to_sync_iter(
             finally:
                 await aclose_quietly(async_iter)
         except asyncio.CancelledError as exc:
-            if on_demand and not cancel_event.is_set():
+            if not cancel_event.is_set():
                 output_queue.put(exc)
         except Exception as exc:
             output_queue.put(exc)
