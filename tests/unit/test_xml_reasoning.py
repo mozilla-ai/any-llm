@@ -338,6 +338,144 @@ async def test_wrap_chunks_flushes_once_when_content_chunk_is_terminal() -> None
 
 
 @pytest.mark.asyncio
+async def test_wrap_chunks_keeps_trailing_metadata_after_terminal_content_chunk() -> None:
+    """A metadata-only chunk after a terminal content chunk stays after it."""
+    chunks = [
+        _make_chunk(content="<think>reasoning", finish_reason="length", chunk_id="terminal"),
+        _make_chunk(content=None, role=None, extra_content={"marker": "usage"}, chunk_id="usage"),
+    ]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    assert [chunk.id for chunk in result] == ["terminal", "usage"]
+    assert result[0].choices[0].finish_reason == "length"
+    assert _accumulate(result) == ("", "reasoning")
+    assert result[1].choices[0].delta.extra_content == {"marker": "usage"}
+
+
+@pytest.mark.asyncio
+async def test_wrap_chunks_keeps_trailing_empty_choices_usage_after_terminal_chunk() -> None:
+    """An empty-choices usage chunk after a terminal content chunk stays after it."""
+    chunks = [
+        _make_chunk(content="<think>reasoning", finish_reason="length", chunk_id="terminal"),
+        ChatCompletionChunk(
+            id="usage",
+            choices=[],
+            created=1234567890,
+            model="test-model",
+            object="chat.completion.chunk",
+        ),
+    ]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    assert [chunk.id for chunk in result] == ["terminal", "usage"]
+    assert result[0].choices[0].finish_reason == "length"
+    assert result[1].choices == []
+    assert _accumulate(result) == ("", "reasoning")
+
+
+@pytest.mark.asyncio
+async def test_wrap_chunks_keeps_trailing_metadata_after_empty_terminal_chunk() -> None:
+    """A metadata-only chunk after an empty terminal chunk stays after it."""
+    chunks = [
+        _make_chunk(content="<think>r", chunk_id="reasoning"),
+        _make_chunk(content=None, role=None, finish_reason="length", chunk_id="terminal"),
+        _make_chunk(content=None, role=None, extra_content={"marker": "usage"}, chunk_id="usage"),
+    ]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    assert [chunk.id for chunk in result] == ["reasoning", "reasoning", "terminal", "usage"]
+    assert result[2].choices[0].finish_reason == "length"
+    assert result[3].choices[0].delta.extra_content == {"marker": "usage"}
+    assert _accumulate(result) == ("", "r")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_content", ["<think>r", None])
+async def test_wrap_chunks_delivers_trailing_metadata_before_a_source_error(terminal_content: str | None) -> None:
+    """Metadata received after the terminal chunk survives a later source failure."""
+
+    async def failing_source() -> AsyncIterator[ChatCompletionChunk]:
+        if terminal_content is None:
+            yield _make_chunk(content="<think>r", chunk_id="reasoning")
+        yield _make_chunk(content=terminal_content, finish_reason="length", chunk_id="terminal")
+        yield _make_chunk(content=None, role=None, extra_content={"marker": "usage"}, chunk_id="usage")
+        msg = "connection dropped"
+        raise RuntimeError(msg)
+
+    stream = wrap_chunks_with_xml_reasoning(failing_source())
+    result = [await anext(stream) for _ in range(2 if terminal_content else 4)]
+    with pytest.raises(RuntimeError, match="connection dropped"):
+        await anext(stream)
+
+    assert [chunk.id for chunk in result][-2:] == ["terminal", "usage"]
+    assert _accumulate(result) == ("", "r")
+
+
+@pytest.mark.asyncio
+async def test_wrap_chunks_does_not_delay_another_choice_after_a_terminal_chunk() -> None:
+    """A contentless chunk of a second choice stays ahead of that choice's later text."""
+    second_choice = _make_chunk(content=None, role=None, extra_content={"marker": "tool"}, chunk_id="second-tool")
+    second_choice.choices[0].index = 1
+    second_text = _make_chunk(content="</think>text", chunk_id="second-text")
+    second_text.choices[0].index = 1
+    chunks = [
+        _make_chunk(content="<think>r", chunk_id="reasoning"),
+        _make_chunk(content=None, role=None, finish_reason="length", chunk_id="terminal"),
+        second_choice,
+        second_text,
+    ]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    assert [chunk.id for chunk in result] == ["reasoning", "reasoning", "terminal", "second-tool", "second-text"]
+
+
+@pytest.mark.asyncio
+async def test_wrap_chunks_keeps_the_role_when_a_partial_tag_follows_an_empty_block() -> None:
+    chunks = [_make_chunk(content="<think></think><", role="assistant"), _make_chunk(content="b>", role=None)]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    assert result[0].choices[0].delta.role == "assistant"
+    assert _accumulate(result) == ("<b>", "")
+
+
+@pytest.mark.asyncio
+async def test_wrap_chunks_does_not_repeat_a_sibling_choice_on_flush() -> None:
+    both = _make_chunk(content="prefix <th")
+    sibling = _make_chunk(content="X").choices[0]
+    sibling.index = 1
+    both.choices.append(sibling)
+    chunks = [both, _make_chunk(content=None, role=None, finish_reason="stop")]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    text = {0: "", 1: ""}
+    for chunk in result:
+        for choice in chunk.choices:
+            text[choice.index] += choice.delta.content or ""
+    assert text == {0: "prefix <th", 1: "X"}
+
+
+@pytest.mark.asyncio
+async def test_wrap_chunks_parses_interleaved_choices_separately() -> None:
+    """A tag split across chunks survives another choice finishing in between."""
+    chunks = [
+        _make_chunk(content="<think>one</thin", chunk_id="b1"),
+        _make_chunk(content="<think>zero", finish_reason="length", chunk_id="a1"),
+        _make_chunk(content=None, role=None, extra_content={"marker": "meta"}, chunk_id="b2"),
+        _make_chunk(content="k>answer", finish_reason="stop", chunk_id="b3"),
+    ]
+    for chunk in chunks:
+        chunk.choices[0].index = 1 if chunk.id.startswith("b") else 0
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    first = [chunk for chunk in result if chunk.choices[0].index == 0]
+    second = [chunk for chunk in result if chunk.choices[0].index == 1]
+    assert _accumulate(first) == ("", "zero")
+    assert [chunk.choices[0].finish_reason for chunk in first] == ["length"]
+    assert _accumulate(second) == ("answer", "one")
+    assert second[-1].choices[0].finish_reason == "stop"
+
+
+@pytest.mark.asyncio
 async def test_wrap_chunks_preserves_terminal_metadata_after_partial_tag() -> None:
     """A terminal chunk completing an earlier partial tag keeps its finish reason."""
     chunks = [
