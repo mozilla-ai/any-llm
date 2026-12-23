@@ -78,16 +78,56 @@ async def process_streaming_reasoning_chunks(
     held_chunks: list[T] = []
     last_chunk_was_yielded = False
 
+    def flush() -> list[T]:
+        """Return the buffered text and held chunks in stream order, and reset them."""
+        nonlocal buffer, reasoning_buffer, terminal_chunk
+        flushed: list[T] = []
+        if terminal_chunk is not None:
+            final_chunk = terminal_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
+            final_content = "".join(terminal_content_parts)
+            final_reasoning = "".join(terminal_reasoning_parts)
+            if current_tag is None:
+                final_content += buffer
+            else:
+                final_reasoning += reasoning_buffer + buffer
+            final_chunk = set_content(
+                final_chunk,
+                final_content or None,
+            )
+            if final_reasoning:
+                final_chunk = set_reasoning(final_chunk, final_reasoning)
+            flushed.append(final_chunk)
+        elif last_chunk is not None and (buffer or reasoning_buffer):
+            final_chunk = last_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
+            if last_chunk_was_yielded:
+                final_chunk = clear_stream_metadata(final_chunk)
+            if current_tag is None:
+                final_chunk = set_content(final_chunk, buffer)
+            else:
+                final_chunk = set_content(final_chunk, None)
+                final_chunk = set_reasoning(final_chunk, reasoning_buffer + buffer)
+            flushed.append(final_chunk)
+
+        flushed.extend(held_chunks)
+        buffer = ""
+        reasoning_buffer = ""
+        terminal_chunk = None
+        terminal_content_parts.clear()
+        terminal_reasoning_parts.clear()
+        held_chunks.clear()
+        return flushed
+
     try:
         async for original_chunk in chunks:
             content = get_content(original_chunk)
 
             if not content:
-                if (
-                    (is_terminal(original_chunk) and (buffer or reasoning_buffer))
-                    or terminal_chunk is not None
-                    or held_chunks
-                ):
+                # Flushing here, not at the end, keeps the order without delaying this chunk: a source
+                # error would lose it, and another choice may still be streaming.
+                if terminal_chunk is not None or held_chunks:
+                    for chunk in flush():
+                        yield chunk
+                if is_terminal(original_chunk) and (buffer or reasoning_buffer):
                     held_chunks.append(original_chunk)
                 else:
                     yield original_chunk
@@ -156,34 +196,8 @@ async def process_streaming_reasoning_chunks(
     finally:
         await aclose_quietly(chunks)
 
-    if terminal_chunk is not None:
-        final_chunk = terminal_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
-        final_content = "".join(terminal_content_parts)
-        final_reasoning = "".join(terminal_reasoning_parts)
-        if current_tag is None:
-            final_content += buffer
-        else:
-            final_reasoning += reasoning_buffer + buffer
-        final_chunk = set_content(
-            final_chunk,
-            final_content or None,
-        )
-        if final_reasoning:
-            final_chunk = set_reasoning(final_chunk, final_reasoning)
-        yield final_chunk
-    elif last_chunk is not None and (buffer or reasoning_buffer):
-        final_chunk = last_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
-        if last_chunk_was_yielded:
-            final_chunk = clear_stream_metadata(final_chunk)
-        if current_tag is None:
-            final_chunk = set_content(final_chunk, buffer)
-        else:
-            final_chunk = set_content(final_chunk, None)
-            final_chunk = set_reasoning(final_chunk, reasoning_buffer + buffer)
-        yield final_chunk
-
-    for held_chunk in held_chunks:
-        yield held_chunk
+    for chunk in flush():
+        yield chunk
 
 
 def _without_extra_content(container: dict[str, Any], keep_namespaces: Collection[str]) -> dict[str, Any]:

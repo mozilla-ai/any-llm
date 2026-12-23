@@ -390,6 +390,46 @@ async def test_wrap_chunks_keeps_trailing_metadata_after_held_empty_terminal_chu
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_content", ["<think>r", None])
+async def test_wrap_chunks_delivers_trailing_metadata_before_a_source_error(terminal_content: str | None) -> None:
+    """Metadata received after the terminal chunk survives a later source failure."""
+
+    async def failing_source() -> AsyncIterator[ChatCompletionChunk]:
+        if terminal_content is None:
+            yield _make_chunk(content="<think>r", chunk_id="reasoning")
+        yield _make_chunk(content=terminal_content, finish_reason="length", chunk_id="terminal")
+        yield _make_chunk(content=None, role=None, extra_content={"marker": "usage"}, chunk_id="usage")
+        msg = "connection dropped"
+        raise RuntimeError(msg)
+
+    stream = wrap_chunks_with_xml_reasoning(failing_source())
+    result = [await anext(stream) for _ in range(2 if terminal_content else 4)]
+    with pytest.raises(RuntimeError, match="connection dropped"):
+        await anext(stream)
+
+    assert [chunk.id for chunk in result][-2:] == ["terminal", "usage"]
+    assert _accumulate(result) == ("", "r")
+
+
+@pytest.mark.asyncio
+async def test_wrap_chunks_does_not_delay_another_choice_after_a_terminal_chunk() -> None:
+    """A contentless chunk of a second choice stays ahead of that choice's later text."""
+    second_choice = _make_chunk(content=None, role=None, extra_content={"marker": "tool"}, chunk_id="second-tool")
+    second_choice.choices[0].index = 1
+    second_text = _make_chunk(content="</think>text", chunk_id="second-text")
+    second_text.choices[0].index = 1
+    chunks = [
+        _make_chunk(content="<think>r", chunk_id="reasoning"),
+        _make_chunk(content=None, role=None, finish_reason="length", chunk_id="terminal"),
+        second_choice,
+        second_text,
+    ]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    assert [chunk.id for chunk in result] == ["reasoning", "reasoning", "terminal", "second-tool", "second-text"]
+
+
+@pytest.mark.asyncio
 async def test_wrap_chunks_preserves_terminal_metadata_after_partial_tag() -> None:
     """A terminal chunk completing an earlier partial tag keeps its finish reason."""
     chunks = [
