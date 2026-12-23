@@ -9,6 +9,7 @@ import pytest
 from cohere.types import Usage as CohereUsage
 from cohere.types import UsageTokens
 from cohere.v2.types import (
+    ContentDeltaV2ChatStreamResponse,
     MessageEndV2ChatStreamResponse,
     ToolCallDeltaV2ChatStreamResponse,
     ToolCallEndV2ChatStreamResponse,
@@ -191,6 +192,40 @@ async def test_cohere_parallel_tool_stream_finishes_at_message_end() -> None:
     ]
     assert completion.usage is not None
     assert completion.usage.total_tokens == 20
+
+
+@pytest.mark.asyncio
+async def test_cohere_stream_chunks_share_the_message_start_id() -> None:
+    async with _cohere_sse_client(
+        {"type": "message-start", "id": "reply-1", "delta": {"message": {"role": "assistant"}}},
+        {"type": "content-delta", "index": 0, "delta": {"message": {"content": {"text": "Hello"}}}},
+        {"type": "content-delta", "index": 0, "delta": {"message": {"content": {"text": " there"}}}},
+        {"type": "message-end", "delta": {"finish_reason": "COMPLETE"}},
+    ) as client:
+        provider = AnyLLM.create("cohere", api_key="test-api-key", httpx_client=client)
+        stream = await provider.acompletion(
+            model="command-a-03-2025", messages=[{"role": "user", "content": "Hi"}], stream=True
+        )
+        chunks = [chunk async for chunk in stream]
+
+    assert len(chunks) == 4
+    assert {chunk.id for chunk in chunks} == {"reply-1"}
+
+
+def test_cohere_chunk_converted_without_stream_id_gets_its_own_id() -> None:
+    first, second = (
+        _create_openai_chunk_from_cohere_chunk(
+            ContentDeltaV2ChatStreamResponse.model_validate(
+                {"index": 0, "delta": {"message": {"content": {"text": text}}}}
+            ),
+            "command-a-03-2025",
+        )
+        for text in ("Hello", " there")
+    )
+
+    assert first.id.startswith("chatcmpl-")
+    assert second.id.startswith("chatcmpl-")
+    assert first.id != second.id
 
 
 def test_convert_completion_chunk_response_without_model_reports_unknown() -> None:

@@ -126,7 +126,7 @@ class CohereProvider(AnyLLM):
     def _convert_completion_chunk_response(response: Any, **kwargs: Any) -> ChatCompletionChunk:
         """Convert Cohere chunk response to OpenAI format."""
         model = kwargs.get("model", "unknown")
-        return _create_openai_chunk_from_cohere_chunk(response, model)
+        return _create_openai_chunk_from_cohere_chunk(response, model, chunk_id=kwargs.get("chunk_id"))
 
     @staticmethod
     @override
@@ -258,11 +258,14 @@ class CohereProvider(AnyLLM):
         )
 
         saw_message_end = False
+        stream_id: str | None = None
         try:
             async for chunk in cohere_stream:
-                if chunk.type == "message-end":
+                if chunk.type == "message-start":
+                    stream_id = chunk.id
+                elif chunk.type == "message-end":
                     saw_message_end = True
-                yield self._convert_completion_chunk_response(chunk, model=model)
+                yield self._convert_completion_chunk_response(chunk, model=model, chunk_id=stream_id)
         except cohere.BadRequestError as e:
             self._raise_if_thinking_unsupported(e, thinking_from_reasoning_effort)
             raise
