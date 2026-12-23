@@ -339,7 +339,7 @@ async def test_wrap_chunks_flushes_once_when_content_chunk_is_terminal() -> None
 
 @pytest.mark.asyncio
 async def test_wrap_chunks_keeps_trailing_metadata_after_terminal_content_chunk() -> None:
-    """A metadata-only chunk after a held terminal content chunk stays after it."""
+    """A metadata-only chunk after a terminal content chunk stays after it."""
     chunks = [
         _make_chunk(content="<think>reasoning", finish_reason="length", chunk_id="terminal"),
         _make_chunk(content=None, role=None, extra_content={"marker": "usage"}, chunk_id="usage"),
@@ -354,7 +354,7 @@ async def test_wrap_chunks_keeps_trailing_metadata_after_terminal_content_chunk(
 
 @pytest.mark.asyncio
 async def test_wrap_chunks_keeps_trailing_empty_choices_usage_after_terminal_chunk() -> None:
-    """An empty-choices usage chunk after a held terminal content chunk stays after it."""
+    """An empty-choices usage chunk after a terminal content chunk stays after it."""
     chunks = [
         _make_chunk(content="<think>reasoning", finish_reason="length", chunk_id="terminal"),
         ChatCompletionChunk(
@@ -374,8 +374,8 @@ async def test_wrap_chunks_keeps_trailing_empty_choices_usage_after_terminal_chu
 
 
 @pytest.mark.asyncio
-async def test_wrap_chunks_keeps_trailing_metadata_after_held_empty_terminal_chunk() -> None:
-    """A metadata-only chunk after a held empty terminal chunk stays after it."""
+async def test_wrap_chunks_keeps_trailing_metadata_after_empty_terminal_chunk() -> None:
+    """A metadata-only chunk after an empty terminal chunk stays after it."""
     chunks = [
         _make_chunk(content="<think>r", chunk_id="reasoning"),
         _make_chunk(content=None, role=None, finish_reason="length", chunk_id="terminal"),
@@ -427,6 +427,15 @@ async def test_wrap_chunks_does_not_delay_another_choice_after_a_terminal_chunk(
     result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
 
     assert [chunk.id for chunk in result] == ["reasoning", "reasoning", "terminal", "second-tool", "second-text"]
+
+
+@pytest.mark.asyncio
+async def test_wrap_chunks_keeps_the_role_when_a_partial_tag_follows_an_empty_block() -> None:
+    chunks = [_make_chunk(content="<think></think><", role="assistant"), _make_chunk(content="b>", role=None)]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    assert result[0].choices[0].delta.role == "assistant"
+    assert _accumulate(result) == ("<b>", "")
 
 
 @pytest.mark.asyncio

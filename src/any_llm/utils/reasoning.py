@@ -54,8 +54,8 @@ class _ChoiceState(Generic[T]):
     last_chunk: T | None = None
     last_chunk_was_yielded: bool = False
 
-    def split(self, content: str) -> tuple[str, str]:
-        """Add content and return the visible text and reasoning that are now complete."""
+    def split(self, content: str) -> tuple[list[str], list[str]]:
+        """Add content and return the visible text and the reasoning, possibly empty, that are now complete."""
         self.buffer += content
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -85,7 +85,7 @@ class _ChoiceState(Generic[T]):
             self.buffer = self.buffer[complete_len:]
             break
 
-        return "".join(content_parts), "".join(reasoning_parts)
+        return [part for part in content_parts if part], reasoning_parts
 
     def take_pending(self) -> tuple[str, str]:
         """Return the unfinished text as (content, reasoning) and clear it."""
@@ -154,17 +154,17 @@ async def process_streaming_reasoning_chunks(
                 continue
 
             state = states.setdefault(get_choice_index(original_chunk), _ChoiceState())
-            visible, reasoning = state.split(content)
+            content_parts, reasoning_parts = state.split(content)
             if is_terminal(original_chunk):
                 pending_content, pending_reasoning = state.take_pending()
-                visible += pending_content
-                reasoning += pending_reasoning
+                content_parts.append(pending_content)
+                reasoning_parts.append(pending_reasoning)
 
             state.last_chunk = original_chunk
-            # A chunk that ends inside a split tag waits, so its text goes out once with its metadata.
-            state.last_chunk_was_yielded = bool(visible or reasoning or not state.buffer)
+            # A chunk with nothing but a partial tag waits, so that text goes out with its metadata.
+            state.last_chunk_was_yielded = bool(content_parts or reasoning_parts or not state.buffer)
             if state.last_chunk_was_yielded:
-                yield with_text(original_chunk, visible, reasoning)
+                yield with_text(original_chunk, "".join(content_parts), "".join(reasoning_parts))
     finally:
         await aclose_quietly(chunks)
 
