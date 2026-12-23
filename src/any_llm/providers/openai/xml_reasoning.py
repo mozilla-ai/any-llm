@@ -40,6 +40,11 @@ def is_terminal_chunk(chunk: ChatCompletionChunk) -> bool:
     return bool(chunk.choices and chunk.choices[0].finish_reason)
 
 
+def get_chunk_choice_index(chunk: ChatCompletionChunk) -> int:
+    """Return the index of the choice a chunk belongs to."""
+    return chunk.choices[0].index if chunk.choices else 0
+
+
 def clear_chunk_stream_metadata(chunk: ChatCompletionChunk) -> ChatCompletionChunk:
     """Remove metadata that must not be repeated on a synthetic flush chunk."""
     if not chunk.choices:
@@ -90,6 +95,7 @@ class _XMLReasoningStream(AsyncIterator[ChatCompletionChunk]):
             set_reasoning=set_chunk_reasoning,
             is_terminal=is_terminal_chunk,
             clear_stream_metadata=clear_chunk_stream_metadata,
+            get_choice_index=get_chunk_choice_index,
         )
         self._started = False
         self._closed = False

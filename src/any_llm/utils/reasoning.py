@@ -1,6 +1,7 @@
 import re
 from collections.abc import AsyncIterator, Callable, Collection
-from typing import Any, Literal, TypeVar
+from dataclasses import dataclass
+from typing import Any, Generic, Literal, TypeVar
 
 from any_llm.constants import REASONING_FIELD_NAMES
 from any_llm.utils.aio import aclose_quietly
@@ -43,6 +44,57 @@ def partial_reasoning_tag_suffix_len(text: str, *, tag_kind: Literal["opening", 
     return longest
 
 
+@dataclass
+class _ChoiceState(Generic[T]):
+    """Text of one choice that is still waiting for a closing tag or the rest of a split tag."""
+
+    buffer: str = ""
+    reasoning_buffer: str = ""
+    current_tag: str | None = None
+    last_chunk: T | None = None
+    last_chunk_was_yielded: bool = False
+
+    def split(self, content: str) -> tuple[str, str]:
+        """Add content and return the visible text and reasoning that are now complete."""
+        self.buffer += content
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+
+        while self.buffer:
+            if self.current_tag is None:
+                tag_info = find_reasoning_tag(self.buffer, opening=True)
+                if tag_info:
+                    tag_start, tag_name = tag_info
+                    content_parts.append(self.buffer[:tag_start])
+                    self.buffer = self.buffer[tag_start + len(f"<{tag_name}>") :]
+                    self.current_tag = tag_name
+                    continue
+                complete_len = len(self.buffer) - partial_reasoning_tag_suffix_len(self.buffer, tag_kind="opening")
+                content_parts.append(self.buffer[:complete_len])
+            else:
+                tag_close = f"</{self.current_tag}>"
+                tag_end = self.buffer.find(tag_close)
+                if tag_end != -1:
+                    reasoning_parts.append(self.reasoning_buffer + self.buffer[:tag_end])
+                    self.reasoning_buffer = ""
+                    self.buffer = self.buffer[tag_end + len(tag_close) :]
+                    self.current_tag = None
+                    continue
+                complete_len = len(self.buffer) - partial_reasoning_tag_suffix_len(self.buffer, tag_kind="closing")
+                self.reasoning_buffer += self.buffer[:complete_len]
+            self.buffer = self.buffer[complete_len:]
+            break
+
+        return "".join(content_parts), "".join(reasoning_parts)
+
+    def take_pending(self) -> tuple[str, str]:
+        """Return the unfinished text as (content, reasoning) and clear it."""
+        pending = self.reasoning_buffer + self.buffer
+        self.reasoning_buffer = ""
+        self.buffer = ""
+        return (pending, "") if self.current_tag is None else ("", pending)
+
+
 async def process_streaming_reasoning_chunks(
     chunks: AsyncIterator[T],
     get_content: Callable[[T], str | None],
@@ -50,11 +102,14 @@ async def process_streaming_reasoning_chunks(
     set_reasoning: Callable[[T, str], T],
     is_terminal: Callable[[T], bool],
     clear_stream_metadata: Callable[[T], T],
+    get_choice_index: Callable[[T], int],
 ) -> AsyncIterator[T]:
     """Process streaming chunks to extract reasoning from XML tags.
 
     This async generator handles buffering across chunks to properly detect
-    and extract reasoning tags that may be split across multiple chunks.
+    and extract reasoning tags that may be split across multiple chunks. Each
+    choice is parsed on its own, and its pending text is emitted with its finish
+    reason, so no later chunk has to be held back.
 
     Args:
         chunks: Async iterator of chunks to process
@@ -63,141 +118,60 @@ async def process_streaming_reasoning_chunks(
         set_reasoning: Callable that sets reasoning on a chunk copy (chunk, reasoning) -> chunk
         is_terminal: Callable that reports whether a chunk carries a finish reason
         clear_stream_metadata: Callable that removes metadata from a synthetic flush chunk
+        get_choice_index: Callable that returns the index of the choice a chunk belongs to
 
     Yields:
         Processed chunks with reasoning extracted and separated from content
 
     """
-    buffer = ""
-    current_tag = None
-    reasoning_buffer = ""
-    last_chunk: T | None = None
-    terminal_chunk: T | None = None
-    terminal_content_parts: list[str] = []
-    terminal_reasoning_parts: list[str] = []
-    held_chunks: list[T] = []
-    last_chunk_was_yielded = False
+    states: dict[int, _ChoiceState[T]] = {}
 
-    def flush() -> list[T]:
-        """Return the buffered text and held chunks in stream order, and reset them."""
-        nonlocal buffer, reasoning_buffer, terminal_chunk
-        flushed: list[T] = []
-        if terminal_chunk is not None:
-            final_chunk = terminal_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
-            final_content = "".join(terminal_content_parts)
-            final_reasoning = "".join(terminal_reasoning_parts)
-            if current_tag is None:
-                final_content += buffer
-            else:
-                final_reasoning += reasoning_buffer + buffer
-            final_chunk = set_content(
-                final_chunk,
-                final_content or None,
-            )
-            if final_reasoning:
-                final_chunk = set_reasoning(final_chunk, final_reasoning)
-            flushed.append(final_chunk)
-        elif last_chunk is not None and (buffer or reasoning_buffer):
-            final_chunk = last_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
-            if last_chunk_was_yielded:
-                final_chunk = clear_stream_metadata(final_chunk)
-            if current_tag is None:
-                final_chunk = set_content(final_chunk, buffer)
-            else:
-                final_chunk = set_content(final_chunk, None)
-                final_chunk = set_reasoning(final_chunk, reasoning_buffer + buffer)
-            flushed.append(final_chunk)
+    def with_text(chunk: T, content: str, reasoning: str) -> T:
+        copy = chunk.model_copy(deep=True)  # type: ignore[attr-defined]
+        copy = set_content(copy, content or None)
+        return set_reasoning(copy, reasoning) if reasoning else copy
 
-        flushed.extend(held_chunks)
-        buffer = ""
-        reasoning_buffer = ""
-        terminal_chunk = None
-        terminal_content_parts.clear()
-        terminal_reasoning_parts.clear()
-        held_chunks.clear()
-        return flushed
+    def flush(state: _ChoiceState[T]) -> T | None:
+        content, reasoning = state.take_pending()
+        if state.last_chunk is None or not (content or reasoning):
+            return None
+        chunk = state.last_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
+        if state.last_chunk_was_yielded:
+            chunk = clear_stream_metadata(chunk)
+        return with_text(chunk, content, reasoning)
 
     try:
         async for original_chunk in chunks:
             content = get_content(original_chunk)
 
             if not content:
-                # Flushing here, not at the end, keeps the order without delaying this chunk: a source
-                # error would lose it, and another choice may still be streaming.
-                if terminal_chunk is not None or held_chunks:
-                    for chunk in flush():
-                        yield chunk
-                if is_terminal(original_chunk) and (buffer or reasoning_buffer):
-                    held_chunks.append(original_chunk)
-                else:
-                    yield original_chunk
+                if is_terminal(original_chunk):
+                    state = states.get(get_choice_index(original_chunk))
+                    flushed = flush(state) if state is not None else None
+                    if flushed is not None:
+                        yield flushed
+                yield original_chunk
                 continue
 
-            last_chunk = original_chunk
-            last_chunk_was_yielded = False
-            buffer += content
-            content_parts = []
-            reasoning_parts = []
+            state = states.setdefault(get_choice_index(original_chunk), _ChoiceState())
+            visible, reasoning = state.split(content)
+            if is_terminal(original_chunk):
+                pending_content, pending_reasoning = state.take_pending()
+                visible += pending_content
+                reasoning += pending_reasoning
 
-            while buffer:
-                if current_tag is None:
-                    tag_info = find_reasoning_tag(buffer, opening=True)
-                    if tag_info:
-                        tag_start, tag_name = tag_info
-                        if tag_start > 0:
-                            content_parts.append(buffer[:tag_start])
-                        tag_full = f"<{tag_name}>"
-                        buffer = buffer[tag_start + len(tag_full) :]
-                        current_tag = tag_name
-                    else:
-                        partial_len = partial_reasoning_tag_suffix_len(buffer, tag_kind="opening")
-                        if partial_len:
-                            if partial_len < len(buffer):
-                                content_parts.append(buffer[:-partial_len])
-                            buffer = buffer[len(buffer) - partial_len :]
-                            break
-                        content_parts.append(buffer)
-                        buffer = ""
-                else:
-                    tag_close = f"</{current_tag}>"
-                    tag_end = buffer.find(tag_close)
-                    if tag_end != -1:
-                        reasoning_parts.append(reasoning_buffer + buffer[:tag_end])
-                        reasoning_buffer = ""
-                        buffer = buffer[tag_end + len(tag_close) :]
-                        current_tag = None
-                    else:
-                        partial_len = partial_reasoning_tag_suffix_len(buffer, tag_kind="closing")
-                        if partial_len:
-                            reasoning_buffer += buffer[: len(buffer) - partial_len]
-                            buffer = buffer[len(buffer) - partial_len :]
-                            break
-                        reasoning_buffer += buffer
-                        buffer = ""
-
-            if is_terminal(original_chunk) and (buffer or reasoning_buffer):
-                terminal_chunk = original_chunk
-                terminal_content_parts.extend(content_parts)
-                terminal_reasoning_parts.extend(reasoning_parts)
-                continue
-
-            if content_parts or reasoning_parts:
-                modified_chunk = original_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
-                modified_chunk = set_content(modified_chunk, "".join(content_parts) if content_parts else None)
-                if reasoning_parts:
-                    modified_chunk = set_reasoning(modified_chunk, "".join(reasoning_parts))
-                yield modified_chunk
-                last_chunk_was_yielded = True
-            elif not buffer:
-                modified_chunk = original_chunk.model_copy(deep=True)  # type: ignore[attr-defined]
-                modified_chunk = set_content(modified_chunk, None)
-                yield modified_chunk
-                last_chunk_was_yielded = True
+            state.last_chunk = original_chunk
+            # A chunk that ends inside a split tag waits, so its text goes out once with its metadata.
+            state.last_chunk_was_yielded = bool(visible or reasoning or not state.buffer)
+            if state.last_chunk_was_yielded:
+                yield with_text(original_chunk, visible, reasoning)
     finally:
         await aclose_quietly(chunks)
 
-    for chunk in flush():
-        yield chunk
+    for state in states.values():
+        flushed = flush(state)
+        if flushed is not None:
+            yield flushed
 
 
 def _without_extra_content(container: dict[str, Any], keep_namespaces: Collection[str]) -> dict[str, Any]:

@@ -430,6 +430,27 @@ async def test_wrap_chunks_does_not_delay_another_choice_after_a_terminal_chunk(
 
 
 @pytest.mark.asyncio
+async def test_wrap_chunks_parses_interleaved_choices_separately() -> None:
+    """A tag split across chunks survives another choice finishing in between."""
+    chunks = [
+        _make_chunk(content="<think>one</thi", chunk_id="b1"),
+        _make_chunk(content="<think>zero", finish_reason="length", chunk_id="a1"),
+        _make_chunk(content=None, role=None, extra_content={"marker": "meta"}, chunk_id="b2"),
+        _make_chunk(content="nk>answer", finish_reason="stop", chunk_id="b3"),
+    ]
+    for chunk in chunks:
+        chunk.choices[0].index = 1 if chunk.id.startswith("b") else 0
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    first = [chunk for chunk in result if chunk.choices[0].index == 0]
+    second = [chunk for chunk in result if chunk.choices[0].index == 1]
+    assert _accumulate(first) == ("", "zero")
+    assert [chunk.choices[0].finish_reason for chunk in first] == ["length"]
+    assert _accumulate(second) == ("answer", "one")
+    assert second[-1].choices[0].finish_reason == "stop"
+
+
+@pytest.mark.asyncio
 async def test_wrap_chunks_preserves_terminal_metadata_after_partial_tag() -> None:
     """A terminal chunk completing an earlier partial tag keeps its finish reason."""
     chunks = [
