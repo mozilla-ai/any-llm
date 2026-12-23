@@ -42,7 +42,8 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
     if params.top_p is not None:
         result_kwargs["top_p"] = params.top_p
     if params.stop:
-        result_kwargs["stop"] = params.stop
+        # TGI reads stop as a list of strings and rejects a bare string.
+        result_kwargs["stop"] = [params.stop] if isinstance(params.stop, str) else params.stop
 
     if params.tools:
         result_kwargs["tools"] = params.tools
