@@ -787,11 +787,8 @@ def test_sync_bridge_source_cancellation_behavior(on_demand: bool, cancel_at_ope
     thread.start()
     assert finished.wait(2), "Sync consumer hung after source cancellation"
     thread.join()
-    if on_demand:
-        assert len(errors) == 1
-        assert isinstance(errors[0], asyncio.CancelledError)
-    else:
-        assert errors == []
+    assert len(errors) == 1
+    assert isinstance(errors[0], asyncio.CancelledError)
     assert cleaned.is_set() is not cancel_at_open
 
 
