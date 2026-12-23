@@ -442,10 +442,10 @@ async def test_wrap_chunks_keeps_the_role_when_a_partial_tag_follows_an_empty_bl
 async def test_wrap_chunks_parses_interleaved_choices_separately() -> None:
     """A tag split across chunks survives another choice finishing in between."""
     chunks = [
-        _make_chunk(content="<think>one</thi", chunk_id="b1"),
+        _make_chunk(content="<think>one</thin", chunk_id="b1"),
         _make_chunk(content="<think>zero", finish_reason="length", chunk_id="a1"),
         _make_chunk(content=None, role=None, extra_content={"marker": "meta"}, chunk_id="b2"),
-        _make_chunk(content="nk>answer", finish_reason="stop", chunk_id="b3"),
+        _make_chunk(content="k>answer", finish_reason="stop", chunk_id="b3"),
     ]
     for chunk in chunks:
         chunk.choices[0].index = 1 if chunk.id.startswith("b") else 0
