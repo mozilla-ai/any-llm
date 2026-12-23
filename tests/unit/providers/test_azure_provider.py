@@ -5,13 +5,14 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from azure.ai.inference.models import JsonSchemaFormat, ModelInfo, StreamingChatCompletionsUpdate
+from azure.ai.inference.models import ChatCompletions, JsonSchemaFormat, ModelInfo, StreamingChatCompletionsUpdate
 from azure.core.exceptions import HttpResponseError
 
 from any_llm.exceptions import MissingApiKeyError, ProviderError
 from any_llm.providers.azure.azure import _BLOCKED_REDIRECT_HEADERS, AzureProvider
 from any_llm.providers.azure.utils import (
     _convert_model_info_to_list,
+    _convert_response,
     _convert_response_format,
     _create_openai_chunk_from_azure_chunk,
     _ToolCallIndexer,
@@ -558,3 +559,53 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
 )
 async def test_stream_ends_normally(chunks: list[StreamingChatCompletionsUpdate]) -> None:
     assert len([chunk async for chunk in _azure_completion_stream(chunks)]) == len(chunks)
+
+
+_USAGE_WITH_DETAILS = {
+    "prompt_tokens": 10,
+    "completion_tokens": 5,
+    "total_tokens": 15,
+    "prompt_tokens_details": {"cached_tokens": 4},
+    "completion_tokens_details": {"reasoning_tokens": 2},
+}
+
+
+def test_convert_response_keeps_cached_and_reasoning_tokens() -> None:
+    response = ChatCompletions(
+        {
+            "id": "chatcmpl-1",
+            "created": 1,
+            "model": "gpt-4.1-nano",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            "usage": _USAGE_WITH_DETAILS,
+        }
+    )
+
+    usage = _convert_response(response).usage
+
+    assert usage is not None
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 4
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 2
+
+
+def test_stream_chunk_keeps_cached_and_reasoning_tokens() -> None:
+    chunk = StreamingChatCompletionsUpdate(
+        {
+            "id": "chatcmpl-1",
+            "created": 1,
+            "model": "gpt-4.1-nano",
+            "object": "chat.completion.chunk",
+            "choices": [],
+            "usage": _USAGE_WITH_DETAILS,
+        }
+    )
+
+    usage = _create_openai_chunk_from_azure_chunk(chunk).usage
+
+    assert usage is not None
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 4
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 2

@@ -43,6 +43,33 @@ async def test_stop_is_sent_as_a_list(stop: str | list[str], expected: list[str]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("max_tokens", "max_completion_tokens", "expected"),
+    [(None, 77, 77), (33, 77, 77), (33, None, 33)],
+)
+async def test_output_token_limit_is_sent_as_max_tokens(
+    max_tokens: int | None, max_completion_tokens: int | None, expected: int
+) -> None:
+    """`chat.create` has no `max_completion_tokens` argument, so the OpenAI name is sent as `max_tokens`."""
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+        await provider._acompletion(
+            CompletionParams(
+                model_id="model",
+                messages=[{"role": "user", "content": "Hello"}],
+                max_tokens=max_tokens,
+                max_completion_tokens=max_completion_tokens,
+            )
+        )
+
+    call_kwargs = mock_xai.return_value.chat.create.call_args.kwargs
+    assert call_kwargs["max_tokens"] == expected
+    assert "max_completion_tokens" not in call_kwargs
+
+
+@pytest.mark.asyncio
 async def test_response_function_call_id_is_preserved() -> None:
     from any_llm.providers.xai.xai import XaiProvider
 
