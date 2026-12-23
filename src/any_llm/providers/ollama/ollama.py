@@ -315,6 +315,13 @@ class OllamaProvider(AnyLLM):
         tool_names_by_call_id: dict[str, str] = {}
         cleaned_messages = []
         for input_message in params.messages:
+            if input_message["role"] in {"system", "assistant"} and isinstance(input_message.get("content"), list):
+                text_content, images = self._extract_images_from_message(input_message)
+                if images:
+                    msg = "Ollama only supports text content parts in system and assistant messages."
+                    raise InvalidRequestError(msg, provider_name=self.PROVIDER_NAME)
+                input_message = {**input_message, "content": text_content}
+
             if input_message["role"] == "tool":
                 # OpenAI also allows a tool result as a list of content parts, while Ollama
                 # takes a plain string, so flatten it the same way user turns are.
