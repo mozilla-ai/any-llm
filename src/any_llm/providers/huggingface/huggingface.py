@@ -19,12 +19,12 @@ from any_llm.types.completion import (
     ChatCompletionMessage,
     Choice,
     CompletionParams,
-    CompletionUsage,
     CreateEmbeddingResponse,
     Reasoning,
 )
 from any_llm.types.model import Model
 from any_llm.utils.structured_output import build_responses_text_format, is_structured_output_type
+from any_llm.utils.usage import completion_usage_from_dict
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -241,14 +241,8 @@ class HuggingfaceProvider(AnyLLM):
             )
             choices_out.append(Choice(index=i, finish_reason=ch.get("finish_reason"), message=message))
 
-        usage = None
-        if data.get("usage"):
-            u = data["usage"]
-            usage = CompletionUsage(
-                prompt_tokens=u.get("prompt_tokens", 0),
-                completion_tokens=u.get("completion_tokens", 0),
-                total_tokens=u.get("total_tokens", 0),
-            )
+        # data["usage"] holds only the declared counts; the details survive on the attribute.
+        usage = completion_usage_from_dict(response.usage) if response.usage else None
 
         return ChatCompletion(
             id=data.get("id", ""),

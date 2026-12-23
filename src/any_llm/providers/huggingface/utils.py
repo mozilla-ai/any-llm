@@ -15,12 +15,12 @@ from any_llm.types.completion import (
     ChoiceDeltaToolCallFunction,
     ChunkChoice,
     CompletionParams,
-    CompletionUsage,
     Reasoning,
 )
 from any_llm.types.model import Model
 from any_llm.utils.reasoning import normalize_reasoning_from_provider_fields_and_xml_tags
 from any_llm.utils.token_limit import resolve_output_token_limit
+from any_llm.utils.usage import completion_usage_from_dict
 
 
 def _create_openai_chunk_from_huggingface_chunk(
@@ -102,18 +102,7 @@ def _create_openai_chunk_from_huggingface_chunk(
         )
         choices.append(choice)
 
-    usage = None
-    hf_usage = chunk.usage
-    if hf_usage:
-        prompt_tokens = hf_usage.prompt_tokens
-        completion_tokens = hf_usage.completion_tokens
-        total_tokens = hf_usage.total_tokens
-
-        usage = CompletionUsage(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-        )
+    usage = completion_usage_from_dict(chunk.usage) if chunk.usage else None
 
     return ChatCompletionChunk(
         id=chunk_id,
