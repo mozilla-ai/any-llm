@@ -62,7 +62,11 @@ async def test_huggingface_with_max_tokens() -> None:
 
 
 async def _chat_completion_kwargs(
-    stream: bool, *, max_tokens: int | None = None, max_completion_tokens: int | None = None
+    stream: bool,
+    *,
+    max_tokens: int | None = None,
+    max_completion_tokens: int | None = None,
+    stop: str | list[str] | None = None,
 ) -> dict[str, Any]:
     async def empty_stream() -> AsyncGenerator[Any]:
         return
@@ -80,12 +84,22 @@ async def _chat_completion_kwargs(
                 stream=stream,
                 max_tokens=max_tokens,
                 max_completion_tokens=max_completion_tokens,
+                stop=stop,
             )
         )
         if stream:
             async for _ in result:  # type: ignore[union-attr]
                 pass
     return dict(chat_completion.call_args.kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(("stop", "expected"), [("END", ["END"]), (["END", "STOP"], ["END", "STOP"])])
+async def test_huggingface_stop_is_sent_as_a_list(stream: bool, stop: str | list[str], expected: list[str]) -> None:
+    call_kwargs = await _chat_completion_kwargs(stream, stop=stop)
+
+    assert call_kwargs["stop"] == expected
 
 
 @pytest.mark.asyncio

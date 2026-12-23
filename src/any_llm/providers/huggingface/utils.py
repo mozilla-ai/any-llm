@@ -147,6 +147,10 @@ def _convert_params(params: CompletionParams, **kwargs: dict[str, Any]) -> dict[
         )
     )
 
+    # `AsyncInferenceClient.chat_completion` types stop as a list, which is what TGI accepts.
+    if isinstance(result_kwargs.get("stop"), str):
+        result_kwargs["stop"] = [result_kwargs["stop"]]
+
     # `AsyncInferenceClient.chat_completion` only knows `max_tokens`, so the OpenAI name is mapped onto it.
     if (limit := resolve_output_token_limit(params)) is not None:
         result_kwargs["max_tokens"] = limit
