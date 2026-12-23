@@ -217,6 +217,16 @@ def _reasoning_text(item: Any) -> str:
     return "\n\n".join(text for text in parts if text)
 
 
+def _incomplete_stop_reason(response: Any, current: StopReason | None) -> StopReason:
+    """Resolve the Anthropic stop_reason for an incomplete Responses API turn."""
+    reason = _item_attr(_item_attr(response, "incomplete_details"), "reason")
+    if current == "refusal" or reason == "content_filter":
+        return "refusal"
+    if reason in (None, "max_output_tokens") or current in (None, "end_turn"):
+        return "max_tokens"
+    return current
+
+
 def response_to_message_response(response: Any) -> MessageResponse:
     """Convert a Responses API result to an Anthropic MessageResponse."""
     content_blocks: list[MessageContentBlock] = []
@@ -255,8 +265,8 @@ def response_to_message_response(response: Any) -> MessageResponse:
         content_blocks.append(TextBlock(type="text", text=""))
 
     status = _item_attr(response, "status")
-    if status == "incomplete" and stop_reason == "end_turn":
-        stop_reason = "max_tokens"
+    if status == "incomplete":
+        stop_reason = _incomplete_stop_reason(response, stop_reason)
 
     usage = MessageUsage(input_tokens=0, output_tokens=0)
     raw_usage = _item_attr(response, "usage")
@@ -498,8 +508,8 @@ def response_stream_event_to_message_events(
                 state.cache_creation_input_tokens,
                 state.output_tokens,
             ) = _usage_counts(raw_usage)
-        if etype == "response.incomplete" and state.stop_reason is None:
-            state.stop_reason = "max_tokens"
+        if etype == "response.incomplete":
+            state.stop_reason = _incomplete_stop_reason(response, state.stop_reason)
         for index in sorted(state.open_indexes):
             events.append(ContentBlockStopEvent(type="content_block_stop", index=index))
         state.open_indexes.clear()
