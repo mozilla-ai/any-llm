@@ -357,14 +357,19 @@ def _create_openai_chunk_from_anthropic_chunk(
     chunk: RawMessageStreamEvent | MessageStreamEvent,
     model_id: str,
     open_blocks: dict[int, _StreamBlockState] | None = None,
+    *,
+    chunk_id: str | None = None,
 ) -> ChatCompletionChunk:
     """Convert Anthropic streaming chunk to OpenAI ChatCompletionChunk format.
 
     ``open_blocks`` must be shared by every chunk of one stream: a delta or stop event only
     carries the index of its block, so the block's type comes from its start event.
+    ``chunk_id`` is the id of the whole stream: OpenAI clients group the chunks of one
+    completion by ``id``, so every chunk must reuse it. A direct conversion without one
+    keeps its own generated id.
     """
     chunk_dict = {
-        "id": f"chatcmpl-{hash(str(chunk))}",
+        "id": chunk_id or f"chatcmpl-{hash(str(chunk))}",
         "object": "chat.completion.chunk",
         "created": 0,
         "model": model_id,

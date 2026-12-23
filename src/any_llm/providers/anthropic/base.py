@@ -282,7 +282,9 @@ class BaseAnthropicProvider(AnyLLM, ABC):
         """Convert Anthropic streaming chunk to OpenAI ChatCompletionChunk format."""
         model_id = kwargs.get("model_id", "unknown")
         open_blocks: dict[int, _StreamBlockState] | None = kwargs.get("open_blocks")
-        return _create_openai_chunk_from_anthropic_chunk(response, model_id, open_blocks)
+        return _create_openai_chunk_from_anthropic_chunk(
+            response, model_id, open_blocks, chunk_id=kwargs.get("chunk_id")
+        )
 
     @staticmethod
     @override
@@ -313,14 +315,18 @@ class BaseAnthropicProvider(AnyLLM, ABC):
         """
         received_message_stop = False
         open_blocks: dict[int, _StreamBlockState] = {}
+        stream_id: str | None = None
         async with self.client.messages.stream(**kwargs) as anthropic_stream:
             async for event in anthropic_stream:
+                if event.type == "message_start":
+                    stream_id = event.message.id
                 if event.type == "message_stop":
                     received_message_stop = True
                 yield self._convert_completion_chunk_response(
                     event,
                     model_id=kwargs.get("model", "unknown"),
                     open_blocks=open_blocks,
+                    chunk_id=stream_id,
                 )
 
         if not received_message_stop:

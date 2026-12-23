@@ -3138,6 +3138,43 @@ async def test_streaming_completion_accepts_stream_that_sends_message_stop() -> 
 
 
 @pytest.mark.asyncio
+async def test_streamed_chunks_share_the_message_id() -> None:
+    """OpenAI clients group a stream by id, so every chunk carries the id from message_start."""
+    body = _sse(
+        *_text_stream_events("A traditional"),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        _message_delta_event(),
+        _message_stop_event(),
+    )
+    provider = _streaming_provider(body)
+    try:
+        stream = await provider.acompletion(
+            model="model-id",
+            messages=[{"role": "user", "content": "Hello"}],
+            stream=True,
+            max_tokens=16,
+        )
+        assert isinstance(stream, AsyncIterator)
+        chunks = [chunk async for chunk in stream]
+    finally:
+        await provider.client.close()
+
+    assert len(chunks) > 1
+    assert {chunk.id for chunk in chunks} == {_ANTHROPIC_STREAM_MESSAGE["id"]}
+
+
+def test_stream_chunk_converted_without_a_stream_id_gets_its_own_id() -> None:
+    stop = _create_openai_chunk_from_anthropic_chunk(MessageStopEvent(type="message_stop"), "claude-sonnet-4-5")
+    block_stop = _create_openai_chunk_from_anthropic_chunk(
+        ContentBlockStopEvent(type="content_block_stop", index=0), "claude-sonnet-4-5"
+    )
+
+    assert stop.id.startswith("chatcmpl-")
+    assert block_stop.id.startswith("chatcmpl-")
+    assert stop.id != block_stop.id
+
+
+@pytest.mark.asyncio
 async def test_streaming_completion_propagates_a_dropped_connection() -> None:
     """A transport failure is not reported as a missing message_stop."""
     provider = _streaming_provider(b"", stream=_ResettingByteStream(_sse(*_text_stream_events("A traditional"))))
