@@ -12,6 +12,7 @@ from typing_extensions import override
 from any_llm.any_llm import AnyLLM
 from any_llm.utils.streaming import raise_on_incomplete_stream
 from any_llm.utils.structured_output import get_json_schema
+from any_llm.utils.token_limit import resolve_output_token_limit
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -93,8 +94,13 @@ class XaiProvider(AnyLLM):
                 "response_format",
                 "tools",
                 "tool_choice",
+                "max_tokens",
+                "max_completion_tokens",
             },
         )
+        # `chat.create` only knows `max_tokens`, so the OpenAI name is mapped onto it.
+        if (limit := resolve_output_token_limit(params)) is not None:
+            converted_params["max_tokens"] = limit
         if converted_params.get("reasoning_effort") in ("auto", "none"):
             converted_params.pop("reasoning_effort")
         # The SDK takes `stop` as a sequence of strings, so a bare string would become one stop per character.
