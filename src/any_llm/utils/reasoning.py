@@ -83,7 +83,11 @@ async def process_streaming_reasoning_chunks(
             content = get_content(original_chunk)
 
             if not content:
-                if (is_terminal(original_chunk) and (buffer or reasoning_buffer)) or terminal_chunk is not None:
+                if (
+                    (is_terminal(original_chunk) and (buffer or reasoning_buffer))
+                    or terminal_chunk is not None
+                    or held_chunks
+                ):
                     held_chunks.append(original_chunk)
                 else:
                     yield original_chunk

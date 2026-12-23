@@ -374,6 +374,22 @@ async def test_wrap_chunks_keeps_trailing_empty_choices_usage_after_terminal_chu
 
 
 @pytest.mark.asyncio
+async def test_wrap_chunks_keeps_trailing_metadata_after_held_empty_terminal_chunk() -> None:
+    """A metadata-only chunk after a held empty terminal chunk stays after it."""
+    chunks = [
+        _make_chunk(content="<think>r", chunk_id="reasoning"),
+        _make_chunk(content=None, role=None, finish_reason="length", chunk_id="terminal"),
+        _make_chunk(content=None, role=None, extra_content={"marker": "usage"}, chunk_id="usage"),
+    ]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    assert [chunk.id for chunk in result] == ["reasoning", "reasoning", "terminal", "usage"]
+    assert result[2].choices[0].finish_reason == "length"
+    assert result[3].choices[0].delta.extra_content == {"marker": "usage"}
+    assert _accumulate(result) == ("", "r")
+
+
+@pytest.mark.asyncio
 async def test_wrap_chunks_preserves_terminal_metadata_after_partial_tag() -> None:
     """A terminal chunk completing an earlier partial tag keeps its finish reason."""
     chunks = [
