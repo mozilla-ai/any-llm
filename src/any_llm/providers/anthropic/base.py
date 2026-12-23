@@ -14,6 +14,7 @@ from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import BatchNotCompleteError, InvalidRequestError, ProviderError
 from any_llm.logging import logger
 from any_llm.types.batch import Batch, BatchRequestCounts, BatchResult, BatchResultError, BatchResultItem
+from any_llm.types.completion import CompletionParams
 from any_llm.types.messages import (
     ContentBlockDeltaEvent,
     ContentBlockStartEvent,
@@ -36,6 +37,8 @@ try:
         _convert_models_list,
         _convert_params,
         _convert_response,
+        _convert_tool_choice,
+        _convert_tool_spec,
         _create_openai_chunk_from_anthropic_chunk,
         _StreamBlockState,
     )
@@ -53,7 +56,7 @@ if TYPE_CHECKING:
     from anthropic.types.model_info import ModelInfo as AnthropicModelInfo
     from anthropic.types.parsed_message import ParsedMessage
 
-    from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CreateEmbeddingResponse
+    from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CreateEmbeddingResponse
     from any_llm.types.model import Model
 
 
@@ -489,6 +492,24 @@ class BaseAnthropicProvider(AnyLLM, ABC):
                 params["top_p"] = body["top_p"]
             if "system" in body:
                 params["system"] = body["system"]
+            if "thinking" in body:
+                params["thinking"] = body["thinking"]
+            if body.get("tools"):
+                params["tools"] = _convert_tool_spec(body["tools"], provider_name=self.PROVIDER_NAME)
+
+            tool_choice = body.get("tool_choice")
+            parallel_tool_calls = body.get("parallel_tool_calls")
+            if isinstance(tool_choice, dict) and tool_choice.get("type") not in ("function", "custom"):
+                # Already in Anthropic's format.
+                params["tool_choice"] = tool_choice
+            elif tool_choice is not None or parallel_tool_calls is not None:
+                params["tool_choice"] = _convert_tool_choice(
+                    CompletionParams.model_construct(tool_choice=tool_choice, parallel_tool_calls=parallel_tool_calls)
+                )
+
+            stop = body.get("stop_sequences", body.get("stop"))
+            if stop is not None:
+                params["stop_sequences"] = [stop] if isinstance(stop, str) else stop
             requests.append(
                 {
                     "custom_id": entry["custom_id"],
