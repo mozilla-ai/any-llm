@@ -402,6 +402,9 @@ def response_stream_event_to_message_events(
     if etype == "response.output_item.added":
         item = _item_attr(event, "item")
         item_type = _item_attr(item, "type")
+        # Avoid allocating a block index or open entry for items that emit no content_block_start.
+        if item_type not in ("reasoning", "message", "function_call"):
+            return events
         item_id = _item_attr(item, "id") or f"item-{state.next_index}"
         index = state.next_index
         state.next_index += 1
