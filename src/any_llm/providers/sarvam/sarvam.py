@@ -9,6 +9,7 @@ from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import ProviderError
 from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.reasoning import strip_extra_content
+from any_llm.utils.redirects import strip_headers_on_redirect
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 
 MISSING_PACKAGES_ERROR = None
@@ -164,7 +165,11 @@ class SarvamProvider(AnyLLM):
                 creative=SarvamAIEnvironment.PRODUCTION.creative,
                 production=SarvamAIEnvironment.PRODUCTION.production,
             )
+        # A 307 or 308 can replay the prompt even if the key is stripped.
+        kwargs.setdefault("follow_redirects", False)
         self.client = AsyncSarvamAI(api_subscription_key=api_key, environment=environment, **kwargs)
+        # The SDK ignores follow_redirects when the caller supplies an HTTP client.
+        strip_headers_on_redirect(self.client._client_wrapper.httpx_client.httpx_client, "api-subscription-key")
 
     async def _stream_completion_async(self, stream: AsyncIterator[Any]) -> AsyncIterator[ChatCompletionChunk]:
         # A choice that started must get a finish_reason. One that has it stays finished, even if a
