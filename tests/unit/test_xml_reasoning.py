@@ -439,6 +439,22 @@ async def test_wrap_chunks_keeps_the_role_when_a_partial_tag_follows_an_empty_bl
 
 
 @pytest.mark.asyncio
+async def test_wrap_chunks_does_not_repeat_a_sibling_choice_on_flush() -> None:
+    both = _make_chunk(content="prefix <th")
+    sibling = _make_chunk(content="X").choices[0]
+    sibling.index = 1
+    both.choices.append(sibling)
+    chunks = [both, _make_chunk(content=None, role=None, finish_reason="stop")]
+    result = await _collect_chunks(wrap_chunks_with_xml_reasoning(_async_iter_chunks(chunks)))
+
+    text = {0: "", 1: ""}
+    for chunk in result:
+        for choice in chunk.choices:
+            text[choice.index] += choice.delta.content or ""
+    assert text == {0: "prefix <th", 1: "X"}
+
+
+@pytest.mark.asyncio
 async def test_wrap_chunks_parses_interleaved_choices_separately() -> None:
     """A tag split across chunks survives another choice finishing in between."""
     chunks = [

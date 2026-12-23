@@ -50,6 +50,8 @@ def clear_chunk_stream_metadata(chunk: ChatCompletionChunk) -> ChatCompletionChu
     if not chunk.choices:
         return chunk
 
+    # The other choices' deltas already went out with the original chunk.
+    chunk.choices = chunk.choices[:1]
     choice = chunk.choices[0]
     choice.finish_reason = None
     choice.logprobs = None
