@@ -1,4 +1,5 @@
 import dataclasses
+import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import contextmanager
 from typing import Any
@@ -261,9 +262,9 @@ def test_convert_completion_params_drops_stream_options() -> None:
 @pytest.mark.parametrize(
     ("max_tokens", "max_completion_tokens", "expected"),
     [
-        (None, 77, {"model_extras": {"max_completion_tokens": 77}}),
-        (33, 77, {"model_extras": {"max_completion_tokens": 77}}),
-        (33, 0, {"model_extras": {"max_completion_tokens": 0}}),
+        (None, 77, {"model_extras": {"max_completion_tokens": 77, "max_tokens": None}}),
+        (33, 77, {"model_extras": {"max_completion_tokens": 77, "max_tokens": None}}),
+        (33, 0, {"model_extras": {"max_completion_tokens": 0, "max_tokens": None}}),
         (33, None, {"max_tokens": 33}),
         (None, None, {}),
     ],
@@ -288,9 +289,31 @@ def test_max_completion_tokens_keeps_caller_model_extras() -> None:
         messages=[{"role": "user", "content": "Hello"}],
         max_completion_tokens=77,
     )
-    result = AzureProvider._convert_completion_params(params, model_extras={"safe_prompt": True})
+    result = AzureProvider._convert_completion_params(
+        params, model_extras={"safe_prompt": True, "max_completion_tokens": 5}
+    )
 
-    assert result["model_extras"] == {"max_completion_tokens": 77, "safe_prompt": True}
+    assert result["model_extras"] == {"max_completion_tokens": 77, "max_tokens": None, "safe_prompt": True}
+
+
+@pytest.mark.asyncio
+async def test_max_completion_tokens_replaces_client_max_tokens_in_request_body() -> None:
+    """The SDK adds a `max_tokens` default set on the client to every request."""
+    provider = AzureProvider(api_key="test-api-key", api_base="https://test.models.ai.azure.com", max_tokens=33)
+    run = AsyncMock(side_effect=HttpResponseError("stop"))
+
+    with patch.object(provider.chat_client._client._pipeline, "run", run), pytest.raises(HttpResponseError):
+        await provider._acompletion(
+            CompletionParams(
+                model_id="test-model",
+                messages=[{"role": "user", "content": "Hello"}],
+                max_completion_tokens=77,
+            )
+        )
+
+    body = json.loads(run.call_args.args[0].content)
+    assert body["max_completion_tokens"] == 77
+    assert "max_tokens" not in body
 
 
 def test_supports_list_models_flag() -> None:

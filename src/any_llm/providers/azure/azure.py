@@ -244,8 +244,10 @@ class AzureProvider(AnyLLM):
         if params.max_completion_tokens is not None:
             call_kwargs.pop("max_tokens", None)
             call_kwargs["model_extras"] = {
-                "max_completion_tokens": resolve_output_token_limit(params),
                 **(call_kwargs.get("model_extras") or {}),
+                "max_completion_tokens": resolve_output_token_limit(params),
+                # Drops a `max_tokens` default set on the client, which the SDK would send as well.
+                "max_tokens": None,
             }
         return call_kwargs
 
