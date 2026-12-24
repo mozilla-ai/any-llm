@@ -937,3 +937,34 @@ async def test_non_text_part_raises_unsupported_parameter() -> None:
             )
 
     mock_xai.return_value.chat.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_tool_message_with_none_content_is_sent_as_empty_result() -> None:
+    from xai_sdk.proto import chat_pb2
+
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+        await provider._acompletion(
+            CompletionParams(
+                model_id="model",
+                messages=[
+                    {"role": "user", "content": "Hello"},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": None},
+                ],
+            )
+        )
+
+    tool_message = mock_xai.return_value.chat.create.call_args.kwargs["messages"][-1]
+    assert tool_message.role == chat_pb2.ROLE_TOOL
+    assert "".join(part.text for part in tool_message.content) == ""
+    assert tool_message.tool_call_id == "call_1"
