@@ -1,16 +1,18 @@
+import datetime as dt
 import json
 import subprocess
 import sys
 import textwrap
 import threading
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from inspect import signature
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from typing_extensions import override
 
 from any_llm import AnyLLM
@@ -25,6 +27,7 @@ from any_llm.types.completion import (
     Choice,
     CompletionParams,
     Function,
+    ParsedChatCompletionMessage,
     Reasoning,
     ReasoningEffort,
 )
@@ -811,3 +814,74 @@ def test_base_convert_completion_chunk_response_raises() -> None:
     """The base class default _convert_completion_chunk_response raises NotImplementedError."""
     with pytest.raises(NotImplementedError, match="Subclasses must implement"):
         AnyLLM._convert_completion_chunk_response({})
+
+
+@pytest.mark.asyncio
+async def test_acompletion_replayed_parsed_message_excludes_parsed_field() -> None:
+    """Replaying a ParsedChatCompletionMessage omits client-only `parsed` so requests stay JSON-serializable."""
+
+    class Event(BaseModel):
+        name: str
+        when: dt.date
+
+    replayed = ParsedChatCompletionMessage[Event](
+        role="assistant",
+        content='{"name": "Launch", "when": "2026-12-24"}',
+        parsed=Event(name="Launch", when=dt.date(2026, 12, 24)),
+        reasoning=Reasoning(content="checked calendar"),
+    )
+
+    provider = AnyLLM.create("openai", api_key="sk-test")
+    with patch.object(provider, "_acompletion", new=AsyncMock(return_value=Mock(spec=ChatCompletion))) as mock_ac:
+        await provider.acompletion(
+            model="gpt-4o",
+            messages=[
+                {"role": "user", "content": "When is the launch?"},
+                replayed,
+                {"role": "user", "content": "Confirm the date."},
+            ],
+        )
+
+    sent_messages = mock_ac.call_args.args[0].messages
+    assert sent_messages[1] == {
+        "role": "assistant",
+        "content": '{"name": "Launch", "when": "2026-12-24"}',
+    }
+    assert "parsed" not in sent_messages[1]
+    assert "reasoning" not in sent_messages[1]
+    json.dumps(sent_messages)
+
+
+@pytest.mark.asyncio
+async def test_acompletion_replayed_parsed_message_keeps_reasoning_when_provider_replays_it() -> None:
+    """Providers that replay message reasoning still omit `parsed` when dumping ParsedChatCompletionMessage."""
+
+    @dataclass
+    class Summary:
+        title: str
+
+    replayed = ParsedChatCompletionMessage[Summary](
+        role="assistant",
+        content='{"title": "Done"}',
+        parsed=Summary(title="Done"),
+        reasoning=Reasoning(content="step by step"),
+    )
+
+    provider = AnyLLM.create("openai", api_key="sk-test")
+    with (
+        patch.object(provider, "_REPLAYS_MESSAGE_REASONING", True),
+        patch.object(provider, "_acompletion", new=AsyncMock(return_value=Mock(spec=ChatCompletion))) as mock_ac,
+    ):
+        await provider.acompletion(
+            model="gpt-4o",
+            messages=[
+                {"role": "user", "content": "Summarize"},
+                replayed,
+            ],
+        )
+
+    sent_message = mock_ac.call_args.args[0].messages[1]
+    assert "parsed" not in sent_message
+    assert sent_message["reasoning"] == "step by step"
+    assert sent_message["content"] == '{"title": "Done"}'
+    json.dumps(sent_message)
