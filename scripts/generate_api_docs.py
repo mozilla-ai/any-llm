@@ -1324,9 +1324,14 @@ def generate_exceptions_page() -> str:
         ):
             exception_classes.append(name)
 
-    for i, name in enumerate(exception_classes):
-        prefix = "└── " if i == len(exception_classes) - 1 else "├── "
-        parts.append(f"{prefix}{name}")
+    def append_subclasses(parent: type, indent: str) -> None:
+        children = [name for name in exception_classes if getattr(exc_module, name).__base__ is parent]
+        for i, name in enumerate(children):
+            last = i == len(children) - 1
+            parts.append(f"{indent}{'└── ' if last else '├── '}{name}")
+            append_subclasses(getattr(exc_module, name), indent + ("    " if last else "│   "))
+
+    append_subclasses(exc_module.AnyLLMError, "")
 
     parts.append("```")
 
