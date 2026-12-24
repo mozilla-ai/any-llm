@@ -9,7 +9,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 from openai.types.model import Model as OpenAIModel
 
-from any_llm.exceptions import ProviderError
+from any_llm.exceptions import IncompleteStreamError
 from any_llm.providers.huggingface.huggingface import HuggingfaceProvider
 from any_llm.providers.huggingface.utils import _create_openai_chunk_from_huggingface_chunk
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
@@ -544,7 +544,7 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
     stream = _hf_completion_stream([_hf_stream_chunk(None), _hf_stream_chunk(None)])
 
     assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(stream)
 
 

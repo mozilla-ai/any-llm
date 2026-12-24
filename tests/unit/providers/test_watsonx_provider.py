@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import BaseModel
 
-from any_llm.exceptions import ProviderError
+from any_llm.exceptions import IncompleteStreamError
 from any_llm.providers.watsonx.utils import (
     _convert_response,
     _convert_streaming_chunk,
@@ -417,7 +417,7 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
     stream = _watsonx_completion_stream([_watsonx_stream_chunk(None), _watsonx_stream_chunk(None)])
 
     assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(stream)
 
 

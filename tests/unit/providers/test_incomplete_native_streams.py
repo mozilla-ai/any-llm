@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from any_llm.exceptions import ProviderError
+from any_llm.exceptions import IncompleteStreamError
 from any_llm.types.completion import ChatCompletionChunk, CompletionParams
 
 PROVIDERS = ["groq", "mistral", "cerebras"]
@@ -60,7 +60,7 @@ async def test_stream_raises_when_it_ends_before_finish_reason(provider_name: st
     chunks = [_chunk(None), _chunk(None)]
     stream = _stream(provider_name, chunks)
     assert [await anext(stream), await anext(stream)] == chunks
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]") as exc_info:
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]") as exc_info:
         await anext(stream)
     assert exc_info.value.provider_name == provider_name
 

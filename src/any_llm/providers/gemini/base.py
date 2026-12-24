@@ -7,7 +7,12 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import BatchNotCompleteError, InvalidRequestError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import (
+    BatchNotCompleteError,
+    IncompleteStreamError,
+    InvalidRequestError,
+    UnsupportedParameterError,
+)
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -487,7 +492,7 @@ class GoogleProvider(AnyLLM):
                         yield converted_chunk
                     if not finished:
                         msg = "The stream ended before the provider sent a finish reason; the response is incomplete."
-                        raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
+                        raise IncompleteStreamError(msg, provider_name=self.PROVIDER_NAME)
                 finally:
                     await aclose_quietly(response_stream)
 

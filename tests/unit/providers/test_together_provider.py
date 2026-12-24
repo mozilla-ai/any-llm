@@ -10,7 +10,7 @@ import pytest
 from together.types.chat import ChatCompletionChunk as TogetherChatCompletionChunk
 from together.types.chat.chat_completion_usage import ChatCompletionUsage as TogetherChatCompletionUsage
 
-from any_llm.exceptions import ProviderError, UnsupportedParameterError
+from any_llm.exceptions import IncompleteStreamError, UnsupportedParameterError
 from any_llm.providers.together.utils import (
     _convert_together_response_to_chat_completion,
     _create_openai_chunk_from_together_chunk,
@@ -1055,7 +1055,7 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
     stream = _together_completion_stream(_together_sse_chunk(None), _together_sse_chunk(None))
 
     assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(stream)
 
 

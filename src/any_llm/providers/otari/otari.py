@@ -15,6 +15,7 @@ from any_llm.exceptions import (
     AuthenticationError,
     BatchNotCompleteError,
     GatewayTimeoutError,
+    IncompleteStreamError,
     InsufficientFundsError,
     InvalidRequestError,
     ModelNotFoundError,
@@ -413,7 +414,7 @@ class OtariProvider(BaseOpenAIProvider):
                         "The stream ended before the provider sent a finish_reason for choice(s) "
                         f"{sorted(unfinished)}; the response is incomplete."
                     )
-                    raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
+                    raise IncompleteStreamError(msg, provider_name=self.PROVIDER_NAME)
 
             return _chunk_iterator()
         completion = self._convert_completion_response(_as_plain_dict(response))

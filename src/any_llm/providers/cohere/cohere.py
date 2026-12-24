@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import ProviderError, UnsupportedParameterError
+from any_llm.exceptions import IncompleteStreamError, ProviderError, UnsupportedParameterError
 from any_llm.types.completion import Embedding, Usage
 from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
@@ -268,7 +268,7 @@ class CohereProvider(AnyLLM):
             raise
         if not saw_message_end:
             msg = "Completion stream ended before Cohere sent message-end."
-            raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
+            raise IncompleteStreamError(msg, provider_name=self.PROVIDER_NAME)
 
     def _raise_if_thinking_unsupported(
         self, error: cohere.BadRequestError, thinking_from_reasoning_effort: bool

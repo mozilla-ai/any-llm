@@ -18,7 +18,7 @@ from cohere.v2.types import (
 from pydantic import BaseModel
 
 from any_llm import AnyLLM
-from any_llm.exceptions import ProviderError, UnsupportedParameterError
+from any_llm.exceptions import IncompleteStreamError, ProviderError, UnsupportedParameterError
 from any_llm.providers.cohere.utils import (
     _convert_cohere_embedding_response,
     _convert_response,
@@ -131,7 +131,7 @@ async def test_cohere_incomplete_stream_yields_partial_text_then_raises() -> Non
         partial = await anext(stream)
         assert partial.choices[0].delta.content == "partial"
         assert partial.choices[0].finish_reason is None
-        with pytest.raises(ProviderError, match="stream ended before Cohere sent message-end") as error:
+        with pytest.raises(IncompleteStreamError, match="stream ended before Cohere sent message-end") as error:
             await anext(stream)
         assert error.value.provider_name == "cohere"
 

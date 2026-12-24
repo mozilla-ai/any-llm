@@ -42,7 +42,7 @@ from openresponses_types import CompactionBody, ResponseResource
 from pydantic import BaseModel, ValidationError
 from typing_extensions import override
 
-from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import IncompleteStreamError, InvalidRequestError, ProviderError, UnsupportedParameterError
 from any_llm.providers.azureopenai.azureopenai import AzureopenaiProvider
 from any_llm.providers.github.github import GithubProvider
 from any_llm.providers.openai.base import BaseOpenAIProvider, OpenAIChunkStream
@@ -987,7 +987,7 @@ def _chunk_stream(*chunks: tuple[int, str | None]) -> tuple[OpenAIChunkStream, A
 async def test_chunk_stream_raises_when_stream_ends_before_finish_reason() -> None:
     stream, close = _chunk_stream((0, None), (0, None))
     assert len([await anext(stream), await anext(stream)]) == 2
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(stream)
     close.assert_awaited_once()
 
@@ -1001,7 +1001,7 @@ async def test_chunk_stream_accepts_stream_with_finish_reason() -> None:
 @pytest.mark.asyncio
 async def test_chunk_stream_requires_finish_reason_for_every_choice() -> None:
     stream, _ = _chunk_stream((0, None), (1, None), (0, "stop"))
-    with pytest.raises(ProviderError, match=r"\[1\]"):
+    with pytest.raises(IncompleteStreamError, match=r"\[1\]"):
         [chunk async for chunk in stream]
 
 
@@ -1024,6 +1024,7 @@ async def test_chunk_stream_raises_the_error_a_flat_error_chunk_carries() -> Non
     with pytest.raises(ProviderError, match="KV cache exhausted") as raised:
         await anext(stream)
 
+    assert not isinstance(raised.value, IncompleteStreamError)
     assert raised.value.status_code == 500
     close.assert_awaited_once()
 
@@ -1084,7 +1085,7 @@ async def test_stream_accepts_each_usage_chunk_shape(body: bytes) -> None:
 @pytest.mark.asyncio
 async def test_stream_raises_when_only_usage_follows_unfinished_content() -> None:
     body = _sse(_CONTENT, {"choices": [{"index": 0, "delta": {}, "finish_reason": None}], **_USAGE})
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await _stream_body(body)
 
 

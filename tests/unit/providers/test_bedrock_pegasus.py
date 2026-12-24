@@ -18,7 +18,7 @@ from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 from pydantic import BaseModel
 
-from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import IncompleteStreamError, InvalidRequestError, UnsupportedParameterError
 from any_llm.providers.bedrock import BedrockProvider
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, ChatCompletionMessage, ParsedChatCompletion
 
@@ -717,7 +717,7 @@ async def test_pegasus_stream_raises_when_it_ends_before_the_finish_reason(
     result = await provider.acompletion(model, _messages(), stream=True)
 
     assert [(await anext(result)).choices[0].delta.content for _ in range(2)] == ["A test", " pattern"]
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(result)
     stream.close.assert_called_once()
 

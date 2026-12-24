@@ -55,7 +55,7 @@ from openai.types.responses import (
     ResponseTextDoneEvent,
 )
 
-from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import IncompleteStreamError, InvalidRequestError, ProviderError, UnsupportedParameterError
 from any_llm.providers.gemini import GeminiProvider
 from any_llm.providers.gemini.base import GoogleProvider
 from any_llm.providers.gemini.interactions import (
@@ -837,7 +837,7 @@ async def test_convert_interaction_stream_uses_fallback_error_message(
 
 @pytest.mark.asyncio
 async def test_convert_interaction_stream_rejects_missing_terminal_event() -> None:
-    with pytest.raises(ProviderError, match=r"before interaction\.completed"):
+    with pytest.raises(IncompleteStreamError, match=r"before interaction\.completed"):
         await _converted_events(_created())
 
 
