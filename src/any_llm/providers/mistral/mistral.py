@@ -446,8 +446,9 @@ class MistralProvider(AnyLLM):
     async def _aretrieve_batch_results(self, batch_id: str, **kwargs: Any) -> BatchResult:
         """Retrieve the results of a completed batch job using the Mistral Batch API."""
         from any_llm.exceptions import BatchNotCompleteError
-        from any_llm.types.batch import BatchResult, BatchResultError, BatchResultItem
+        from any_llm.types.batch import BatchResult, BatchResultItem
         from any_llm.types.completion import ChatCompletion
+        from any_llm.utils.batch import parse_batch_results
 
         batch_job = await self.client.batch.jobs.get_async(job_id=batch_id)
         converted = _convert_batch_job_to_openai(batch_job)
@@ -458,24 +459,10 @@ class MistralProvider(AnyLLM):
                 provider_name=self.PROVIDER_NAME,
             )
 
-        if not batch_job.output_file:
-            return BatchResult(results=[])
-
-        response = await self.client.files.download_async(file_id=batch_job.output_file)
+        # Failed requests are written to a separate error file, and the batch still completes.
         results: list[BatchResultItem] = []
-        for line in response.text.strip().split("\n"):
-            if not line.strip():
-                continue
-            entry = json.loads(line)
-            item = BatchResultItem(custom_id=entry["custom_id"])
-            if entry.get("response") and entry["response"].get("status_code") == 200:
-                item.result = ChatCompletion(**entry["response"]["body"])
-            elif entry.get("error"):
-                item.error = BatchResultError(
-                    code=entry["error"].get("code", "unknown"),
-                    message=entry["error"].get("message", "Unknown error"),
-                )
-            else:
-                item.error = BatchResultError(code="unknown", message="Unexpected response format")
-            results.append(item)
+        for file_id in (converted.output_file_id, converted.error_file_id):
+            if file_id:
+                response = await self.client.files.download_async(file_id=file_id)
+                results.extend(parse_batch_results(response.text, lambda body: ChatCompletion(**body)))
         return BatchResult(results=results)

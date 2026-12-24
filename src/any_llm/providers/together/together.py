@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -9,7 +8,8 @@ from typing_extensions import override
 from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import BatchNotCompleteError, ProviderError, UnsupportedParameterError
 from any_llm.logging import logger
-from any_llm.types.batch import BatchResult, BatchResultError, BatchResultItem
+from any_llm.types.batch import BatchResult, BatchResultItem
+from any_llm.utils.batch import parse_batch_results
 from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
 from any_llm.utils.token_limit import resolve_output_token_limit
@@ -610,26 +610,11 @@ class TogetherProvider(AnyLLM):
                 provider_name=self.PROVIDER_NAME,
             )
 
-        if not batch_job.output_file_id:
-            return BatchResult(results=[])
-
-        content = await self.client.files.content(batch_job.output_file_id)
-        text = (await content.read()).decode("utf-8")
-
+        # Failed requests are written to a separate error file, and the batch still completes.
         results: list[BatchResultItem] = []
-        for line in text.strip().split("\n"):
-            if not line.strip():
-                continue
-            entry = json.loads(line)
-            item = BatchResultItem(custom_id=entry["custom_id"])
-            if entry.get("response") and entry["response"].get("status_code") == 200:
-                item.result = self._convert_completion_response(entry["response"]["body"])
-            elif entry.get("error"):
-                item.error = BatchResultError(
-                    code=entry["error"].get("code", "unknown"),
-                    message=entry["error"].get("message", "Unknown error"),
-                )
-            else:
-                item.error = BatchResultError(code="unknown", message="Unexpected response format")
-            results.append(item)
+        for file_id in (batch_job.output_file_id, batch_job.error_file_id):
+            if file_id:
+                content = await self.client.files.content(file_id)
+                text = (await content.read()).decode("utf-8")
+                results.extend(parse_batch_results(text, self._convert_completion_response))
         return BatchResult(results=results)
