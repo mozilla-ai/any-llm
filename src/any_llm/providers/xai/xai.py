@@ -262,7 +262,8 @@ class XaiProvider(AnyLLM):
             elif message["role"] == "developer":
                 xai_messages.append(developer(*_text_parts(message["content"], "developer")))
             elif message["role"] == "tool":
-                result = "\n".join(_text_parts(message["content"], "tool"))
+                # A tool that returned nothing can have None content, which is sent as an empty result.
+                result = "\n".join(_text_parts(message["content"] or "", "tool"))
                 xai_messages.append(tool_result(result, tool_call_id=message.get("tool_call_id")))
         if params.tools is not None:
             kwargs["tools"] = _convert_openai_tools_to_xai_tools(params.tools)
