@@ -258,6 +258,41 @@ def test_convert_completion_params_drops_stream_options() -> None:
     assert "stream_options" not in result
 
 
+@pytest.mark.parametrize(
+    ("max_tokens", "max_completion_tokens", "expected"),
+    [
+        (None, 77, {"model_extras": {"max_completion_tokens": 77}}),
+        (33, 77, {"model_extras": {"max_completion_tokens": 77}}),
+        (33, 0, {"model_extras": {"max_completion_tokens": 0}}),
+        (33, None, {"max_tokens": 33}),
+        (None, None, {}),
+    ],
+)
+def test_max_completion_tokens_is_sent_in_model_extras(
+    max_tokens: int | None, max_completion_tokens: int | None, expected: dict[str, Any]
+) -> None:
+    """`complete` has no `max_completion_tokens` argument, so it goes into the request body through `model_extras`."""
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+        max_tokens=max_tokens,
+        max_completion_tokens=max_completion_tokens,
+    )
+
+    assert AzureProvider._convert_completion_params(params) == expected
+
+
+def test_max_completion_tokens_keeps_caller_model_extras() -> None:
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+        max_completion_tokens=77,
+    )
+    result = AzureProvider._convert_completion_params(params, model_extras={"safe_prompt": True})
+
+    assert result["model_extras"] == {"max_completion_tokens": 77, "safe_prompt": True}
+
+
 def test_supports_list_models_flag() -> None:
     """Azure exposes list_models via get_model_info(), so the capability flag is True."""
     assert AzureProvider.SUPPORTS_LIST_MODELS is True

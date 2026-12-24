@@ -7,6 +7,7 @@ from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import MissingApiKeyError, ProviderError
+from any_llm.utils.token_limit import resolve_output_token_limit
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -230,12 +231,22 @@ class AzureProvider(AnyLLM):
         # request streaming usage); the Azure AI Inference SDK does not model it
         # and forwards unknown kwargs to the transport, which rejects it.
         call_kwargs = params.model_dump(
-            exclude_none=True, exclude={"model_id", "messages", "response_format", "stream_options"}
+            exclude_none=True,
+            exclude={"model_id", "messages", "response_format", "stream_options", "max_completion_tokens"},
         )
         if azure_response_format:
             call_kwargs["response_format"] = azure_response_format
 
         call_kwargs.update(kwargs)
+
+        # `complete` has no `max_completion_tokens` argument, but gpt-5 and o-series deployments need that name
+        # instead of `max_tokens`, so it goes into the request body through `model_extras`.
+        if params.max_completion_tokens is not None:
+            call_kwargs.pop("max_tokens", None)
+            call_kwargs["model_extras"] = {
+                "max_completion_tokens": resolve_output_token_limit(params),
+                **(call_kwargs.get("model_extras") or {}),
+            }
         return call_kwargs
 
     @staticmethod
