@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from typing import TYPE_CHECKING, Any, ClassVar, cast
+from uuid import uuid4
 
 from typing_extensions import override
 
@@ -404,7 +405,9 @@ class GoogleProvider(AnyLLM):
         """Convert Google chunk response to OpenAI format."""
         tool_call_counter = kwargs.get("tool_call_counter")
         code_execution_state = kwargs.get("code_execution_state")
-        return _create_openai_chunk_from_google_chunk(response, tool_call_counter, code_execution_state)
+        return _create_openai_chunk_from_google_chunk(
+            response, tool_call_counter, code_execution_state, chunk_id=kwargs.get("chunk_id")
+        )
 
     @staticmethod
     @override
@@ -473,11 +476,17 @@ class GoogleProvider(AnyLLM):
             async def _stream() -> AsyncIterator[ChatCompletionChunk]:
                 tool_call_counter: list[int] = [0]
                 code_execution_state = CodeExecutionState()
+                # One id for the whole stream: OpenAI clients group chunks by it, so a
+                # fresh id per chunk splits one reply into one message per chunk.
+                stream_id = f"chatcmpl-{uuid4()}"
                 finished = False
                 try:
                     async for chunk in response_stream:
                         converted_chunk = self._convert_completion_chunk_response(
-                            chunk, tool_call_counter=tool_call_counter, code_execution_state=code_execution_state
+                            chunk,
+                            tool_call_counter=tool_call_counter,
+                            code_execution_state=code_execution_state,
+                            chunk_id=stream_id,
                         )
                         # Check the native reason because some terminal reasons have no OpenAI equivalent.
                         finish_reason = chunk.candidates[0].finish_reason if chunk.candidates else None

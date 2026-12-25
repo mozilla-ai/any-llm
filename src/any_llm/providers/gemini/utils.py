@@ -1163,6 +1163,8 @@ def _create_openai_chunk_from_google_chunk(
     response: types.GenerateContentResponse,
     tool_call_counter: list[int] | None = None,
     code_execution_state: CodeExecutionState | None = None,
+    *,
+    chunk_id: str | None = None,
 ) -> ChatCompletionChunk:
     """Convert a Google GenerateContentResponse to an OpenAI ChatCompletionChunk.
 
@@ -1174,6 +1176,9 @@ def _create_openai_chunk_from_google_chunk(
             and unique across chunks, rather than restarting at 0 for every chunk.
         code_execution_state: Optional per-stream state, like ``tool_call_counter``, so a
             code execution result in a later chunk pairs with the code emitted before it.
+        chunk_id: Optional id of the whole stream. OpenAI clients group the chunks of
+            one completion by ``id``, so every chunk must reuse it. A direct conversion
+            without one keeps its own generated id.
     """
 
     candidate = response.candidates[0] if response.candidates else None
@@ -1272,7 +1277,7 @@ def _create_openai_chunk_from_google_chunk(
     usage = CompletionUsage(**_extract_usage_dict(response)) if response.usage_metadata else None
 
     return ChatCompletionChunk(
-        id=f"chatcmpl-{time()}",
+        id=chunk_id or f"chatcmpl-{time()}",
         choices=[choice],
         created=int(time()),
         model=str(response.model_version),

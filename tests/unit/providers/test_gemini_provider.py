@@ -2510,6 +2510,48 @@ async def test_streaming_via_acompletion_keeps_tool_call_index_stable_across_chu
     assert len({tc.id for tc in tool_calls}) == 3, "Each streamed tool call must have a unique id"
 
 
+@pytest.mark.asyncio
+async def test_streamed_chunks_share_one_id() -> None:
+    """OpenAI clients group a stream by id, so every chunk must reuse the stream's id."""
+    messages = [{"role": "user", "content": "Hello"}]
+    first_stream = [
+        _make_gemini_response([types.Part(text="Hello")], None),
+        _make_gemini_response([types.Part(text=" there")], None),
+        _make_gemini_response([types.Part(text="!")], types.FinishReason.STOP),
+    ]
+    second_stream = [
+        _make_gemini_response([types.Part(text="Hi")], None),
+        _make_gemini_response([types.Part(text="!")], types.FinishReason.STOP),
+    ]
+
+    with mock_gemini_provider() as mock_genai:
+        mock_genai.return_value.aio.models.generate_content_stream = AsyncMock(
+            side_effect=[_async_iter_chunks(first_stream), _async_iter_chunks(second_stream)]
+        )
+        provider = GeminiProvider(api_key="test-api-key")
+        ids = []
+        for _ in range(2):
+            result = await provider._acompletion(
+                CompletionParams(model_id="gemini-pro", messages=messages, stream=True)
+            )
+            assert not isinstance(result, ChatCompletion)
+            ids.append([chunk.id async for chunk in result])
+
+    first, second = ids
+    assert len(first) == 3
+    assert len(set(first)) == 1
+    assert first[0].startswith("chatcmpl-")
+    # Separate completions keep separate ids.
+    assert second[0] != first[0]
+
+
+def test_chunk_conversion_uses_the_stream_id_or_makes_its_own() -> None:
+    response = _make_gemini_response([types.Part(text="Hello")], types.FinishReason.STOP)
+
+    assert _create_openai_chunk_from_google_chunk(response, chunk_id="chatcmpl-stream").id == "chatcmpl-stream"
+    assert _create_openai_chunk_from_google_chunk(response).id.startswith("chatcmpl-")
+
+
 def test_convert_response_preserves_thought_signature() -> None:
     """A signed function call keeps its signature on the tool call and off the message."""
     import base64
