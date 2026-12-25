@@ -37,6 +37,7 @@ from any_llm.types.completion import (
     Usage,
 )
 from any_llm.types.model import Model
+from any_llm.utils.token_limit import resolve_output_token_limit_values
 
 _INLINE_SIZE_LIMIT = 20 * 1024 * 1024
 # https://ai.google.dev/gemini-api/docs/function-calling#multimodal
@@ -1380,8 +1381,12 @@ def _convert_openai_request_to_inlined_request(
     contents, system_instruction = _convert_messages(messages, provider_name=provider_name, model=model)
 
     config_kwargs: dict[str, Any] = {}
-    if "max_tokens" in body:
-        config_kwargs["max_output_tokens"] = body["max_tokens"]
+    max_output_tokens = resolve_output_token_limit_values(
+        max_tokens=body.get("max_tokens"),
+        max_completion_tokens=body.get("max_completion_tokens"),
+    )
+    if max_output_tokens is not None:
+        config_kwargs["max_output_tokens"] = max_output_tokens
     if "temperature" in body:
         config_kwargs["temperature"] = body["temperature"]
     if "top_p" in body:

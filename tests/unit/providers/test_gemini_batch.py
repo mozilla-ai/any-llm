@@ -1,4 +1,5 @@
 import json
+import logging
 import tempfile
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -273,6 +274,50 @@ def test_convert_openai_request_to_inlined_request_basic() -> None:
     assert result.metadata == {"custom_id": "req-1"}
     assert result.config is not None
     assert result.config.max_output_tokens == 100
+
+
+def test_convert_openai_request_honors_max_completion_tokens() -> None:
+    """Test that max_completion_tokens sets max_output_tokens."""
+    pytest.importorskip("google.genai")
+    from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
+
+    entry = {
+        "custom_id": "req-1",
+        "body": {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_completion_tokens": 300,
+        },
+    }
+
+    result = _convert_openai_request_to_inlined_request(entry)
+    assert result.config is not None
+    assert result.config.max_output_tokens == 300
+
+
+def test_convert_openai_request_max_completion_tokens_wins_over_max_tokens(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test that max_completion_tokens supersedes max_tokens when both are set."""
+    pytest.importorskip("google.genai")
+    from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
+
+    entry = {
+        "custom_id": "req-1",
+        "body": {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 100,
+            "max_completion_tokens": 300,
+        },
+    }
+
+    with caplog.at_level(logging.WARNING):
+        result = _convert_openai_request_to_inlined_request(entry)
+
+    assert result.config is not None
+    assert result.config.max_output_tokens == 300
+    assert "Ignoring max_tokens (100) in favor of max_completion_tokens (300)" in caplog.text
 
 
 def test_convert_openai_request_sends_tool_result_images_as_parts_for_the_model() -> None:
