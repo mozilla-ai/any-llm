@@ -2,7 +2,7 @@ import json
 import sys
 import typing
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, make_dataclass
 from typing import Annotated, Any, Generic, Literal, TypedDict, TypeVar
 
 import pytest
@@ -148,13 +148,12 @@ def test_type_alias_that_cannot_be_evaluated_is_a_string(alias_class: Any, name:
 
 
 @pytest.mark.parametrize("alias_class", ALIAS_CLASSES)
-def test_type_alias_of_a_class_that_cannot_be_evaluated_is_a_string(alias_class: Any) -> None:
-    @dataclass
-    class Record:
-        value: "Unavailable"  # type: ignore[name-defined]  # noqa: F821
+@pytest.mark.parametrize("name", ["Unavailable", "json.Unavailable", "'Item' | None"])
+def test_type_alias_of_a_class_that_cannot_be_evaluated_is_a_string(alias_class: Any, name: str) -> None:
+    record: Any = make_dataclass("Record", [("value", name)], namespace={"__module__": __name__})
 
-    assert _schema(alias_class("Alias", Record)) == {"type": "string"}
-    assert _schema(alias_class("Alias", list_of[Record])) == {"type": "string"}
+    assert _schema(alias_class("Alias", record)) == {"type": "string"}
+    assert _schema(alias_class("Alias", list_of[record])) == {"type": "string"}
 
 
 @pytest.mark.parametrize("alias_class", ALIAS_CLASSES)
