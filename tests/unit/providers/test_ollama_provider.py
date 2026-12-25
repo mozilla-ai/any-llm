@@ -3,6 +3,7 @@ import logging
 import os
 import time
 from collections.abc import AsyncIterator, Iterator
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -18,7 +19,7 @@ from any_llm.providers.ollama.utils import (
     _create_chat_completion_from_ollama_response,
     _create_openai_chunk_from_ollama_chunk,
 )
-from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, ChatCompletionMessage, CompletionParams
 
 
 async def _completed_stream() -> AsyncIterator[OllamaChatResponse]:
@@ -962,6 +963,80 @@ async def test_assistant_message_without_tool_calls_is_left_untouched() -> None:
     )
 
     assert sent[1]["content"] == "Hello!"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("role", "with_tool_calls"), [("system", False), ("assistant", False), ("assistant", True)])
+@pytest.mark.parametrize("parts", [[], [{"type": "text", "text": "One"}, {"type": "text", "text": "two"}]])
+async def test_system_and_assistant_text_parts_are_flattened(
+    role: str, with_tool_calls: bool, parts: list[dict[str, str]], stream: bool
+) -> None:
+    """Exercise the real Ollama SDK's message validation for both response paths."""
+    message: dict[str, Any] = {"role": role, "content": parts}
+    messages: list[dict[str, Any] | ChatCompletionMessage] = [{"role": "user", "content": "Hi"}]
+    index = 0 if role == "system" else 1
+    messages.insert(index, message)
+    if with_tool_calls:
+        message["tool_calls"] = [
+            {"id": "call_1", "type": "function", "function": {"name": "get_time", "arguments": "{}"}}
+        ]
+        messages.append({"role": "tool", "content": "12:30", "tool_call_id": "call_1"})
+    messages.append({"role": "user", "content": "Continue"})
+    original_messages = deepcopy(messages)
+    requests: list[dict[str, Any]] = []
+    reply = {
+        "model": "llama3.2",
+        "created_at": "2024-09-12T21:17:29.110811Z",
+        "message": {"role": "assistant", "content": "Done"},
+        "done": True,
+        "done_reason": "stop",
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/chat"
+        requests.append(json.loads(request.content))
+        if stream:
+            return httpx.Response(
+                200, content=json.dumps(reply) + "\n", headers={"content-type": "application/x-ndjson"}
+            )
+        return httpx.Response(200, json=reply)
+
+    provider = OllamaProvider(api_base="http://ollama.test", transport=httpx.MockTransport(handle))
+    try:
+        result = await provider.acompletion(model="llama3.2", messages=messages, stream=stream)
+        if stream:
+            assert isinstance(result, AsyncIterator)
+            assert len([chunk async for chunk in result]) == 1
+        else:
+            assert isinstance(result, ChatCompletion)
+    finally:
+        await provider.client._client.aclose()
+
+    assert len(requests) == 1
+    sent = requests[0]["messages"]
+    assert sent[index]["role"] == role
+    assert sent[index].get("content", "") == " ".join(part["text"] for part in parts)
+    assert messages == original_messages
+    if with_tool_calls:
+        assert sent[index]["tool_calls"] == [{"function": {"name": "get_time", "arguments": {}}}]
+        assert sent[index + 1]["role"] == "tool"
+        assert sent[index + 1]["tool_name"] == "get_time"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["system", "assistant"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "refusal", "refusal": "I cannot answer."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ],
+)
+async def test_system_and_assistant_non_text_parts_are_refused(role: str, stream: bool, part: dict[str, Any]) -> None:
+    with pytest.raises(InvalidRequestError):
+        await _sent_messages([{"role": role, "content": [part]}], stream)
 
 
 @pytest.mark.asyncio
