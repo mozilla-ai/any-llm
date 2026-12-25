@@ -162,6 +162,7 @@ class CohereProvider(AnyLLM):
         encoding_format = pop_encoding_format(kwargs, self.PROVIDER_NAME)
         embedding_kwargs = self._convert_embedding_params(inputs, **kwargs)
         texts = embedding_kwargs.pop("texts")
+        text_only = isinstance(texts, list) and not (embedding_kwargs.get("images") or embedding_kwargs.get("inputs"))
         # The v1 client exposes `batching=False` to send one request, so keep that escape hatch; the
         # v2 client would reject the kwarg.
         batching = embedding_kwargs.pop("batching", True)
@@ -169,12 +170,7 @@ class CohereProvider(AnyLLM):
         # not split them the way the v1 client does. Like that client, a request carrying images is
         # not split, since each image would otherwise be embedded once per batch, and an image-only
         # request has no texts to split.
-        if (
-            batching is not False
-            and isinstance(texts, list)
-            and len(texts) > _MAX_TEXTS_PER_EMBED
-            and not embedding_kwargs.get("images")
-        ):
+        if batching is not False and text_only and len(texts) > _MAX_TEXTS_PER_EMBED:
             batches: list[Any] = [
                 texts[i : i + _MAX_TEXTS_PER_EMBED] for i in range(0, len(texts), _MAX_TEXTS_PER_EMBED)
             ]
@@ -196,6 +192,11 @@ class CohereProvider(AnyLLM):
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         responses = [self._convert_embedding_response({"model": model, "result": result}) for result in results]
+        if text_only:
+            for index, (batch, part) in enumerate(zip(batches, responses, strict=True), start=1):
+                if len(part.data) != len(batch):
+                    msg = f"Cohere returned {len(part.data)} embeddings for {len(batch)} inputs in batch {index}."
+                    raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
         response = responses[0]
         if len(responses) > 1:
             vectors = [item.embedding for part in responses for item in part.data]

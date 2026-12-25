@@ -1668,6 +1668,31 @@ async def test_aembedding_splits_inputs_over_cohere_limit() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_count", [95, 97])
+async def test_aembedding_rejects_misaligned_batch_results(first_count: int) -> None:
+    provider = _mk_provider()
+    provider.client.embed = AsyncMock(
+        side_effect=[
+            _mock_embed_by_type_response([[0.5]] * first_count, input_tokens=96),
+            _mock_embed_by_type_response([[0.75]], input_tokens=1),
+        ],
+    )
+
+    with pytest.raises(ProviderError, match=rf"Cohere returned {first_count} embeddings for 96 inputs"):
+        await provider.aembedding("embed-v4.0", [str(i) for i in range(97)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returned_count", [1, 3])
+async def test_aembedding_rejects_mismatched_counts_for_one_text_batch(returned_count: int) -> None:
+    provider = _mk_provider()
+    provider.client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]] * returned_count))
+
+    with pytest.raises(ProviderError, match=rf"Cohere returned {returned_count} embeddings for 2 inputs"):
+        await provider.aembedding("embed-v4.0", ["first", "second"])
+
+
+@pytest.mark.asyncio
 async def test_aembedding_sends_one_request_at_the_cohere_limit() -> None:
     pytest.importorskip("cohere")
     from any_llm.providers.cohere.cohere import CohereProvider
@@ -1675,7 +1700,7 @@ async def test_aembedding_sends_one_request_at_the_cohere_limit() -> None:
     with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
         mock_client = Mock()
         mock_cohere.AsyncClientV2.return_value = mock_client
-        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]], input_tokens=96))
+        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]] * 96, input_tokens=96))
 
         provider = CohereProvider(api_key="test-key")
         await provider._aembedding("embed-v4.0", [str(i) for i in range(96)], input_type="search_query")
@@ -1749,7 +1774,7 @@ async def test_aembedding_batching_false_sends_one_request() -> None:
     with patch("any_llm.providers.cohere.cohere.cohere") as mock_cohere:
         mock_client = Mock()
         mock_cohere.AsyncClientV2.return_value = mock_client
-        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]], input_tokens=200))
+        mock_client.embed = AsyncMock(return_value=_mock_embed_by_type_response([[0.5]] * 200, input_tokens=200))
 
         provider = CohereProvider(api_key="test-key")
         await provider._aembedding(
