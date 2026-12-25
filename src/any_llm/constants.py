@@ -83,6 +83,7 @@ class LLMProvider(StrEnum):
     VERDA = "verda"
     VERTEXAI = "vertexai"
     VERTEXAIANTHROPIC = "vertexaianthropic"
+    VERTEXAIMETA = "vertexaimeta"
     VLLM = "vllm"
     VOYAGE = "voyage"
     WATSONX = "watsonx"
