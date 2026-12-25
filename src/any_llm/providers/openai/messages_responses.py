@@ -528,6 +528,18 @@ def response_stream_event_to_message_events(
         for index in sorted(state.open_indexes):
             events.append(ContentBlockStopEvent(type="content_block_stop", index=index))
         state.open_indexes.clear()
+        if state.next_index == 0:
+            # Match response_to_message_response(), which emits one empty text block when no
+            # supported output item produced content.
+            events.append(
+                ContentBlockStartEvent(
+                    type="content_block_start",
+                    index=0,
+                    content_block=TextBlock(type="text", text=""),
+                )
+            )
+            events.append(ContentBlockStopEvent(type="content_block_stop", index=0))
+            state.next_index = 1
         events.append(_usage_delta(state, state.stop_reason or "end_turn"))
         events.append(MessageStopEvent(type="message_stop"))
         return events
