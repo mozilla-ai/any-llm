@@ -620,7 +620,7 @@ async def test_anthropic_completion_reports_inference_geo_and_service_tier(
 
 @pytest.mark.asyncio
 async def test_anthropic_completion_stream_reports_inference_geo_from_message_start() -> None:
-    start_message = {**_sdk_message_response(), "content": [], "stop_reason": None}
+    start_message: dict[str, Any] = {**_sdk_message_response(), "content": [], "stop_reason": None}
     start_message["usage"] = {
         "input_tokens": 10,
         "output_tokens": 1,
