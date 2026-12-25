@@ -7,12 +7,13 @@ import enum
 import inspect
 import sys
 import types as _types
+import typing as _typing
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from copy import copy
 from datetime import date, datetime, time
-from typing import TYPE_CHECKING, Any, ForwardRef, NewType, TypeVar, get_args, get_origin, get_type_hints
 from typing import Annotated as _Annotated
+from typing import Any, ForwardRef, NewType, TypeVar, get_args, get_origin, get_type_hints
 from typing import Literal as _Literal
 from typing import NotRequired as _NotRequired
 from typing import Required as _Required
@@ -20,11 +21,10 @@ from typing import Required as _Required
 from pydantic import AliasChoices, AliasPath, ConfigDict
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic._internal import _model_construction
+from pydantic.fields import FieldInfo
 from typing_extensions import ReadOnly as _ReadOnly
+from typing_extensions import TypeAliasType as _TypeAliasType
 from typing_extensions import is_typeddict as _is_typeddict
-
-if TYPE_CHECKING:
-    from pydantic.fields import FieldInfo
 
 # A self-referencing object type would otherwise expand forever. Only the active path is tracked, so a type
 # used by sibling fields still expands in each of them.
@@ -32,6 +32,9 @@ _EXPANDING_TYPES: ContextVar[frozenset[Any]] = ContextVar("_EXPANDING_TYPES", de
 
 # Pydantic < 2.11 has no validate_by_alias and ignores the key, so aliases stay accepted there.
 _PYDANTIC_HAS_VALIDATE_BY_ALIAS = "validate_by_alias" in ConfigDict.__annotations__
+
+# The type statement (Python 3.12+) creates typing's class; typing_extensions may define a separate one.
+_TYPE_ALIAS_CLASSES = (_TypeAliasType, getattr(_typing, "TypeAliasType", _TypeAliasType))
 
 
 def callable_to_tool(func: Callable[..., Any]) -> dict[str, Any]:
@@ -133,12 +136,35 @@ def _resolved_root_annotation(model: type[PydanticBaseModel], field_info: FieldI
     return resolved.annotation
 
 
+def _resolve_type_alias(python_type: Any) -> Any:
+    """Return the type that an alias such as ``type Tags = list[str]`` stands for, with its type arguments applied.
+
+    Returns Any for a value that names something unavailable at runtime, and for an alias that takes a ParamSpec
+    or TypeVarTuple.
+    """
+    alias = get_origin(python_type) or python_type
+    if not all(isinstance(parameter, TypeVar) for parameter in alias.__type_params__):
+        return Any
+    try:
+        # A quoted name in the value belongs to the module that defines the alias.
+        holder = type(
+            alias.__name__, (), {"__annotations__": {"value": alias.__value__}, "__module__": alias.__module__}
+        )
+        value = get_type_hints(holder)["value"]
+    except (NameError, AttributeError, TypeError):
+        return Any
+    resolved = FieldInfo(annotation=value)
+    resolved.apply_typevars_map(dict(zip(alias.__type_params__, get_args(python_type), strict=False)), None)
+    return resolved.annotation
+
+
 def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
     """Convert Python type annotation to a JSON Schema for a parameter.
 
     Supported mappings (subset tailored for LLM tool schemas):
     - Primitives: str/int/float/bool -> string/integer/number/boolean
     - NewType -> schema of its underlying type
+    - type alias (type X = ...) -> schema of its value, with the type arguments of a generic alias applied
     - bytes -> string with contentEncoding base64
     - datetime/date/time -> string with format date-time/date/time
     - list[T] / Sequence[T] / set[T] / frozenset[T] -> array with items=schema(T)
@@ -159,8 +185,8 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
       a parametrized generic model (Page[Item]) uses its type arguments
     - Pydantic RootModel -> schema of its root type, without a wrapping root property
     - A TypedDict, dataclass or model that references itself, directly or through another type,
-      becomes a bare object at the point of recursion; a RootModel becomes an unconstrained schema
-      there because its root need not be an object
+      becomes a bare object at the point of recursion; a RootModel or type alias becomes an
+      unconstrained schema there because it need not be an object
     """
     unwrapped = get_args(python_type)[0] if get_origin(python_type) is _Annotated else python_type
     # Pydantic leaves this private placeholder where a parametrized generic model refers back to itself.
@@ -175,6 +201,15 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
             if unwrapped.type_ref in (target.get("ref"), target.get("schema_ref")):
                 return {}
         return {"type": "object"}
+    if isinstance(get_origin(unwrapped) or unwrapped, _TYPE_ALIAS_CLASSES):
+        expanding = _EXPANDING_TYPES.get()
+        if unwrapped in expanding:
+            return {}
+        token = _EXPANDING_TYPES.set(expanding | {unwrapped})
+        try:
+            return _python_type_to_json_schema(_resolve_type_alias(unwrapped))
+        finally:
+            _EXPANDING_TYPES.reset(token)
     if not _is_typeddict(unwrapped) and not (
         inspect.isclass(unwrapped) and (dataclasses.is_dataclass(unwrapped) or issubclass(unwrapped, PydanticBaseModel))
     ):
