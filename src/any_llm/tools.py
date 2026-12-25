@@ -36,6 +36,9 @@ _PYDANTIC_HAS_VALIDATE_BY_ALIAS = "validate_by_alias" in ConfigDict.__annotation
 # The type statement (Python 3.12+) creates typing's class; typing_extensions may define a separate one.
 _TYPE_ALIAS_CLASSES = (_TypeAliasType, getattr(_typing, "TypeAliasType", _TypeAliasType))
 
+# type Tree[T] = list[Tree[list[T]]] refers to itself with new type arguments each time, so it never repeats exactly.
+_MAX_ALIAS_NESTING = 5
+
 
 def callable_to_tool(func: Callable[..., Any]) -> dict[str, Any]:
     """Convert a Python callable to OpenAI tools format.
@@ -146,11 +149,12 @@ def _resolve_type_alias(python_type: Any) -> Any:
     if not all(isinstance(parameter, TypeVar) for parameter in alias.__type_params__):
         return Any
     try:
-        # A quoted name in the value belongs to the module that defines the alias.
+        # A quoted name in the value is a type parameter or belongs to the module that defines the alias.
         holder = type(
             alias.__name__, (), {"__annotations__": {"value": alias.__value__}, "__module__": alias.__module__}
         )
-        value = get_type_hints(holder)["value"]
+        type_parameters = {parameter.__name__: parameter for parameter in alias.__type_params__}
+        value = get_type_hints(holder, localns=type_parameters)["value"]
     except (NameError, AttributeError, TypeError):
         return Any
     resolved = FieldInfo(annotation=value)
@@ -201,9 +205,11 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
             if unwrapped.type_ref in (target.get("ref"), target.get("schema_ref")):
                 return {}
         return {"type": "object"}
-    if isinstance(get_origin(unwrapped) or unwrapped, _TYPE_ALIAS_CLASSES):
+    alias = get_origin(unwrapped) or unwrapped
+    if isinstance(alias, _TYPE_ALIAS_CLASSES):
         expanding = _EXPANDING_TYPES.get()
-        if unwrapped in expanding:
+        nesting = sum(get_origin(active) is alias for active in expanding)
+        if unwrapped in expanding or nesting == _MAX_ALIAS_NESTING:
             return {}
         token = _EXPANDING_TYPES.set(expanding | {unwrapped})
         try:

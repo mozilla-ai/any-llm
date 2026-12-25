@@ -115,6 +115,14 @@ def test_type_alias_resolves_quoted_names(alias_class: Any) -> None:
 
 
 @pytest.mark.parametrize("alias_class", ALIAS_CLASSES)
+def test_generic_type_alias_resolves_its_quoted_parameters(alias_class: Any) -> None:
+    Element = TypeVar("Element")
+    values: Any = alias_class("Values", list_of["Element"], type_params=(Element,))
+
+    assert _schema(values[int]) == _schema(list[int])
+
+
+@pytest.mark.parametrize("alias_class", ALIAS_CLASSES)
 def test_type_alias_inside_annotated(alias_class: Any) -> None:
     # Annotated is stripped from a parameter before the alias is reached, but not from inside a TypedDict field.
     annotated: Any = list_of[Annotated[alias_class("Tags", list[str]), "metadata"]]
@@ -166,7 +174,8 @@ def test_recursive_type_alias_stops_at_an_unconstrained_schema() -> None:
 def test_type_statement() -> None:
     namespace: dict[str, Any] = {}
     exec(  # noqa: S102
-        "type Tags = list[str]\ntype Lazy = list[Unavailable]\ntype Tree[T] = dict[str, Tree[T]] | T",
+        "type Tags = list[str]\ntype Lazy = list[Unavailable]\ntype Tree[T] = dict[str, Tree[T]] | T\n"
+        "type Growing[T] = list[Growing[list[T]]]",
         namespace,
     )
 
@@ -175,3 +184,5 @@ def test_type_statement() -> None:
     assert _schema(namespace["Tree"][int]) == {
         "anyOf": [{"type": "object", "additionalProperties": {}}, {"type": "integer"}]
     }
+    # The type arguments grow at every level, so this alias never refers to itself in exactly the same form.
+    assert _schema(namespace["Growing"][int])["items"]["type"] == "array"
