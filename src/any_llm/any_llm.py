@@ -1000,9 +1000,9 @@ class AnyLLM(FilesMixin, ABC):
         processed_messages: list[dict[str, Any]] = []
         for message in messages:
             if isinstance(message, ChatCompletionMessage):
-                # Dump the message but exclude the extra field that we extend from OpenAI Spec,
-                # unless the provider turns it back into the thinking block it must be sent.
-                exclude = set() if self._REPLAYS_MESSAGE_REASONING else {"reasoning"}
+                # Exclude client-only fields (`parsed`), and drop `reasoning` unless the
+                # provider turns it back into the thinking block it must send.
+                exclude = {"parsed"} if self._REPLAYS_MESSAGE_REASONING else {"parsed", "reasoning"}
                 processed_messages.append(message.model_dump(exclude_none=True, exclude=exclude))
             else:
                 processed_messages.append(message)
