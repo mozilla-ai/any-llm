@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from google.genai import errors, types
 
-from any_llm.exceptions import ProviderError
+from any_llm.exceptions import IncompleteStreamError
 from any_llm.providers.gemini import GeminiProvider, context_cache
 from any_llm.providers.gemini.context_cache import (
     EXPIRY_MARGIN_SECONDS,
@@ -754,7 +754,7 @@ async def test_empty_stream_raises_incomplete_response() -> None:
     )
 
     assert isinstance(stream, AsyncIterator)
-    with pytest.raises(ProviderError, match="stream ended before the provider sent a finish reason"):
+    with pytest.raises(IncompleteStreamError, match="stream ended before the provider sent a finish reason"):
         await anext(stream)
 
 

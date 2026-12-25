@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from any_llm.exceptions import (
     ContentFilterFinishReasonError,
+    IncompleteStreamError,
     InvalidRequestError,
     LengthFinishReasonError,
     ProviderError,
@@ -1196,7 +1197,7 @@ async def test_gemini_incomplete_stream_yields_partial_text_then_raises(
         partial = await anext(stream)
         assert partial.choices[0].delta.content == "partial"
         assert partial.choices[0].finish_reason is None
-        with pytest.raises(ProviderError, match="stream ended before the provider sent a finish reason"):
+        with pytest.raises(IncompleteStreamError, match="stream ended before the provider sent a finish reason"):
             await anext(stream)
     finally:
         await provider.client.aio.aclose()

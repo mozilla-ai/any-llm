@@ -10,7 +10,13 @@ from sarvamai.types.chat_completion_chunk import ChatCompletionChunk as SarvamCh
 
 from any_llm import AnyLLM
 from any_llm.constants import LLMProvider
-from any_llm.exceptions import AuthenticationError, MissingApiKeyError, ProviderError, RateLimitError
+from any_llm.exceptions import (
+    AuthenticationError,
+    IncompleteStreamError,
+    MissingApiKeyError,
+    ProviderError,
+    RateLimitError,
+)
 from any_llm.providers.sarvam import SarvamProvider
 from any_llm.providers.sarvam.utils import _convert_chunk, _convert_models_list, _convert_response
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
@@ -488,7 +494,7 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
     stream = _sarvam_completion_stream([_stream_event(None), _stream_event(None)])
 
     assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(stream)
 
 

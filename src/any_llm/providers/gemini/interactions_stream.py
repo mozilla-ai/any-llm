@@ -37,7 +37,7 @@ from openai.types.responses import (
     ResponseTextDoneEvent,
 )
 
-from any_llm.exceptions import ProviderError
+from any_llm.exceptions import IncompleteStreamError, ProviderError
 from any_llm.logging import logger
 from any_llm.utils.aio import aclose_quietly
 
@@ -145,7 +145,8 @@ class _TextStreamState:
         return converted, terminal
 
     def incomplete(self) -> NoReturn:
-        _raise_stream_error("Gemini interaction stream ended before interaction.completed")
+        msg = "Gemini interaction stream ended before interaction.completed"
+        raise IncompleteStreamError(msg, provider_name="gemini")
 
     def _next_sequence(self) -> int:
         sequence = self.sequence

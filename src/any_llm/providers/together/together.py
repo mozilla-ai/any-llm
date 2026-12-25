@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import BatchNotCompleteError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import BatchNotCompleteError, IncompleteStreamError, ProviderError, UnsupportedParameterError
 from any_llm.logging import logger
 from any_llm.types.batch import BatchResult, BatchResultError, BatchResultItem
 from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
@@ -297,7 +297,7 @@ class TogetherProvider(AnyLLM):
                 "The stream ended before the provider sent a finish_reason for choice(s) "
                 f"{sorted(unfinished)}; the response is incomplete."
             )
-            raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
+            raise IncompleteStreamError(msg, provider_name=self.PROVIDER_NAME)
 
     @override
     async def _acompletion(

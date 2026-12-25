@@ -12,7 +12,7 @@ import pytest
 from ollama import ChatResponse as OllamaChatResponse
 from ollama import Message as OllamaMessage
 
-from any_llm.exceptions import InvalidRequestError, ProviderError
+from any_llm.exceptions import IncompleteStreamError, InvalidRequestError
 from any_llm.providers.ollama.ollama import OllamaProvider
 from any_llm.providers.ollama.utils import (
     _create_chat_completion_from_ollama_response,
@@ -1261,7 +1261,7 @@ async def test_streaming_completion_raises_if_ollama_never_reports_done(has_part
             chunk = await anext(stream)
             assert chunk.choices[0].delta.content == "Half an answer"
             assert chunk.choices[0].finish_reason is None
-        with pytest.raises(ProviderError, match="before Ollama sent done=true"):
+        with pytest.raises(IncompleteStreamError, match="before Ollama sent done=true"):
             await anext(stream)
     finally:
         await provider.client._client.aclose()
@@ -1280,7 +1280,7 @@ def test_sync_streaming_completion_raises_if_ollama_never_reports_done() -> None
         assert isinstance(stream, Iterator)
         first = next(stream)
         assert first.choices[0].finish_reason is None
-        with pytest.raises(ProviderError, match="before Ollama sent done=true"):
+        with pytest.raises(IncompleteStreamError, match="before Ollama sent done=true"):
             next(stream)
 
 

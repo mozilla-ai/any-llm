@@ -34,7 +34,7 @@ from anthropic.types.stop_reason import StopReason
 from pydantic import BaseModel
 from typing_extensions import override
 
-from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import IncompleteStreamError, InvalidRequestError, UnsupportedParameterError
 from any_llm.providers.anthropic.anthropic import AnthropicProvider
 from any_llm.providers.anthropic.utils import (
     DEFAULT_MAX_TOKENS,
@@ -3076,7 +3076,7 @@ async def test_streaming_completion_raises_if_anthropic_never_sends_message_stop
         )
         assert isinstance(stream, AsyncIterator)
         chunks: list[Any] = []
-        with pytest.raises(ProviderError, match="before Anthropic sent message_stop") as raised:
+        with pytest.raises(IncompleteStreamError, match="before Anthropic sent message_stop") as raised:
             await _consume(stream, chunks)
         assert raised.value.provider_name == "anthropic"
         assert _chunk_text(chunks) == ("A traditional" if include_text else "")
@@ -3103,7 +3103,7 @@ async def test_streaming_completion_raises_when_stop_reason_arrives_without_mess
         )
         assert isinstance(stream, AsyncIterator)
         chunks: list[Any] = []
-        with pytest.raises(ProviderError, match="before Anthropic sent message_stop"):
+        with pytest.raises(IncompleteStreamError, match="before Anthropic sent message_stop"):
             await _consume(stream, chunks)
         assert _chunk_text(chunks) == "A traditional"
         assert _finish_reasons(chunks) == ["stop"]
@@ -3200,7 +3200,7 @@ async def test_streaming_messages_raises_if_anthropic_never_sends_message_stop()
         )
         assert isinstance(stream, AsyncIterator)
         events: list[Any] = []
-        with pytest.raises(ProviderError, match="Messages stream ended before Anthropic sent message_stop"):
+        with pytest.raises(IncompleteStreamError, match="Messages stream ended before Anthropic sent message_stop"):
             await _consume(stream, events)
         assert [event.type for event in events] == ["message_start", "content_block_start", "content_block_delta"]
     finally:
@@ -3241,7 +3241,7 @@ def test_sync_streaming_completion_raises_if_anthropic_never_sends_message_stop(
         )
         assert isinstance(stream, Iterator)
         chunks: list[Any] = []
-        with pytest.raises(ProviderError, match="before Anthropic sent message_stop"):
+        with pytest.raises(IncompleteStreamError, match="before Anthropic sent message_stop"):
             _consume_sync(stream, chunks)
         assert _chunk_text(chunks) == "A traditional"
     finally:
@@ -3259,7 +3259,7 @@ def test_sync_streaming_messages_raises_if_anthropic_never_sends_message_stop() 
         )
         assert isinstance(stream, Iterator)
         events: list[Any] = []
-        with pytest.raises(ProviderError, match="Messages stream ended before Anthropic sent message_stop"):
+        with pytest.raises(IncompleteStreamError, match="Messages stream ended before Anthropic sent message_stop"):
             _consume_sync(stream, events)
         assert [event.type for event in events] == ["message_start", "content_block_start", "content_block_delta"]
     finally:

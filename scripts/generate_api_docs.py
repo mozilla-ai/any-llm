@@ -1324,9 +1324,14 @@ def generate_exceptions_page() -> str:
         ):
             exception_classes.append(name)
 
-    for i, name in enumerate(exception_classes):
-        prefix = "└── " if i == len(exception_classes) - 1 else "├── "
-        parts.append(f"{prefix}{name}")
+    def append_subclasses(parent: type, indent: str) -> None:
+        children = [name for name in exception_classes if getattr(exc_module, name).__base__ is parent]
+        for i, name in enumerate(children):
+            last = i == len(children) - 1
+            parts.append(f"{indent}{'└── ' if last else '├── '}{name}")
+            append_subclasses(getattr(exc_module, name), indent + ("    " if last else "│   "))
+
+    append_subclasses(exc_module.AnyLLMError, "")
 
     parts.append("```")
 
@@ -1365,6 +1370,10 @@ def generate_exceptions_page() -> str:
         ("AuthenticationError", "Raised when authentication with the provider fails (invalid or missing API key)."),
         ("InvalidRequestError", "Raised when the request to the provider is malformed or contains invalid parameters."),
         ("ProviderError", "Raised when the provider encounters an internal error (5xx-class errors)."),
+        (
+            "IncompleteStreamError",
+            "Raised when a provider's stream closes before its completing event, leaving a partial response.",
+        ),
         ("ContentFilterError", "Raised when content is blocked by the provider's safety filter."),
         ("ModelNotFoundError", "Raised when the requested model is not found or not available."),
         ("ContextLengthExceededError", "Raised when the input exceeds the model's maximum context length."),
@@ -1380,7 +1389,7 @@ def generate_exceptions_page() -> str:
         parts.append("")
         parts.append(desc)
         parts.append("")
-        parts.append(f"```\nclass {name}(AnyLLMError): ...\n```")
+        parts.append(f"```\nclass {name}({cls.__base__.__name__}): ...\n```")
         parts.append("")
         parts.append(f'Default message: `"{cls.default_message}"`')
 
@@ -1473,12 +1482,14 @@ class UnsupportedParameterError(AnyLLMError):
 | Out of credits or quota | `InsufficientFundsError` | 402 responses |
 | Bad gateway upstream of the provider | `UpstreamProviderError` | 502 responses |
 | Provider timed out at its gateway | `GatewayTimeoutError` | 504 responses |
-| Provider internal / network error | `ProviderError` | Other 5xx responses, timeouts, connection errors |"""
+| Provider internal / network error | `ProviderError` | Other 5xx responses, timeouts, connection errors |
+| Stream cut before it completed | `IncompleteStreamError` | Connection closed before a `finish_reason` |"""
     )
     parts.append("")
     parts.append(
         '{% hint style="warning" %}\n'
-        "Every exception above is a **separate** subclass of `AnyLLMError`, not of each other. "
+        "Every exception above is a **separate** subclass of `AnyLLMError`, not of each other, except "
+        "`IncompleteStreamError`, which is a `ProviderError`. "
         "A model-not-found error will not be caught by `except InvalidRequestError`, and "
         "`InsufficientFundsError`, `UpstreamProviderError`, and `GatewayTimeoutError` will not be caught by "
         "`except ProviderError`. Catch `AnyLLMError` if you want all of them.\n"

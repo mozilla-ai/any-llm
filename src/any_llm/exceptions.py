@@ -122,6 +122,17 @@ class ProviderError(AnyLLMError):
     default_message = "Provider error"
 
 
+class IncompleteStreamError(ProviderError):
+    """Raised when a provider's stream closes before its completing event.
+
+    Chunks received before the cut have already been yielded, so the response is
+    partial. The completing event is the provider's own: a ``finish_reason``,
+    Anthropic's ``message_stop``, Cohere's ``message-end``, Ollama's ``done``.
+    """
+
+    default_message = "The stream ended before the response was complete"
+
+
 class ContentFilterError(AnyLLMError):
     """Raised when content is blocked by the provider's safety filter."""
 
