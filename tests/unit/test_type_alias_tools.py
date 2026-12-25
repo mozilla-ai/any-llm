@@ -148,6 +148,16 @@ def test_type_alias_that_cannot_be_evaluated_is_a_string(alias_class: Any, name:
 
 
 @pytest.mark.parametrize("alias_class", ALIAS_CLASSES)
+def test_type_alias_of_a_class_that_cannot_be_evaluated_is_a_string(alias_class: Any) -> None:
+    @dataclass
+    class Record:
+        value: "Unavailable"  # type: ignore[name-defined]  # noqa: F821
+
+    assert _schema(alias_class("Alias", Record)) == {"type": "string"}
+    assert _schema(alias_class("Alias", list_of[Record])) == {"type": "string"}
+
+
+@pytest.mark.parametrize("alias_class", ALIAS_CLASSES)
 def test_type_alias_with_variadic_parameters_is_a_string(alias_class: Any) -> None:
     unpacked: Any = typing_extensions.Unpack[Ts]
     handler: Any = alias_class("Handler", Callable[P, int], type_params=(P,))

@@ -214,6 +214,9 @@ def _python_type_to_json_schema(python_type: Any) -> dict[str, Any]:
         token = _EXPANDING_TYPES.set(expanding | {unwrapped})
         try:
             return _python_type_to_json_schema(_resolve_type_alias(unwrapped))
+        except NameError:
+            # A field of the aliased class names something unavailable at runtime.
+            return _python_type_to_json_schema(Any)
         finally:
             _EXPANDING_TYPES.reset(token)
     if not _is_typeddict(unwrapped) and not (
