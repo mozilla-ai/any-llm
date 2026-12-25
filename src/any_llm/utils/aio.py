@@ -30,9 +30,20 @@ async def aclose_quietly(async_iter: object) -> None:
     close = getattr(async_iter, "aclose", None) or getattr(async_iter, "close", None)
     if callable(close):
         with contextlib.suppress(Exception):
-            maybe_awaitable = close()
-            if inspect.isawaitable(maybe_awaitable):
-                await maybe_awaitable
+            try:
+                maybe_awaitable = close()
+                if inspect.isawaitable(maybe_awaitable):
+                    await maybe_awaitable
+            except asyncio.CancelledError:
+                # A close that raises CancelledError on its own is just
+                # a failing close (CancelledError is a BaseException,
+                # so the suppress above never caught it); suppress it
+                # like any other so cleanup cannot replace the stream's
+                # outcome. A real cancellation of this task still
+                # propagates, so a cancelled task ends cancelled.
+                task = asyncio.current_task()
+                if task is not None and task.cancelling() > 0:
+                    raise
 
 
 async def aclose_sdk_client(client: object) -> None:
@@ -325,7 +336,7 @@ def _async_source_to_sync_iter(
             finally:
                 await aclose_quietly(async_iter)
         except asyncio.CancelledError as exc:
-            if on_demand and not cancel_event.is_set():
+            if not cancel_event.is_set():
                 output_queue.put(exc)
         except Exception as exc:
             output_queue.put(exc)
