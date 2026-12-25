@@ -2282,6 +2282,13 @@ def test_convert_list_models_response_reads_a_string_created(created: str) -> No
     assert model.created == 1798163397
 
 
+def test_convert_list_models_response_keeps_a_numeric_string_as_epoch_seconds() -> None:
+    # Eight digits are also a valid ISO 8601 basic date.
+    [model] = BaseOpenAIProvider._convert_list_models_response([{"id": "bare-model", "created": "20260101"}])
+
+    assert model.created == 20260101
+
+
 def test_convert_list_models_response_rejects_a_created_that_is_not_a_date() -> None:
     with pytest.raises(ValidationError, match="created"):
         BaseOpenAIProvider._convert_list_models_response([{"id": "bare-model", "created": "yesterday"}])

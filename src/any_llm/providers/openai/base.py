@@ -86,8 +86,9 @@ def _validate_listed_model(model: Any) -> Model:
         data["owned_by"] = "unknown"
     if data.get("created") is None:
         data["created"] = 0
-    elif isinstance(data["created"], str):
-        # A string that is not a date is left as is for validation to judge.
+    elif isinstance(data["created"], str) and not data["created"].isdigit():
+        # Digits are epoch seconds, and ``fromisoformat`` would read eight of them as a date. A
+        # string that is not a date is left as is for validation to judge.
         with suppress(ValueError):
             created = datetime.fromisoformat(data["created"])
             data["created"] = int(created.replace(tzinfo=created.tzinfo or UTC).timestamp())
