@@ -1,4 +1,5 @@
 import json
+import logging
 import tempfile
 from datetime import UTC, datetime
 from typing import Any
@@ -620,3 +621,55 @@ async def test_acreate_batch_passes_anthropic_native_fields() -> None:
     )
 
     assert {key: params.get(key) for key in native} == native
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_honors_max_completion_tokens() -> None:
+    """Test _acreate_batch uses max_completion_tokens for Anthropic's max_tokens."""
+    pytest.importorskip("anthropic")
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "max_completion_tokens": 300,
+            "messages": [{"role": "user", "content": "Hi"}],
+        }
+    )
+
+    assert params["max_tokens"] == 300
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_max_completion_tokens_wins_over_max_tokens(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test _acreate_batch prefers max_completion_tokens when both limits are present."""
+    pytest.importorskip("anthropic")
+
+    with caplog.at_level(logging.WARNING):
+        params = await _batch_request_params(
+            {
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 100,
+                "max_completion_tokens": 300,
+                "messages": [{"role": "user", "content": "Hi"}],
+            }
+        )
+
+    assert params["max_tokens"] == 300
+    assert "Ignoring max_tokens (100) in favor of max_completion_tokens (300)" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_defaults_max_tokens_when_no_limit() -> None:
+    """Test _acreate_batch keeps the 1024 default when neither limit is sent."""
+    pytest.importorskip("anthropic")
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "Hi"}],
+        }
+    )
+
+    assert params["max_tokens"] == 1024
