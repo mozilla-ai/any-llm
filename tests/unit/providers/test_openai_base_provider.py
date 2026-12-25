@@ -70,6 +70,7 @@ from any_llm.types.completion import (
 from any_llm.types.messages import (
     ContentBlockDeltaEvent,
     ContentBlockStartEvent,
+    ContentBlockStopEvent,
     InputJSONDelta,
     MessageDeltaEvent,
     MessageResponse,
@@ -2075,6 +2076,166 @@ def test_responses_stream_incomplete_function_call_stop_reason_precedence(
     assert any(e.type == "content_block_stop" for e in events)
     message_delta = next(e for e in events if isinstance(e, MessageDeltaEvent))
     assert message_delta.delta.stop_reason == expected_stop_reason
+    assert isinstance(events[-1], MessageStopEvent)
+
+
+@pytest.mark.parametrize(
+    ("unsupported_type", "emit_done", "end_event_type"),
+    [
+        ("web_search_call", True, "response.completed"),
+        ("compaction", False, "response.completed"),
+        ("file_search_call", True, "response.incomplete"),
+        ("code_interpreter_call", False, "response.incomplete"),
+        ("mcp_call", True, "response.completed"),
+        (None, True, "response.completed"),
+    ],
+)
+def test_responses_stream_skips_unsupported_output_items(
+    unsupported_type: str | None,
+    emit_done: bool,
+    end_event_type: str,
+) -> None:
+    unsupported_item: dict[str, Any] = {"id": "other-1"}
+    if unsupported_type is not None:
+        unsupported_item["type"] = unsupported_type
+
+    stream: list[dict[str, Any]] = [
+        {"type": "response.created", "response": {"id": "resp-1", "model": "gpt-5.6"}},
+        {"type": "response.output_item.added", "item": unsupported_item},
+        {"type": "response.output_text.delta", "item_id": "other-1", "delta": "ignored"},
+        {"type": "response.reasoning_text.delta", "item_id": "other-1", "delta": "ignored"},
+        {"type": "response.function_call_arguments.delta", "item_id": "other-1", "delta": "{}"},
+    ]
+    if emit_done:
+        stream.append({"type": "response.output_item.done", "item": unsupported_item})
+    stream.extend(
+        [
+            {"type": "response.output_item.added", "item": {"type": "message", "id": "msg-1"}},
+            {"type": "response.output_text.delta", "item_id": "msg-1", "delta": "Answer"},
+            {"type": "response.output_item.done", "item": {"type": "message", "id": "msg-1"}},
+            {
+                "type": end_event_type,
+                "response": {"usage": {"input_tokens": 5, "output_tokens": 2}},
+            },
+        ]
+    )
+
+    state = ResponsesStreamingState()
+    events = [e for event in stream for e in response_stream_event_to_message_events(event, state)]
+
+    starts = [e for e in events if isinstance(e, ContentBlockStartEvent)]
+    stops = [e for e in events if isinstance(e, ContentBlockStopEvent)]
+    deltas = [e for e in events if isinstance(e, ContentBlockDeltaEvent)]
+    assert [(e.index, e.content_block.type) for e in starts] == [(0, "text")]
+    assert [e.index for e in stops] == [0]
+    assert [(e.index, e.delta.text) for e in deltas if isinstance(e.delta, TextDelta)] == [(0, "Answer")]
+    assert isinstance(events[-1], MessageStopEvent)
+
+    non_streaming = response_to_message_response(
+        {
+            "id": "resp-1",
+            "model": "gpt-5.6",
+            "status": "completed",
+            "output": [
+                unsupported_item,
+                {"type": "message", "content": [{"type": "output_text", "text": "Answer"}]},
+            ],
+        }
+    )
+    assert [block.type for block in non_streaming.content] == ["text"]
+
+
+@pytest.mark.parametrize(
+    ("include_created", "end_event_type", "expected_stop_reason"),
+    [
+        (False, "response.completed", "end_turn"),
+        (True, "response.incomplete", "max_tokens"),
+    ],
+)
+def test_responses_stream_unsupported_only_emits_empty_text_block(
+    include_created: bool,
+    end_event_type: str,
+    expected_stop_reason: str,
+) -> None:
+    stream: list[dict[str, Any]] = []
+    if include_created:
+        stream.append({"type": "response.created", "response": {"id": "resp-1", "model": "gpt-5.6"}})
+    stream.extend(
+        [
+            {"type": "response.output_item.added", "item": {"type": "web_search_call", "id": "ws-1"}},
+            {"type": "response.output_item.done", "item": {"type": "web_search_call", "id": "ws-1"}},
+            {"type": end_event_type, "response": {"usage": None}},
+        ]
+    )
+
+    state = ResponsesStreamingState()
+    events = [e for event in stream for e in response_stream_event_to_message_events(event, state)]
+
+    assert [e.type for e in events] == [
+        "message_start",
+        "content_block_start",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    ]
+    start = events[1]
+    stop = events[2]
+    delta = events[3]
+    assert isinstance(start, ContentBlockStartEvent)
+    assert start.index == 0
+    assert start.content_block == TextBlock(type="text", text="")
+    assert isinstance(stop, ContentBlockStopEvent)
+    assert stop.index == 0
+    assert isinstance(delta, MessageDeltaEvent)
+    assert delta.delta.stop_reason == expected_stop_reason
+
+    non_streaming = response_to_message_response(
+        {
+            "id": "resp-1",
+            "model": "gpt-5.6",
+            "status": "incomplete" if end_event_type == "response.incomplete" else "completed",
+            "output": [{"type": "web_search_call", "id": "ws-1"}],
+        }
+    )
+    assert non_streaming.content == [TextBlock(type="text", text="")]
+    assert non_streaming.stop_reason == expected_stop_reason
+
+
+@pytest.mark.asyncio
+async def test_convert_responses_stream_skips_unsupported_items_between_supported_blocks() -> None:
+    raw_events: list[dict[str, Any]] = [
+        {"type": "response.created", "response": {"id": "resp-1", "model": "gpt-5.6"}},
+        {"type": "response.output_item.added", "item": {"type": "reasoning", "id": "rs-1"}},
+        {"type": "response.reasoning_summary_text.delta", "item_id": "rs-1", "delta": "Step 1"},
+        {"type": "response.output_item.done", "item": {"type": "reasoning", "id": "rs-1"}},
+        {"type": "response.output_item.added", "item": {"type": "web_search_call", "id": "ws-1"}},
+        {"type": "response.output_item.done", "item": {"type": "web_search_call", "id": "ws-1"}},
+        {"type": "response.output_item.added", "item": {"type": "message", "id": "msg-1"}},
+        {"type": "response.output_text.delta", "item_id": "msg-1", "delta": "Done"},
+        {"type": "response.output_item.done", "item": {"type": "message", "id": "msg-1"}},
+        {
+            "type": "response.output_item.added",
+            "item": {"type": "function_call", "id": "fc-1", "call_id": "call_1", "name": "lookup"},
+        },
+        {"type": "response.function_call_arguments.delta", "item_id": "fc-1", "delta": "{}"},
+        {"type": "response.output_item.done", "item": {"type": "function_call", "id": "fc-1"}},
+        {"type": "response.completed", "response": {"usage": {"input_tokens": 10, "output_tokens": 4}}},
+    ]
+
+    async def event_stream() -> AsyncIterator[Any]:
+        for event in raw_events:
+            yield event
+
+    events = [event async for event in convert_responses_stream(event_stream())]
+
+    starts = [e for e in events if isinstance(e, ContentBlockStartEvent)]
+    stops = [e for e in events if isinstance(e, ContentBlockStopEvent)]
+    assert [(e.index, e.content_block.type) for e in starts] == [
+        (0, "thinking"),
+        (1, "text"),
+        (2, "tool_use"),
+    ]
+    assert [e.index for e in stops] == [0, 1, 2]
     assert isinstance(events[-1], MessageStopEvent)
 
 
