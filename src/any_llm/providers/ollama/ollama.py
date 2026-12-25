@@ -336,20 +336,24 @@ class OllamaProvider(AnyLLM):
                 for tool_call in tool_calls:
                     if tool_call.get("id"):
                         tool_names_by_call_id[tool_call["id"]] = tool_call["function"]["name"]
+                text_content, images = self._extract_images_from_message(input_message)
                 cleaned_message = {
                     "role": "assistant",
-                    "content": input_message.get("content") or "",
+                    "content": text_content or "",
                     "tool_calls": _convert_tool_calls(tool_calls),
                 }
+                if images:
+                    cleaned_message["images"] = images
             else:
                 cleaned_message = input_message.copy()
 
-                if input_message["role"] == "user":
-                    text_content, user_images = self._extract_images_from_message(input_message)
+                # Ollama takes a plain string for every role, so flatten content parts here too.
+                text_content, images = self._extract_images_from_message(input_message)
+                if "content" in input_message:
                     cleaned_message["content"] = text_content
 
-                    if user_images:
-                        cleaned_message["images"] = user_images
+                if images:
+                    cleaned_message["images"] = images
 
             cleaned_messages.append(cleaned_message)
 
