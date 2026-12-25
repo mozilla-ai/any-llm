@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
+from any_llm.exceptions import UnsupportedParameterError
 from any_llm.utils.streaming import raise_on_incomplete_stream
 from any_llm.utils.structured_output import get_json_schema
 from any_llm.utils.token_limit import resolve_output_token_limit
@@ -19,7 +20,7 @@ try:
     from xai_sdk import AsyncClient as XaiAsyncClient
     from xai_sdk.chat import Chunk as XaiChunk
     from xai_sdk.chat import Response as XaiResponse
-    from xai_sdk.chat import assistant, required_tool, system, tool_result, user
+    from xai_sdk.chat import assistant, developer, required_tool, system, tool_result, user
     from xai_sdk.proto import chat_pb2
 
     from .utils import (
@@ -51,6 +52,22 @@ def _close_client(client: XaiAsyncClient) -> None:
     for channel in (client._api_channel, client._management_channel):
         with contextlib.suppress(Exception):
             channel._channel.close()  # type: ignore[union-attr]
+
+
+def _text_parts(content: str | list[Any], role: str) -> list[str]:
+    """Return the text of a message given as a string or as OpenAI text parts.
+
+    The Messages bridge always sends content as a list of parts, which the xAI SDK
+    cannot take as is.
+    """
+    if isinstance(content, str):
+        return [content]
+    if all(
+        isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str) for part in content
+    ):
+        return [part["text"] for part in content]
+    msg = "messages"
+    raise UnsupportedParameterError(msg, "xai", f"xAI accepts text content only, in a '{role}' message.")
 
 
 class XaiProvider(AnyLLM):
@@ -216,11 +233,13 @@ class XaiProvider(AnyLLM):
         xai_messages = []
         for message in params.messages:
             if message["role"] == "user":
-                xai_messages.append(user(message["content"]))
+                xai_messages.append(user(*_text_parts(message["content"], "user")))
             elif message["role"] == "assistant":
                 content = message.get("content")
                 xai_message = (
-                    assistant(content) if content is not None else chat_pb2.Message(role=chat_pb2.ROLE_ASSISTANT)
+                    assistant(*_text_parts(content, "assistant"))
+                    if content is not None
+                    else chat_pb2.Message(role=chat_pb2.ROLE_ASSISTANT)
                 )
                 for tool_call in message.get("tool_calls") or []:
                     function = tool_call["function"]
@@ -239,9 +258,13 @@ class XaiProvider(AnyLLM):
                     )
                 xai_messages.append(xai_message)
             elif message["role"] == "system":
-                xai_messages.append(system(message["content"]))
+                xai_messages.append(system(*_text_parts(message["content"], "system")))
+            elif message["role"] == "developer":
+                xai_messages.append(developer(*_text_parts(message["content"], "developer")))
             elif message["role"] == "tool":
-                xai_messages.append(tool_result(message["content"], tool_call_id=message.get("tool_call_id")))
+                # A tool that returned nothing can have None content, which is sent as an empty result.
+                result = "\n".join(_text_parts(message["content"] or "", "tool"))
+                xai_messages.append(tool_result(result, tool_call_id=message.get("tool_call_id")))
         if params.tools is not None:
             kwargs["tools"] = _convert_openai_tools_to_xai_tools(params.tools)
 
