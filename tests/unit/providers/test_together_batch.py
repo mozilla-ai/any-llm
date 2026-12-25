@@ -309,3 +309,22 @@ async def test_aretrieve_batch_results_without_output_file_is_empty() -> None:
 
     assert result.results == []
     mock_client.files.content.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_aretrieve_batch_results_reads_error_file() -> None:
+    provider, mock_client = make_provider()
+    mock_client.batches.retrieve = AsyncMock(
+        return_value=make_batch_job(status="COMPLETED", output_file_id=None, error_file_id="file-err"),
+    )
+    mock_client.files.content = AsyncMock(
+        return_value=make_output_file({"custom_id": "req-1", "error": {"code": "rate_limit", "message": "slow down"}}),
+    )
+
+    result = await provider._aretrieve_batch_results("batch-123")
+
+    mock_client.files.content.assert_awaited_once_with("file-err")
+    (failed,) = result.results
+    assert failed.custom_id == "req-1"
+    assert failed.error is not None
+    assert failed.error.message == "slow down"

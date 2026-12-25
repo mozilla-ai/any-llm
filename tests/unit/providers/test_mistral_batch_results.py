@@ -275,3 +275,50 @@ async def test_aretrieve_batch_results_unexpected_format() -> None:
         assert result.results[0].error is not None
         assert result.results[0].error.code == "unknown"
         assert result.results[0].error.message == "Unexpected response format"
+
+
+@pytest.mark.asyncio
+async def test_aretrieve_batch_results_reads_error_file() -> None:
+    """Mistral writes failed requests to the error file, with the error body as a JSON string."""
+    pytest.importorskip("mistralai")
+    from any_llm.providers.mistral.mistral import MistralProvider
+    from any_llm.types.batch import BatchResultError
+
+    line = {
+        "custom_id": "req-1",
+        "response": {
+            "status_code": 400,
+            "body": json.dumps(
+                {"object": "error", "message": "Invalid model", "type": "invalid_model", "code": "1500"}
+            ),
+        },
+        "error": None,
+    }
+
+    with patch("any_llm.providers.mistral.mistral.Mistral") as mocked_mistral:
+        provider = MistralProvider(api_key="test-api-key")
+        batch_job = Mock(
+            id="batch-123",
+            input_files=["file-in"],
+            endpoint="/v1/chat/completions",
+            status=Mock(value="SUCCESS"),
+            created_at=1700000000,
+            total_requests=1,
+            completed_requests=1,
+            succeeded_requests=0,
+            failed_requests=1,
+            errors=[],
+            metadata=None,
+            output_file=None,
+            error_file="file-err",
+            started_at=None,
+            completed_at=None,
+        )
+        mocked_mistral.return_value.batch.jobs.get_async = AsyncMock(return_value=batch_job)
+        download = AsyncMock(return_value=Mock(text=json.dumps(line) + "\n"))
+        mocked_mistral.return_value.files.download_async = download
+
+        result = await provider._aretrieve_batch_results("batch-123")
+
+        download.assert_awaited_once_with(file_id="file-err")
+        assert [item.error for item in result.results] == [BatchResultError(code="1500", message="Invalid model")]
