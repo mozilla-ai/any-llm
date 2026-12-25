@@ -1,6 +1,8 @@
 import asyncio
 import json
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
+from contextlib import suppress
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
@@ -67,21 +69,28 @@ if TYPE_CHECKING:
 
 
 def _validate_listed_model(model: Any) -> Model:
-    """Validate one ``/models`` entry, filling the OpenAI fields a gateway left out.
+    """Validate one ``/models`` entry, filling or converting the OpenAI fields a gateway got wrong.
 
     The OpenAI SDK builds its objects without validating, so an entry missing
     ``owned_by``, ``created`` or ``object`` (TokenHub omits ``owned_by``) only
-    fails here, where it would otherwise refuse the whole listing.
+    fails here, where it would otherwise refuse the whole listing. So does an ISO 8601
+    ``created`` (Telnyx sends one), which is read as UTC unless it states an offset.
     """
     if isinstance(model, Model):
         return model
-    data: dict[str, Any] = model.model_dump() if isinstance(model, BaseModel) else dict(model)
+    # ``warnings=False``: a field of the wrong type is converted or rejected below.
+    data: dict[str, Any] = model.model_dump(warnings=False) if isinstance(model, BaseModel) else dict(model)
     if data.get("object") is None:
         data["object"] = "model"
     if data.get("owned_by") is None:
         data["owned_by"] = "unknown"
     if data.get("created") is None:
         data["created"] = 0
+    elif isinstance(data["created"], str):
+        # A string that is not a date is left as is for validation to judge.
+        with suppress(ValueError):
+            created = datetime.fromisoformat(data["created"])
+            data["created"] = int(created.replace(tzinfo=created.tzinfo or UTC).timestamp())
     return Model.model_validate(data)
 
 
