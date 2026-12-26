@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -884,6 +884,9 @@ def test_build_reasoning_directive_accepts_valid_mapping_and_object() -> None:
     assert build_reasoning_directive(reasoning=SimpleNamespace(effort="MEDIUM", max_tokens=256)) == {
         "effort": "medium",
         "max_tokens": 256,
+    }
+    assert build_reasoning_directive(reasoning=MappingProxyType({"effort": "HIGH"})) == {
+        "effort": "high",
     }
 
 
