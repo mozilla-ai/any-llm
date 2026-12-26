@@ -232,10 +232,20 @@ def _convert_response(response: V2ChatResponse, model: str) -> ChatCompletion:
         prompt_tokens_details=_prompt_tokens_details(response.usage) if response.usage else None,
     )
 
+    content = ""
+    thinking = ""
+    for item in response.message.content or []:
+        if item.type == "text":
+            content += item.text
+        elif item.type == "thinking":
+            thinking += item.thinking
+    reasoning = Reasoning(content=thinking) if thinking else None
+
     if response.finish_reason == "TOOL_CALL" and response.message.tool_calls:
         message = ChatCompletionMessage(
             role="assistant",
-            content=response.message.tool_plan,
+            content=(response.message.tool_plan or "") + content or None,
+            reasoning=reasoning,
             tool_calls=[
                 ChatCompletionMessageFunctionToolCall(
                     id=tc.id or "",
@@ -257,18 +267,8 @@ def _convert_response(response: V2ChatResponse, model: str) -> ChatCompletion:
             choices=[choice],
             usage=usage,
         )
-    content = ""
-    reasoning_content = None
 
-    if response.message.content and len(response.message.content) > 0:
-        for item in response.message.content:
-            if hasattr(item, "type"):
-                if item.type == "text" and hasattr(item, "text"):
-                    content += item.text
-                elif item.type == "thinking" and hasattr(item, "thinking"):
-                    reasoning_content = Reasoning(content=item.thinking)
-
-    message = ChatCompletionMessage(role="assistant", content=content, tool_calls=None, reasoning=reasoning_content)
+    message = ChatCompletionMessage(role="assistant", content=content, tool_calls=None, reasoning=reasoning)
     finish_reason = _map_cohere_finish_reason(response.finish_reason)
     if finish_reason == "tool_calls":
         # Reaching this branch means Cohere reported TOOL_CALL without any usable tool calls;

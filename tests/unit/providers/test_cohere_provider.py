@@ -9,11 +9,13 @@ import pytest
 from cohere.types import Usage as CohereUsage
 from cohere.types import UsageTokens
 from cohere.v2.types import (
+    ContentDeltaV2ChatStreamResponse,
     MessageEndV2ChatStreamResponse,
     ToolCallDeltaV2ChatStreamResponse,
     ToolCallEndV2ChatStreamResponse,
     ToolCallStartV2ChatStreamResponse,
     ToolPlanDeltaV2ChatStreamResponse,
+    V2ChatResponse,
 )
 from pydantic import BaseModel
 
@@ -863,6 +865,7 @@ def _mock_v2chat_response(tool_calls: list[Mock], tool_plan: str = "I'll help.")
     response.message = Mock()
     response.message.tool_calls = tool_calls
     response.message.tool_plan = tool_plan
+    response.message.content = None
     response.usage = CohereUsage(tokens=UsageTokens(input_tokens=10, output_tokens=20))
     return response
 
@@ -897,6 +900,90 @@ def test_convert_response_single_tool_call() -> None:
 
     assert len(result.choices[0].message.tool_calls) == 1  # type: ignore[arg-type]
     assert result.choices[0].message.tool_calls[0].id == "call_1"  # type: ignore[index]
+
+
+_WEATHER_CALL: dict[str, Any] = {
+    "id": "call_1",
+    "type": "function",
+    "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+}
+
+
+def _tool_call_response(**message: Any) -> V2ChatResponse:
+    return V2ChatResponse.model_validate(
+        {
+            "id": "resp-123",
+            "finish_reason": "TOOL_CALL",
+            "message": {"role": "assistant", "tool_calls": [_WEATHER_CALL], **message},
+        }
+    )
+
+
+def test_convert_response_tool_call_keeps_thinking_like_the_stream() -> None:
+    """The reasoning before a tool call is returned the same way with and without streaming."""
+    response = _tool_call_response(
+        content=[{"type": "thinking", "thinking": "I need the weather."}], tool_plan="Let me check."
+    )
+    events = [
+        ContentDeltaV2ChatStreamResponse.model_validate(
+            {"index": 0, "delta": {"message": {"content": {"thinking": "I need the weather."}}}}
+        ),
+        ToolPlanDeltaV2ChatStreamResponse.model_validate({"delta": {"message": {"tool_plan": "Let me check."}}}),
+        ToolCallStartV2ChatStreamResponse.model_validate(
+            {"index": 0, "delta": {"message": {"tool_calls": _WEATHER_CALL}}}
+        ),
+        ToolCallDeltaV2ChatStreamResponse.model_validate(
+            {"index": 0, "delta": {"message": {"tool_calls": {"function": {"arguments": '{"city": "Paris"}'}}}}}
+        ),
+        MessageEndV2ChatStreamResponse.model_validate({"delta": {"finish_reason": "TOOL_CALL"}}),
+    ]
+
+    message = _convert_response(response, model="command-a-reasoning-08-2025").choices[0].message
+    streamed = accumulate_chunks(
+        _create_openai_chunk_from_cohere_chunk(event, "command-a-reasoning-08-2025") for event in events
+    )
+
+    assert message.reasoning is not None
+    assert message.reasoning.content == "I need the weather."
+    assert message.model_dump() == streamed.choices[0].message.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_content"),
+    [
+        ({"content": [{"type": "text", "text": "Checking."}]}, "Checking."),
+        ({"tool_plan": "Plan. ", "content": [{"type": "text", "text": "Checking."}]}, "Plan. Checking."),
+        ({}, None),
+    ],
+)
+def test_convert_response_tool_call_keeps_text(message: dict[str, Any], expected_content: str | None) -> None:
+    result = _convert_response(_tool_call_response(**message), model="command-a-03-2025")
+
+    assert result.choices[0].message.content == expected_content
+    assert result.choices[0].message.reasoning is None
+
+
+def test_convert_response_joins_thinking_blocks() -> None:
+    response = V2ChatResponse.model_validate(
+        {
+            "id": "resp-123",
+            "finish_reason": "COMPLETE",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "First. "},
+                    {"type": "thinking", "thinking": "Second."},
+                    {"type": "text", "text": "Done."},
+                ],
+            },
+        }
+    )
+
+    message = _convert_response(response, model="command-a-reasoning-08-2025").choices[0].message
+
+    assert message.reasoning is not None
+    assert message.reasoning.content == "First. Second."
+    assert message.content == "Done."
 
 
 def test_streaming_tool_call_start_uses_chunk_index() -> None:
