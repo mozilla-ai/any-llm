@@ -494,3 +494,94 @@ def test_convert_streaming_chunk_keeps_cached_and_reasoning_tokens() -> None:
     assert usage.prompt_tokens_details.cached_tokens == 4
     assert usage.completion_tokens_details is not None
     assert usage.completion_tokens_details.reasoning_tokens == 2
+
+
+@pytest.mark.parametrize(
+    "response_format",
+    [
+        {"type": "json_object"},
+        {"type": "json_schema", "json_schema": {"name": "user", "schema": {"type": "object"}}},
+        {"type": "text"},
+    ],
+    ids=["json_object", "json_schema", "text"],
+)
+def test_convert_completion_params_forwards_dict_response_format(response_format: dict[str, Any]) -> None:
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+        response_format=response_format,
+    )
+    result = WatsonxProvider._convert_completion_params(params)
+    assert result["response_format"] == response_format
+
+
+@pytest.mark.parametrize(
+    "response_format",
+    [None, _NameModel, _NameDataclass],
+    ids=["none", "pydantic_model", "dataclass"],
+)
+def test_convert_completion_params_excludes_non_dict_response_format(
+    response_format: type[BaseModel] | type[Any] | None,
+) -> None:
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+        response_format=response_format,
+    )
+    result = WatsonxProvider._convert_completion_params(params)
+    assert "response_format" not in result
+
+
+def test_convert_completion_params_kwargs_overrides_dict_response_format() -> None:
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+        response_format={"type": "json_object"},
+    )
+    override_format = {"type": "text"}
+    result = WatsonxProvider._convert_completion_params(params, response_format=override_format)
+    assert result["response_format"] == override_format
+
+
+@_SKIP_PYTHON_314
+@pytest.mark.asyncio
+async def test_watsonx_non_streaming_forwards_dict_response_format() -> None:
+    messages = [{"role": "user", "content": "Return JSON"}]
+    response_format = {"type": "json_object"}
+
+    with mock_watsonx_provider() as (mock_model_instance, _mock_convert_response, _mock_model_inference):
+        provider = WatsonxProvider(api_key="test-api-key")
+        await provider._acompletion(
+            CompletionParams(model_id="test-model", messages=messages, response_format=response_format)
+        )
+
+        mock_model_instance.achat.assert_called_once_with(
+            messages=messages,
+            params={"response_format": response_format},
+        )
+
+
+@_SKIP_PYTHON_314
+@pytest.mark.asyncio
+async def test_watsonx_streaming_forwards_dict_response_format() -> None:
+    messages = [{"role": "user", "content": "Return JSON"}]
+    response_format = {"type": "json_schema", "json_schema": {"name": "user", "schema": {"type": "object"}}}
+
+    with mock_watsonx_streaming_provider() as (
+        mock_model_instance,
+        _mock_convert_streaming_chunk,
+        _mock_model_inference,
+    ):
+        provider = WatsonxProvider(api_key="test-api-key")
+        result = await provider._acompletion(
+            CompletionParams(model_id="test-model", messages=messages, response_format=response_format, stream=True)
+        )
+
+        assert isinstance(result, AsyncIterable)
+        chunks = [chunk async for chunk in result]
+        assert len(chunks) == 2
+
+        mock_model_instance.achat_stream.assert_called_once_with(
+            messages=messages,
+            params={"response_format": response_format},
+        )
