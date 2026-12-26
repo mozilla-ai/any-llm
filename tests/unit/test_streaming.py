@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from any_llm.types.completion import ChatCompletionChunk
+from any_llm.utils import streaming
 from any_llm.utils.streaming import ChatCompletionAccumulator, aaccumulate_chunks, accumulate_chunks
 
 
@@ -81,6 +83,28 @@ def test_tool_call_arguments_are_joined_per_index() -> None:
         ("call_a", "lookup", '{"q": "cats"}'),
         ("call_b", "weather", '{"city": "Paris"}'),
     ]
+
+
+def test_streamed_arguments_allocate_one_state_per_choice() -> None:
+    chunks = [
+        make_chunk(tool_call_delta(0, id="a", name="lookup", arguments='{"q":"'), index=0),
+        make_chunk(tool_call_delta(0, id="b", name="lookup", arguments='{"q":"'), index=1),
+        make_chunk(tool_call_delta(0, arguments="Tokyo"), index=1),
+        make_chunk(tool_call_delta(0, arguments="東京"), index=0),
+        make_chunk(tool_call_delta(0, arguments='"}'), index=0, finish_reason="tool_calls"),
+        make_chunk(tool_call_delta(0, arguments='"}'), index=1, finish_reason="tool_calls"),
+    ]
+
+    with patch.object(streaming, "_ChoiceState", wraps=streaming._ChoiceState) as choice_state:
+        completion = accumulate_chunks(chunks)
+
+    assert choice_state.call_count == 2
+    for choice, expected in zip(completion.choices, ['{"q":"東京"}', '{"q":"Tokyo"}'], strict=True):
+        calls = choice.message.tool_calls
+        assert calls is not None
+        assert len(calls) == 1
+        assert calls[0].type == "function"
+        assert calls[0].function.arguments == expected
 
 
 def test_tool_call_name_repeated_on_every_chunk_is_not_duplicated() -> None:
