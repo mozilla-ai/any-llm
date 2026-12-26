@@ -6,6 +6,7 @@ opt-in handling for reasoning capabilities.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from any_llm.types.model import Model
@@ -13,6 +14,8 @@ from any_llm.types.rerank import RerankMeta, RerankResponse, RerankResult, Reran
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+_REASONING_KEYS = frozenset({"effort", "max_tokens", "exclude", "enabled"})
 
 
 def build_reasoning_directive(
@@ -91,9 +94,22 @@ def convert_rerank_response(response: dict[str, Any]) -> RerankResponse:
 
 def _normalize_reasoning_obj(obj: Any) -> dict[str, Any]:
     """Normalize reasoning config to OpenRouter format."""
+    if isinstance(obj, Mapping):
+        unknown = sorted(str(key) for key in obj if key not in _REASONING_KEYS)
+        if unknown:
+            msg = (
+                f"Unknown reasoning key(s): {', '.join(unknown)}. Expected keys: {', '.join(sorted(_REASONING_KEYS))}."
+            )
+            raise ValueError(msg)
+    elif not any(hasattr(obj, key) for key in _REASONING_KEYS):
+        msg = (
+            f"Expected reasoning to be a mapping or config object with at least one of "
+            f"{', '.join(sorted(_REASONING_KEYS))}, got {type(obj).__name__}."
+        )
+        raise ValueError(msg)
 
     def _get(o: Any, k: str) -> Any:
-        return o.get(k) if isinstance(o, dict) else getattr(o, k, None)
+        return o.get(k) if isinstance(o, Mapping) else getattr(o, k, None)
 
     out: dict[str, Any] = {}
 

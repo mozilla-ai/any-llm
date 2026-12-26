@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,7 +20,7 @@ from any_llm.exceptions import (
     UnsupportedParameterError,
 )
 from any_llm.providers.openrouter import OpenrouterProvider
-from any_llm.providers.openrouter.utils import _convert_models_list
+from any_llm.providers.openrouter.utils import _convert_models_list, build_reasoning_directive
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionMessage,
@@ -842,3 +842,62 @@ async def test_arerank_reports_an_unreadable_response_as_a_provider_error(body: 
 
     with pytest.raises(ProviderError, match="openrouter returned a rerank response that is not valid"):
         await provider.arerank("qwen/qwen3-reranker-8b", "q", ["a"])
+
+
+@pytest.mark.parametrize(
+    "invalid_reasoning",
+    [
+        "high",
+        123,
+        True,
+        ["high"],
+        SimpleNamespace(foo=1),
+        object(),
+    ],
+)
+def test_build_reasoning_directive_rejects_invalid_type(invalid_reasoning: Any) -> None:
+    with pytest.raises(ValueError, match="Expected reasoning to be a mapping or config object"):
+        build_reasoning_directive(reasoning=invalid_reasoning)
+
+
+@pytest.mark.parametrize(
+    ("invalid_reasoning", "expected_key"),
+    [
+        ({"foo": 1}, "foo"),
+        ({"effort": "high", "bar": 2}, "bar"),
+    ],
+)
+def test_build_reasoning_directive_rejects_unknown_keys(invalid_reasoning: dict[str, Any], expected_key: str) -> None:
+    with pytest.raises(ValueError, match=f"Unknown reasoning key\\(s\\): {expected_key}"):
+        build_reasoning_directive(reasoning=invalid_reasoning)
+
+
+def test_build_reasoning_directive_accepts_valid_mapping_and_object() -> None:
+    assert build_reasoning_directive(
+        reasoning={"effort": "HIGH", "max_tokens": 500, "exclude": False, "enabled": True}
+    ) == {
+        "effort": "high",
+        "max_tokens": 500,
+        "exclude": False,
+        "enabled": True,
+    }
+    assert build_reasoning_directive(reasoning=SimpleNamespace(effort="MEDIUM", max_tokens=256)) == {
+        "effort": "medium",
+        "max_tokens": 256,
+    }
+    assert build_reasoning_directive(reasoning=MappingProxyType({"effort": "HIGH"})) == {
+        "effort": "high",
+    }
+
+
+def test_convert_completion_params_rejects_invalid_openrouter_reasoning() -> None:
+    params = CompletionParams(
+        model_id="openai/gpt-5",
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+
+    with pytest.raises(ValueError, match="Expected reasoning to be a mapping or config object"):
+        OpenrouterProvider._convert_completion_params(params, reasoning="high")
+
+    with pytest.raises(ValueError, match="Unknown reasoning key\\(s\\): foo"):
+        OpenrouterProvider._convert_completion_params(params, reasoning={"foo": 1})
