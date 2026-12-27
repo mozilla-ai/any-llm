@@ -2082,6 +2082,23 @@ def test_convert_tool_spec_nested_ref_only() -> None:
     assert decl.parameters_json_schema == raw_params
 
 
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+        {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None},
+    ],
+    ids=["nested_object", "optional"],
+)
+def test_convert_tool_spec_keeps_nested_parameter_schemas(parameter: dict[str, Any]) -> None:
+    """A nested object must not lose its fields, nor an optional integer become a string."""
+    raw_params = {"type": "object", "properties": {"value": parameter}}
+    tools = _convert_tool_spec([{"type": "function", "function": {"name": "f", "parameters": raw_params}}], "gemini")
+    decl = tools[0].function_declarations[0]  # type: ignore[index]
+    assert decl.parameters is None
+    assert decl.parameters_json_schema == raw_params
+
+
 def test_convert_tool_spec_mixed_ref_and_plain_tools() -> None:
     """Ref-bearing and plain tools in the same call should each take the appropriate path."""
     tools = _convert_tool_spec(
