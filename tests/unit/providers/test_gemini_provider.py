@@ -2099,6 +2099,21 @@ def test_convert_tool_spec_keeps_nested_parameter_schemas(parameter: dict[str, A
     assert decl.parameters_json_schema == raw_params
 
 
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        {"type": "object", "properties": {"city": {"type": "string"}}},
+        {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+    ],
+    ids=["nested_object", "optional"],
+)
+def test_convert_tool_spec_refuses_malformed_sibling_of_nested_parameter(parameter: dict[str, Any]) -> None:
+    """The raw route of a nested parameter must not let a malformed one beside it through."""
+    raw_params = {"type": "object", "properties": {"value": parameter, "unit": {"type": "string", "enum": 3}}}
+    with pytest.raises(InvalidRequestError, match="'f' has an invalid parameters schema"):
+        _convert_tool_spec([{"type": "function", "function": {"name": "f", "parameters": raw_params}}], "gemini")
+
+
 def test_convert_tool_spec_mixed_ref_and_plain_tools() -> None:
     """Ref-bearing and plain tools in the same call should each take the appropriate path."""
     tools = _convert_tool_spec(

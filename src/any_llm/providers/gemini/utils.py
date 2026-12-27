@@ -137,7 +137,7 @@ def _convert_tool_spec(tools: list[dict[str, Any] | Any], provider_name: str) ->
         function = tool["function"]
         params: dict[str, Any] = function.get("parameters") or {}
 
-        if _has_json_schema_refs(params) or _has_type_unions(params) or _has_nested_property_schemas(params):
+        if _has_json_schema_refs(params) or _has_type_unions(params):
             function_declarations.append(_raw_function_declaration(function, params))
             continue
 
@@ -174,6 +174,11 @@ def _convert_tool_spec(tools: list[dict[str, Any] | Any], provider_name: str) ->
             if any(error["type"] != "extra_forbidden" for error in exc.errors()):
                 msg = f"Tool {function['name']!r} has an invalid parameters schema: {exc.errors()[0]['msg']}"
                 raise InvalidRequestError(msg, provider_name=provider_name) from exc
+            function_declarations.append(_raw_function_declaration(function, params))
+            continue
+
+        # Checked only now, so that a malformed parameter beside a nested one is refused above.
+        if _has_nested_property_schemas(params):
             function_declarations.append(_raw_function_declaration(function, params))
             continue
 
