@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal, NewType, NotRequired, TypedDict
 
 import pytest
 from pydantic import BaseModel
+from typing_extensions import override
 
 from any_llm.tools import callable_to_tool, prepare_tools
 
@@ -317,3 +318,31 @@ def test_callable_to_tool_newtype_parameters() -> None:
     assert properties["users"]["items"] == {"type": "integer"}
     assert properties["owner"]["type"] == "integer"
     assert properties["quotas"]["additionalProperties"] == {"type": "integer"}
+
+
+def test_callable_to_tool_default_compared_by_identity() -> None:
+    """A default that overloads ``==`` elementwise, as numpy arrays and pandas objects do."""
+
+    class AmbiguousTruth:
+        def __bool__(self) -> bool:
+            msg = "The truth value of an array with more than one element is ambiguous."
+            raise ValueError(msg)
+
+    class ElementwiseEq:
+        @override
+        def __eq__(self, other: object) -> Any:
+            return AmbiguousTruth()
+
+        @override
+        def __hash__(self) -> int:
+            return 0
+
+    elementwise_default = ElementwiseEq()
+
+    def score(values: list[float], weights: Any = elementwise_default) -> str:
+        """Score values against weights."""
+        return "scored"
+
+    parameters = callable_to_tool(score)["function"]["parameters"]
+    assert parameters["required"] == ["values"]
+    assert "weights" in parameters["properties"]

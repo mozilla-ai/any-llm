@@ -78,7 +78,7 @@ def callable_to_tool(func: Callable[..., Any]) -> dict[str, Any]:
             "description": f"Parameter {param_name} of type {type_name}",
         }
 
-        if param.default == inspect.Parameter.empty:
+        if param.default is inspect.Parameter.empty:
             required.append(param_name)
 
     return {
