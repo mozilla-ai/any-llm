@@ -46,7 +46,9 @@ DEFAULT_MAX_TOKENS = 8192
 _CHAT_COMPLETION_BLOCK_TYPES = frozenset({"text", "tool_use", "thinking", "redacted_thinking"})
 _ANTHROPIC_CONTENT_FILTER_REFUSAL = "Response blocked by Anthropic content filtering."
 # OpenAI has no counterpart for the "stop_sequence" and "pause_turn" stop reasons, so those
-# fall through to the "stop" default. "refusal" (a safety stop) and
+# fall through to the "stop" default. `pause_turn` is still reported as
+# `extra_content["anthropic"]["stop_reason"]` so a paused turn is not mistaken for a finished one.
+# "refusal" (a safety stop) and
 # "model_context_window_exceeded" (the model ran out of context rather than out of max_tokens)
 # do have one, and without it a refused or truncated answer looks like a normal completion.
 # See https://docs.claude.com/en/docs/build-with-claude/handling-stop-reasons
@@ -384,6 +386,10 @@ def _create_openai_chunk_from_anthropic_chunk(
             delta = {"refusal": _ANTHROPIC_CONTENT_FILTER_REFUSAL}
         if stop_details := _refusal_stop_details(chunk.delta):
             delta["extra_content"] = {"anthropic": {"stop_details": stop_details}}
+        # `pause_turn` maps to finish_reason "stop", so keep the raw reason where a caller can see it.
+        if stop_reason == "pause_turn":
+            anthropic_extra = delta.setdefault("extra_content", {}).setdefault("anthropic", {})
+            anthropic_extra["stop_reason"] = stop_reason
 
     elif isinstance(chunk, MessageStopEvent):
         # The SDK stream helper attaches its accumulated snapshot, which keeps the inference_geo
@@ -575,6 +581,9 @@ def _convert_response(response: Message) -> ChatCompletion:
         anthropic_extra_content["signature"] = thinking_signature
     if stop_details := _refusal_stop_details(response):
         anthropic_extra_content["stop_details"] = stop_details
+    # `pause_turn` maps to finish_reason "stop", so keep the raw reason where a caller can see it.
+    if finish_reason_raw == "pause_turn":
+        anthropic_extra_content["stop_reason"] = finish_reason_raw
 
     message = ChatCompletionMessage(
         role="assistant",

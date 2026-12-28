@@ -1976,6 +1976,100 @@ def test_streaming_refusal_preserves_stop_details() -> None:
     }
 
 
+def test_non_streaming_pause_turn_preserves_stop_reason() -> None:
+    """A paused turn maps to finish_reason "stop", so the raw stop reason must stay visible."""
+    from anthropic.types import Message, ServerToolUseBlock, TextBlock, Usage
+
+    from any_llm.providers.anthropic.utils import _convert_response
+
+    response = Message(
+        id="msg_pause",
+        type="message",
+        role="assistant",
+        model="claude-haiku-4-5",
+        stop_reason="pause_turn",
+        content=[
+            ServerToolUseBlock(type="server_tool_use", id="srvtoolu_1", name="web_search", input={"query": "any-llm"}),
+            TextBlock(type="text", text="Partial answer."),
+        ],
+        usage=Usage(input_tokens=10, output_tokens=5),
+    )
+
+    result = _convert_response(response)
+
+    assert result.choices[0].finish_reason == "stop"
+    assert result.choices[0].message.extra_content == {
+        "anthropic": {
+            "content_blocks": [
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "web_search",
+                    "input": {"query": "any-llm"},
+                }
+            ],
+            "stop_reason": "pause_turn",
+        }
+    }
+
+
+def test_non_streaming_end_turn_does_not_add_stop_reason() -> None:
+    from anthropic.types import Message, TextBlock, Usage
+
+    from any_llm.providers.anthropic.utils import _convert_response
+
+    response = Message(
+        id="msg_done",
+        type="message",
+        role="assistant",
+        model="claude-haiku-4-5",
+        stop_reason="end_turn",
+        content=[TextBlock(type="text", text="Done.")],
+        usage=Usage(input_tokens=10, output_tokens=5),
+    )
+
+    result = _convert_response(response)
+
+    assert result.choices[0].finish_reason == "stop"
+    assert result.choices[0].message.extra_content is None
+
+
+def test_streaming_pause_turn_preserves_stop_reason() -> None:
+    from anthropic.types import MessageDeltaEvent, MessageDeltaUsage
+    from anthropic.types.raw_message_delta_event import Delta
+
+    from any_llm.providers.anthropic.utils import _create_openai_chunk_from_anthropic_chunk
+
+    chunk = MessageDeltaEvent(
+        type="message_delta",
+        delta=Delta(stop_reason="pause_turn", stop_sequence=None),
+        usage=MessageDeltaUsage(output_tokens=5),
+    )
+
+    result = _create_openai_chunk_from_anthropic_chunk(chunk, "claude-haiku-4-5")
+
+    assert result.choices[0].finish_reason == "stop"
+    assert result.choices[0].delta.extra_content == {"anthropic": {"stop_reason": "pause_turn"}}
+
+
+def test_streaming_end_turn_does_not_add_stop_reason() -> None:
+    from anthropic.types import MessageDeltaEvent, MessageDeltaUsage
+    from anthropic.types.raw_message_delta_event import Delta
+
+    from any_llm.providers.anthropic.utils import _create_openai_chunk_from_anthropic_chunk
+
+    chunk = MessageDeltaEvent(
+        type="message_delta",
+        delta=Delta(stop_reason="end_turn", stop_sequence=None),
+        usage=MessageDeltaUsage(output_tokens=5),
+    )
+
+    result = _create_openai_chunk_from_anthropic_chunk(chunk, "claude-haiku-4-5")
+
+    assert result.choices[0].finish_reason == "stop"
+    assert result.choices[0].delta.extra_content is None
+
+
 @pytest.mark.parametrize(
     ("stop_reason", "expected_finish_reason"),
     [("end_turn", "stop"), ("tool_use", "tool_calls"), ("refusal", "content_filter")],
