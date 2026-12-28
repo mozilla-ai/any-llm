@@ -177,6 +177,24 @@ def test_convert_interaction_maps_text_status_metadata_and_usage() -> None:
     assert response.usage.output_tokens_details.model_dump() == {"reasoning_tokens": 3}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached_tokens", [None, 0, 3])
+async def test_interaction_preserves_reported_cached_tokens(cached_tokens: int | None) -> None:
+    usage = Usage(total_input_tokens=4, total_cached_tokens=cached_tokens)
+    response = convert_interaction_to_response(_interaction(usage=usage))
+    completed = _completed()
+    completed.interaction.usage = usage
+    events = await _converted_events(_created(), completed)
+    final = events[-1]
+    assert isinstance(final, ResponseCompletedEvent)
+
+    for result in (response, final.response):
+        assert result.usage is not None
+        details = result.usage.input_tokens_details
+        assert details.cached_tokens == (cached_tokens or 0)
+        assert ("cached_tokens" in details.model_fields_set) == (cached_tokens is not None)
+
+
 def test_convert_interaction_breaks_out_image_and_audio_output_tokens() -> None:
     usage = Usage(
         total_input_tokens=11,
