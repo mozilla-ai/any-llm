@@ -1072,3 +1072,25 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
 )
 async def test_stream_ends_normally(events: list[str]) -> None:
     assert len([chunk async for chunk in _together_completion_stream(*events)]) == len(events)
+
+
+@pytest.mark.parametrize(
+    ("max_tokens", "max_completion_tokens", "expected"),
+    [(None, 77, 77), (33, 77, 77), (33, None, 33)],
+)
+def test_convert_completion_params_sends_the_output_token_limit_as_max_tokens(
+    max_tokens: int | None, max_completion_tokens: int | None, expected: int
+) -> None:
+    """`chat.completions.create` has no `max_completion_tokens` argument, so the OpenAI name is sent as `max_tokens`."""
+    from any_llm.providers.together.together import TogetherProvider
+
+    params = CompletionParams(
+        model_id="model",
+        messages=[{"role": "user", "content": "Hi"}],
+        max_tokens=max_tokens,
+        max_completion_tokens=max_completion_tokens,
+    )
+    result = TogetherProvider._convert_completion_params(params)
+
+    assert result["max_tokens"] == expected
+    assert "max_completion_tokens" not in result

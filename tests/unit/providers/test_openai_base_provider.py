@@ -1206,6 +1206,30 @@ def test_messages_params_to_responses_params_sets_summary_auto() -> None:
 
 
 @pytest.mark.parametrize(
+    ("strict", "expected"),
+    [
+        ({}, {"strict": False}),
+        ({"strict": False}, {"strict": False}),
+        ({"strict": True}, {}),
+    ],
+)
+def test_messages_params_to_responses_params_tool_strictness(
+    strict: dict[str, bool], expected: dict[str, bool]
+) -> None:
+    """Responses enforces strict mode when it is omitted, unlike the Completions bridge."""
+    params = MessagesParams(
+        model="gpt-5.6",
+        max_tokens=128,
+        messages=[{"role": "user", "content": "What's the weather in Paris?"}],
+        tools=[{**_WEATHER_TOOL, **strict}],
+        thinking={"type": "enabled", "budget_tokens": 2048},
+    )
+    converted = messages_params_to_responses_params(params)
+    assert converted.tools is not None
+    assert {key: value for key, value in converted.tools[0].items() if key == "strict"} == expected
+
+
+@pytest.mark.parametrize(
     ("thinking", "expected"),
     [
         (None, {"effort": "high"}),
@@ -1878,6 +1902,65 @@ def test_response_to_message_response_incomplete_without_output() -> None:
     assert converted.stop_reason == "max_tokens"
 
 
+@pytest.mark.parametrize(
+    ("incomplete_details", "output", "expected_stop_reason"),
+    [
+        (
+            {"reason": "max_output_tokens"},
+            [{"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": '{"city":"Par'}],
+            "max_tokens",
+        ),
+        (
+            {"reason": "content_filter"},
+            [{"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": '{"city":"Par'}],
+            "refusal",
+        ),
+        (
+            None,
+            [{"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": '{"city":"Par'}],
+            "max_tokens",
+        ),
+        (
+            {"reason": "max_output_tokens"},
+            [{"type": "message", "content": [{"type": "refusal", "refusal": "Cannot help."}]}],
+            "refusal",
+        ),
+        (
+            {"reason": "steered"},
+            [{"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": '{"city":"Paris"}'}],
+            "tool_use",
+        ),
+        (
+            {"reason": "steered"},
+            [{"type": "message", "content": [{"type": "output_text", "text": "Partial"}]}],
+            "max_tokens",
+        ),
+    ],
+    ids=[
+        "tool_call_max_output_tokens",
+        "tool_call_content_filter",
+        "tool_call_missing_details",
+        "refusal_max_output_tokens",
+        "tool_call_steered",
+        "text_only_steered",
+    ],
+)
+def test_response_to_message_response_incomplete_stop_reason_precedence(
+    incomplete_details: dict[str, str] | None,
+    output: list[dict[str, Any]],
+    expected_stop_reason: str,
+) -> None:
+    response: dict[str, Any] = {
+        "id": "resp-inc",
+        "model": "gpt-5.6",
+        "status": "incomplete",
+        "incomplete_details": incomplete_details,
+        "output": output,
+    }
+    converted = response_to_message_response(response)
+    assert converted.stop_reason == expected_stop_reason
+
+
 def test_responses_stream_text_tool_arguments_and_incomplete() -> None:
     """A stream without response.created still opens the message, and incomplete ends it as max_tokens."""
     stream: list[dict[str, Any]] = [
@@ -1926,6 +2009,73 @@ def test_responses_stream_function_call_arguments() -> None:
     assert deltas == [InputJSONDelta(type="input_json_delta", partial_json='{"city":')]
     message_delta = next(e for e in events if isinstance(e, MessageDeltaEvent))
     assert message_delta.delta.stop_reason == "tool_use"
+
+
+@pytest.mark.parametrize(
+    ("incomplete_details", "item_kind", "expected_stop_reason"),
+    [
+        ({"reason": "max_output_tokens"}, "tool", "max_tokens"),
+        ({"reason": "content_filter"}, "tool", "refusal"),
+        (None, "tool", "max_tokens"),
+        ({"reason": "max_output_tokens"}, "refusal", "refusal"),
+        ({"reason": "steered"}, "tool", "tool_use"),
+        ({"reason": "steered"}, "text", "max_tokens"),
+    ],
+    ids=[
+        "tool_call_max_output_tokens",
+        "tool_call_content_filter",
+        "tool_call_missing_details",
+        "refusal_max_output_tokens",
+        "tool_call_steered",
+        "text_only_steered",
+    ],
+)
+def test_responses_stream_incomplete_function_call_stop_reason_precedence(
+    incomplete_details: dict[str, str] | None,
+    item_kind: str,
+    expected_stop_reason: str,
+) -> None:
+    stream: list[dict[str, Any]] = [
+        {"type": "response.created", "response": {"id": "resp-inc", "model": "gpt-5.6"}},
+    ]
+    if item_kind == "refusal":
+        stream.extend(
+            [
+                {"type": "response.output_item.added", "item": {"type": "message", "id": "msg-1"}},
+                {"type": "response.refusal.delta", "item_id": "msg-1", "delta": "Cannot help."},
+            ]
+        )
+    elif item_kind == "text":
+        stream.extend(
+            [
+                {"type": "response.output_item.added", "item": {"type": "message", "id": "msg-1"}},
+                {"type": "response.output_text.delta", "item_id": "msg-1", "delta": "Partial"},
+            ]
+        )
+    else:
+        stream.extend(
+            [
+                {
+                    "type": "response.output_item.added",
+                    "item": {"type": "function_call", "id": "fc-1", "call_id": "call_1", "name": "get_weather"},
+                },
+                {"type": "response.function_call_arguments.delta", "item_id": "fc-1", "delta": '{"city":"Par'},
+            ]
+        )
+    stream.append(
+        {
+            "type": "response.incomplete",
+            "response": {"incomplete_details": incomplete_details, "usage": {"input_tokens": 12, "output_tokens": 8}},
+        }
+    )
+
+    state = ResponsesStreamingState()
+    events = [e for event in stream for e in response_stream_event_to_message_events(event, state)]
+
+    assert any(e.type == "content_block_stop" for e in events)
+    message_delta = next(e for e in events if isinstance(e, MessageDeltaEvent))
+    assert message_delta.delta.stop_reason == expected_stop_reason
+    assert isinstance(events[-1], MessageStopEvent)
 
 
 @pytest.mark.asyncio

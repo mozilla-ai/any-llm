@@ -48,10 +48,12 @@ class OpenrouterProvider(BaseOpenAIProvider):
     @override
     def _convert_completion_params(params: CompletionParams, **kwargs: Any) -> dict[str, Any]:
         """Convert CompletionParams to kwargs for OpenRouter API, including reasoning directive."""
+        # The OpenAI SDK's create() has no ``reasoning`` argument, so it only travels in extra_body.
+        reasoning = kwargs.pop("reasoning", None)
         converted_params = BaseOpenAIProvider._convert_completion_params(params, **kwargs)
 
         reasoning_directive = build_reasoning_directive(
-            reasoning=kwargs.get("reasoning"),
+            reasoning=reasoning,
             reasoning_effort=params.reasoning_effort,
         )
 
