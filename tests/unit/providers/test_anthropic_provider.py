@@ -2,7 +2,7 @@ import asyncio
 import dataclasses
 import json
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Self, cast, get_args
@@ -2347,6 +2347,322 @@ def test_streamed_tool_turn_replays_every_thinking_block() -> None:
     assert _replayed_assistant_turn(message) == _TWO_THINKING_BLOCKS_REPLAY
 
 
+def _thinking(name: str) -> dict[str, Any]:
+    return {"type": "thinking", "thinking": f"thought {name}. ", "signature": f"sig-{name}"}
+
+
+def _redacted(name: str) -> dict[str, Any]:
+    return {"type": "redacted_thinking", "data": f"redacted-{name}"}
+
+
+def _text(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def _tool_use(name: str) -> dict[str, Any]:
+    return {"type": "tool_use", "id": f"toolu_{name}", "name": "get_weather", "input": {"city": name}}
+
+
+_SERVER_TOOL_BLOCKS: list[dict[str, Any]] = [
+    {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "weather"}},
+    {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": {"type": "web_search_tool_result_error", "error_code": "max_uses_exceeded"},
+    },
+]
+
+
+def _claude_reply(blocks: list[dict[str, Any]]) -> Message:
+    has_tool_use = any(block["type"] == "tool_use" for block in blocks)
+    return Message.model_validate(
+        {
+            "id": "msg_123",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-5-6",
+            "stop_reason": "tool_use" if has_tool_use else "end_turn",
+            "content": blocks,
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    )
+
+
+def _split(value: str) -> tuple[str, str]:
+    return value[: len(value) // 2], value[len(value) // 2 :]
+
+
+def _stream_events(reply: Message) -> Iterator[RawMessageStreamEvent]:
+    """Stream ``reply`` the way Anthropic does: an empty block, its deltas in two parts, then a stop."""
+    for index, block in enumerate(reply.content):
+        start = block.model_dump(mode="json", exclude_none=True)
+        deltas: list[dict[str, Any]] = []
+        if block.type == "text":
+            start["text"] = ""
+            deltas = [{"type": "text_delta", "text": part} for part in _split(block.text)]
+        elif block.type == "thinking":
+            start |= {"thinking": "", "signature": ""}
+            deltas = [{"type": "thinking_delta", "thinking": part} for part in _split(block.thinking)]
+            deltas.append({"type": "signature_delta", "signature": block.signature})
+        elif block.type in ("tool_use", "server_tool_use"):
+            arguments = json.dumps(start["input"])
+            start["input"] = {}
+            deltas = [{"type": "input_json_delta", "partial_json": part} for part in _split(arguments)]
+        yield ContentBlockStartEvent.model_validate(
+            {"type": "content_block_start", "index": index, "content_block": start}
+        )
+        for delta in deltas:
+            yield ContentBlockDeltaEvent.model_validate({"type": "content_block_delta", "index": index, "delta": delta})
+        yield ContentBlockStopEvent(type="content_block_stop", index=index)
+    yield MessageDeltaEvent(
+        type="message_delta",
+        delta=Delta(stop_reason=reply.stop_reason, stop_sequence=None),
+        usage=MessageDeltaUsage(output_tokens=5),
+    )
+
+
+def _stored_message(blocks: list[dict[str, Any]], *, streamed: bool) -> dict[str, Any]:
+    """Convert a Claude reply and return the assistant message a caller keeps in its history."""
+    reply = _claude_reply(blocks)
+    if streamed:
+        open_blocks: dict[int, _StreamBlockState] = {}
+        completion = accumulate_chunks(
+            _create_openai_chunk_from_anthropic_chunk(event, reply.model, open_blocks)
+            for event in _stream_events(reply)
+        )
+    else:
+        completion = _convert_response(reply)
+    return completion.choices[0].message.model_dump(exclude_none=True)
+
+
+def _sent_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """Send ``message`` back with its tool results and return the blocks of the assistant turn.
+
+    Server tool blocks are left out, and text blocks in a row count as one, since only the
+    relative order of thinking, text and client tool calls matters here.
+    """
+    history: list[dict[str, Any]] = [
+        {"role": "user", "content": "What's the weather?"},
+        message,
+        *({"role": "tool", "tool_call_id": call["id"], "content": "Sunny"} for call in message.get("tool_calls") or []),
+        {"role": "user", "content": "Go on."},
+    ]
+    _, converted = _convert_messages_for_anthropic(history)
+    # The same history is sent again on every later turn, so converting it must not change it.
+    assert _convert_messages_for_anthropic(history)[1] == converted
+
+    content = converted[1]["content"]
+    sent: list[dict[str, Any]] = []
+    for block in [_text(content)] if isinstance(content, str) else content:
+        if block["type"] == "text":
+            assert block["text"], "Anthropic rejects empty text blocks"
+            if sent and sent[-1]["type"] == "text":
+                sent[-1] = _text(sent[-1]["text"] + block["text"])
+                continue
+        if block["type"] in ("thinking", "redacted_thinking", "text", "tool_use"):
+            sent.append(block)
+    return sent
+
+
+@pytest.mark.parametrize("json_round_trip", [False, True], ids=["dumped", "json"])
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+@pytest.mark.parametrize(
+    ("blocks", "expected"),
+    [
+        pytest.param(blocks := [_thinking("a"), _text("Hi. "), _tool_use("Paris")], blocks, id="thinking-text-tool"),
+        pytest.param(
+            blocks := [_thinking("a"), _tool_use("Paris"), _thinking("b"), _tool_use("Rome")],
+            blocks,
+            id="thinking-between-tools",
+        ),
+        pytest.param(
+            blocks := [
+                _thinking("a"),
+                _text("Checking \u2600\ufe0f. "),
+                _redacted("b"),
+                _thinking("c"),
+                _tool_use("Paris"),
+            ],
+            blocks,
+            id="text-between-thinking",
+        ),
+        pytest.param(
+            blocks := [_text("First. "), _thinking("a"), _tool_use("Paris"), _text("Then. "), _tool_use("Rome")],
+            blocks,
+            id="text-first-and-between-tools",
+        ),
+        pytest.param(
+            blocks := [_text("Paris. "), _tool_use("Paris"), _text("Rome. "), _tool_use("Rome")],
+            blocks,
+            id="no-thinking",
+        ),
+        pytest.param(
+            blocks := [_thinking("a"), _text("Part one. "), _redacted("b"), _text("Part two.")],
+            blocks,
+            id="ends-in-text-without-tools",
+        ),
+        pytest.param(
+            [_thinking("a"), _text("One. "), _text("Two. "), _thinking("b"), _tool_use("Paris")],
+            [_thinking("a"), _text("One. Two. "), _thinking("b"), _tool_use("Paris")],
+            id="consecutive-text",
+        ),
+        pytest.param(
+            [
+                _thinking("a"),
+                _text("Hi. "),
+                {"type": "thinking", "thinking": "unsigned", "signature": ""},
+                _text(""),
+                _redacted("b"),
+                _tool_use("Paris"),
+            ],
+            [_thinking("a"), _text("Hi. "), _redacted("b"), _tool_use("Paris")],
+            id="unsigned-thinking-and-empty-text-are-dropped",
+        ),
+        pytest.param(
+            [
+                _thinking("a"),
+                _text("Searching. "),
+                *_SERVER_TOOL_BLOCKS,
+                _thinking("b"),
+                _text("Found it. "),
+                _tool_use("Paris"),
+            ],
+            [_thinking("a"), _text("Searching. "), _thinking("b"), _text("Found it. "), _tool_use("Paris")],
+            id="server-tool",
+        ),
+    ],
+)
+def test_turn_is_sent_back_in_the_order_claude_produced_it(
+    blocks: list[dict[str, Any]], expected: list[dict[str, Any]], streamed: bool, json_round_trip: bool
+) -> None:
+    """Anthropic rejects a turn whose thinking blocks moved relative to the blocks around them."""
+    message = _stored_message(blocks, streamed=streamed)
+    if json_round_trip:
+        message = json.loads(json.dumps(message))
+
+    assert _sent_blocks(message) == expected
+
+
+_EDITED_TURN = [
+    _thinking("a"),
+    _text("Paris first. "),
+    _tool_use("Paris"),
+    _redacted("b"),
+    _text("Then Rome. "),
+    _tool_use("Rome"),
+]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+@pytest.mark.parametrize(
+    ("edit", "expected_indexes"),
+    [
+        pytest.param(lambda message: message["tool_calls"].pop(0), [0, 1, 3, 4, 5], id="first-tool-call-removed"),
+        pytest.param(lambda message: message["tool_calls"].pop(), [0, 1, 2, 3, 4], id="last-tool-call-removed"),
+        pytest.param(lambda message: message.pop("tool_calls"), [0, 1, 3, 4], id="all-tool-calls-removed"),
+        pytest.param(lambda message: message.update(tool_calls=[]), [0, 1, 3, 4], id="tool-calls-emptied"),
+        pytest.param(lambda message: message.update(content=""), [0, 2, 3, 5], id="text-emptied"),
+        pytest.param(lambda message: message.update(content=None), [0, 2, 3, 5], id="text-none"),
+        pytest.param(lambda message: message.pop("content"), [0, 2, 3, 5], id="text-removed"),
+    ],
+)
+def test_turn_with_removed_parts_keeps_the_order_of_the_rest(
+    edit: Callable[[dict[str, Any]], object], expected_indexes: list[int], streamed: bool
+) -> None:
+    message = _stored_message(_EDITED_TURN, streamed=streamed)
+    edit(message)
+
+    assert _sent_blocks(message) == [_EDITED_TURN[index] for index in expected_indexes]
+
+
+def _openai_tool_call(name: str) -> dict[str, Any]:
+    arguments = json.dumps({"city": name})
+    return {"id": f"toolu_{name}", "type": "function", "function": {"name": "get_weather", "arguments": arguments}}
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+@pytest.mark.parametrize(
+    ("edited_fields", "expected_text", "expected_cities"),
+    [
+        pytest.param({"content": "Hm."}, "Hm.", ["Paris", "Rome"], id="shorter-text"),
+        pytest.param(
+            {"content": "A much longer text. " * 5}, "A much longer text. " * 5, ["Paris", "Rome"], id="longer-text"
+        ),
+        pytest.param(
+            {"tool_calls": [_openai_tool_call(city) for city in ("Paris", "Rome", "Oslo")]},
+            "Paris first. Then Rome. ",
+            ["Paris", "Rome", "Oslo"],
+            id="tool-call-added",
+        ),
+        pytest.param(
+            {"content": "New.", "tool_calls": [_openai_tool_call("Oslo")]},
+            "New.",
+            ["Oslo"],
+            id="text-and-tool-calls-replaced",
+        ),
+        pytest.param({"content": "New.", "tool_calls": None}, "New.", [], id="text-changed-and-tool-calls-removed"),
+    ],
+)
+def test_turn_with_changed_parts_sends_the_current_text_and_tool_calls_once(
+    edited_fields: dict[str, Any], expected_text: str, expected_cities: list[str], streamed: bool
+) -> None:
+    """Where changed text goes is open, but nothing may be lost, repeated or taken from the original reply."""
+    message = _stored_message(_EDITED_TURN, streamed=streamed) | edited_fields
+
+    sent = _sent_blocks(message)
+
+    assert [block for block in sent if "thinking" in block["type"]] == [_thinking("a"), _redacted("b")]
+    assert "".join(block["text"] for block in sent if block["type"] == "text") == expected_text
+    assert [block for block in sent if block["type"] == "tool_use"] == [_tool_use(city) for city in expected_cities]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+@pytest.mark.parametrize("kept", [slice(0, 0), slice(0, 1), slice(1, 2)], ids=["none", "first", "last"])
+def test_turn_with_removed_thinking_blocks_still_sends_everything_else_once(kept: slice, streamed: bool) -> None:
+    message = _stored_message(_EDITED_TURN, streamed=streamed)
+    anthropic_extra = message["extra_content"]["anthropic"]
+    anthropic_extra["thinking_blocks"] = anthropic_extra["thinking_blocks"][kept]
+
+    sent = _sent_blocks(message)
+
+    assert [block for block in sent if "thinking" in block["type"]] == [_thinking("a"), _redacted("b")][kept]
+    assert "".join(block["text"] for block in sent if block["type"] == "text") == "Paris first. Then Rome. "
+    assert [block for block in sent if block["type"] == "tool_use"] == [_tool_use("Paris"), _tool_use("Rome")]
+
+
+@pytest.mark.parametrize("cities", [["Paris", "Rome"], []], ids=["tools", "text-only"])
+@pytest.mark.parametrize(
+    ("anthropic_extra", "expected_thinking"),
+    [
+        pytest.param({"signature": "sig-a"}, [_thinking("a")], id="signature-only"),
+        pytest.param(
+            {"signature": "sig-c", "thinking_blocks": [_thinking("a"), _redacted("b"), _thinking("c")]},
+            [_thinking("a"), _redacted("b"), _thinking("c")],
+            id="thinking-blocks",
+        ),
+        pytest.param(
+            {"content_blocks": _SERVER_TOOL_BLOCKS, "signature": "sig-a", "thinking_blocks": [_thinking("a")]},
+            [_thinking("a")],
+            id="server-tool",
+        ),
+    ],
+)
+def test_message_stored_without_block_order_is_sent_as_thinking_text_tools(
+    anthropic_extra: dict[str, Any], expected_thinking: list[dict[str, Any]], cities: list[str]
+) -> None:
+    """Histories saved by earlier versions have no block order and keep converting the way they did."""
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": "Checking. ",
+        "reasoning": "thought a. ",
+        "extra_content": {"anthropic": anthropic_extra},
+    }
+    if cities:
+        message["tool_calls"] = [_openai_tool_call(city) for city in cities]
+
+    assert _sent_blocks(message) == [*expected_thinking, _text("Checking. "), *(_tool_use(city) for city in cities)]
+
+
 def test_convert_messages_replays_assistant_text_between_thinking_and_tool_use() -> None:
     """A turn that thought, spoke and then called a tool replays in that order, as Claude produced it."""
     from any_llm.providers.anthropic.utils import _convert_messages_for_anthropic
@@ -3465,3 +3781,29 @@ async def test_api_key_is_not_sent_to_the_host_a_redirect_names() -> None:
         )
 
     assert seen == {"api.example.com": ("secret", True), "other.example.net": (None, False)}
+
+
+@pytest.mark.parametrize(
+    "block_order",
+    [
+        "thinking",
+        [None],
+        [{"type": "tool_use", "id": "toolu_Paris"}],
+        [{"type": "tool_use", "id": "toolu_Paris"}, {"type": "thinking"}, {"type": "text"}],
+        [{"type": "tool_use", "id": "toolu_Paris"}, {"type": "thinking"}, {"type": "text", "length": -1}],
+        [{"type": "tool_use", "id": "toolu_Paris"}, {"type": "thinking"}],
+    ],
+)
+def test_unusable_block_order_is_ignored(block_order: Any) -> None:
+    message = _stored_message([_thinking("a"), _text("Hi. "), _tool_use("Paris")], streamed=False)
+    message["extra_content"]["anthropic"]["block_order"] = block_order
+
+    assert _sent_blocks(message) == [_thinking("a"), _text("Hi. "), _tool_use("Paris")]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+def test_whitespace_between_thinking_blocks_is_not_sent_as_a_text_block(streamed: bool) -> None:
+    """Anthropic rejects a text block that is only whitespace."""
+    message = _stored_message([_thinking("a"), _text("\n\n"), _thinking("b"), _tool_use("Paris")], streamed=streamed)
+
+    assert _sent_blocks(message) == [_thinking("a"), _thinking("b"), _tool_use("Paris")]
