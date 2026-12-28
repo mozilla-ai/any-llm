@@ -620,3 +620,138 @@ async def test_acreate_batch_passes_anthropic_native_fields() -> None:
     )
 
     assert {key: params.get(key) for key in native} == native
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"tool_choice": "auto"},
+        {"parallel_tool_calls": False},
+        {"tools": [], "tool_choice": "auto", "parallel_tool_calls": False},
+    ],
+)
+async def test_acreate_batch_omits_tool_choice_without_tools(extra: dict[str, Any]) -> None:
+    """Test _acreate_batch does not send tool_choice when no tools are provided."""
+    pytest.importorskip("anthropic")
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "Hi"}],
+            **extra,
+        }
+    )
+
+    assert "tools" not in params
+    assert "tool_choice" not in params
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_defaults_max_tokens_above_thinking_budget() -> None:
+    """Test _acreate_batch defaults max_tokens to 8192 so thinking budgets like 1024 stay valid."""
+    pytest.importorskip("anthropic")
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+        }
+    )
+
+    assert params["max_tokens"] == 8192
+    assert params["max_tokens"] > params["thinking"]["budget_tokens"]
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_omits_null_thinking() -> None:
+    """Test _acreate_batch omits thinking when explicitly set to None."""
+    pytest.importorskip("anthropic")
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "thinking": None,
+        }
+    )
+
+    assert "thinking" not in params
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_rejects_allowed_tools_tool_choice() -> None:
+    """Test _acreate_batch rejects unsupported OpenAI allowed_tools tool_choice."""
+    pytest.importorskip("anthropic")
+
+    with pytest.raises(ValueError, match="Unsupported tool_choice format"):
+        await _batch_request_params(
+            {
+                "model": "claude-sonnet-4-5",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}],
+                "tool_choice": {
+                    "type": "allowed_tools",
+                    "allowed_tools": {
+                        "mode": "auto",
+                        "tools": [{"type": "function", "function": {"name": "get_weather"}}],
+                    },
+                },
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_applies_parallel_tool_calls_to_native_tool_choice() -> None:
+    """Test _acreate_batch applies parallel_tool_calls to native Anthropic tool_choice dicts."""
+    pytest.importorskip("anthropic")
+    native_choice = {"type": "auto"}
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}],
+            "tool_choice": native_choice,
+            "parallel_tool_calls": False,
+        }
+    )
+
+    assert params["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+    assert native_choice == {"type": "auto"}
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_does_not_add_disable_parallel_to_native_none_tool_choice() -> None:
+    """Test _acreate_batch keeps native tool_choice type='none' free of disable_parallel_tool_use."""
+    pytest.importorskip("anthropic")
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}],
+            "tool_choice": {"type": "none"},
+            "parallel_tool_calls": False,
+        }
+    )
+
+    assert params["tool_choice"] == {"type": "none"}
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_falls_back_to_stop_when_stop_sequences_is_null() -> None:
+    """Test _acreate_batch uses stop when stop_sequences is explicitly None."""
+    pytest.importorskip("anthropic")
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "stop_sequences": None,
+            "stop": "END",
+        }
+    )
+
+    assert params["stop_sequences"] == ["END"]
