@@ -1736,7 +1736,11 @@ def test_streaming_redacted_thinking_blocks_remain_hidden() -> None:
 
     results = [_create_openai_chunk_from_anthropic_chunk(event, "claude-3-haiku", open_blocks) for event in events]
 
-    assert all(result.choices[0].delta.extra_content is None for result in results)
+    assert all(result.choices[0].delta.content is None for result in results)
+    assert all(result.choices[0].delta.reasoning is None for result in results)
+    assert results[-1].choices[0].delta.extra_content == {
+        "anthropic": {"thinking_blocks": [{"type": "redacted_thinking", "data": "encrypted"}]}
+    }
 
 
 def test_streaming_input_json_delta_without_start_event_is_not_a_tool_call() -> None:
@@ -2021,7 +2025,12 @@ def test_non_streaming_response_preserves_thinking_signature() -> None:
 
     assert result.choices[0].message.reasoning is not None
     assert result.choices[0].message.reasoning.content == "Let me reason..."
-    assert result.choices[0].message.extra_content == {"anthropic": {"signature": "sig-12345"}}
+    assert result.choices[0].message.extra_content == {
+        "anthropic": {
+            "signature": "sig-12345",
+            "thinking_blocks": [{"type": "thinking", "thinking": "Let me reason...", "signature": "sig-12345"}],
+        }
+    }
 
 
 def test_non_streaming_response_without_thinking_has_no_extra_content() -> None:
@@ -2092,7 +2101,9 @@ def test_non_streaming_response_keeps_text_alongside_redacted_thinking() -> None
 
     assert result.choices[0].message.content == "Here is the answer."
     assert result.choices[0].message.reasoning is None
-    assert result.choices[0].message.extra_content is None
+    assert result.choices[0].message.extra_content == {
+        "anthropic": {"thinking_blocks": [{"type": "redacted_thinking", "data": "EroBCkYIBBgCKkA"}]}
+    }
 
 
 def test_non_streaming_response_keeps_visible_thinking_next_to_redacted_thinking() -> None:
@@ -2120,7 +2131,15 @@ def test_non_streaming_response_keeps_visible_thinking_next_to_redacted_thinking
     assert result.choices[0].message.content == "Here is the answer."
     assert result.choices[0].message.reasoning is not None
     assert result.choices[0].message.reasoning.content == "Let me reason..."
-    assert result.choices[0].message.extra_content == {"anthropic": {"signature": "sig-12345"}}
+    assert result.choices[0].message.extra_content == {
+        "anthropic": {
+            "signature": "sig-12345",
+            "thinking_blocks": [
+                {"type": "thinking", "thinking": "Let me reason...", "signature": "sig-12345"},
+                {"type": "redacted_thinking", "data": "EroBCkYIBBgCKkA"},
+            ],
+        }
+    }
 
 
 def test_non_streaming_response_preserves_server_tool_blocks() -> None:
@@ -2218,6 +2237,114 @@ def test_convert_messages_replays_thinking_block_with_tool_call() -> None:
         "name": "get_weather",
         "input": {"city": "Paris"},
     }
+
+
+def _two_thinking_blocks_tool_turn() -> Message:
+    """A Claude 5.5+ tool turn: reasoning, then a progress update in a thinking block of its own, then the call."""
+    from anthropic.types import RedactedThinkingBlock, ThinkingBlock, ToolUseBlock
+
+    return Message(
+        id="msg_123",
+        type="message",
+        role="assistant",
+        model="claude-sonnet-5-6",
+        stop_reason="tool_use",
+        content=[
+            ThinkingBlock(type="thinking", thinking="", signature="sig-reasoning"),
+            RedactedThinkingBlock(type="redacted_thinking", data="redacted-data"),
+            ThinkingBlock(type="thinking", thinking="", signature="sig-progress-update"),
+            ToolUseBlock(type="tool_use", id="toolu_1", name="get_weather", input={"city": "Paris"}),
+        ],
+        usage=Usage(input_tokens=10, output_tokens=5),
+    )
+
+
+_TWO_THINKING_BLOCKS_REPLAY = [
+    {"type": "thinking", "thinking": "", "signature": "sig-reasoning"},
+    {"type": "redacted_thinking", "data": "redacted-data"},
+    {"type": "thinking", "thinking": "", "signature": "sig-progress-update"},
+    {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"city": "Paris"}},
+]
+
+
+def _replayed_assistant_turn(message: Any) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "What's the weather in Paris?"},
+        message.model_dump(exclude_none=True),
+        {"role": "tool", "tool_call_id": "toolu_1", "content": "Sunny"},
+    ]
+    _, converted = _convert_messages_for_anthropic(messages)
+    return cast("list[dict[str, Any]]", converted[1]["content"])
+
+
+def test_convert_messages_replays_every_thinking_block_of_a_tool_turn() -> None:
+    """Anthropic rejects a tool turn whose thinking blocks were merged or dropped, so all of them are replayed in order."""
+    message = _convert_response(_two_thinking_blocks_tool_turn()).choices[0].message
+
+    assert _replayed_assistant_turn(message) == _TWO_THINKING_BLOCKS_REPLAY
+
+
+def test_streamed_tool_turn_replays_every_thinking_block() -> None:
+    from anthropic.types import (
+        InputJSONDelta,
+        RedactedThinkingBlock,
+        SignatureDelta,
+        ThinkingBlock,
+        ThinkingDelta,
+        ToolUseBlock,
+    )
+
+    events: list[RawMessageStreamEvent] = []
+    for index, signature in ((0, "sig-reasoning"), (2, "sig-progress-update")):
+        events += [
+            ContentBlockStartEvent(
+                type="content_block_start",
+                index=index,
+                content_block=ThinkingBlock(type="thinking", thinking="", signature=""),
+            ),
+            ContentBlockDeltaEvent(
+                type="content_block_delta", index=index, delta=ThinkingDelta(type="thinking_delta", thinking="")
+            ),
+            ContentBlockDeltaEvent(
+                type="content_block_delta",
+                index=index,
+                delta=SignatureDelta(type="signature_delta", signature=signature),
+            ),
+            ContentBlockStopEvent(type="content_block_stop", index=index),
+        ]
+        if index == 0:
+            events += [
+                ContentBlockStartEvent(
+                    type="content_block_start",
+                    index=1,
+                    content_block=RedactedThinkingBlock(type="redacted_thinking", data="redacted-data"),
+                ),
+                ContentBlockStopEvent(type="content_block_stop", index=1),
+            ]
+    events += [
+        ContentBlockStartEvent(
+            type="content_block_start",
+            index=3,
+            content_block=ToolUseBlock(type="tool_use", id="toolu_1", name="get_weather", input={}),
+        ),
+        ContentBlockDeltaEvent(
+            type="content_block_delta",
+            index=3,
+            delta=InputJSONDelta(type="input_json_delta", partial_json='{"city": "Paris"}'),
+        ),
+        ContentBlockStopEvent(type="content_block_stop", index=3),
+        MessageDeltaEvent(
+            type="message_delta",
+            delta=Delta(stop_reason="tool_use", stop_sequence=None),
+            usage=MessageDeltaUsage(output_tokens=5),
+        ),
+    ]
+    open_blocks: dict[int, _StreamBlockState] = {}
+    chunks = [_create_openai_chunk_from_anthropic_chunk(event, "claude-sonnet-5-6", open_blocks) for event in events]
+
+    message = accumulate_chunks(chunks).choices[0].message
+
+    assert _replayed_assistant_turn(message) == _TWO_THINKING_BLOCKS_REPLAY
 
 
 def test_convert_messages_replays_assistant_text_between_thinking_and_tool_use() -> None:
