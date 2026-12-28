@@ -503,6 +503,19 @@ def test_parse_shape_rejects_size_combined_with_a_tier_or_ratio() -> None:
         params.parse_shape()
 
 
+@pytest.mark.parametrize("resolution", ["0p", "00p", "000P", "0000p"])
+def test_parse_shape_rejects_a_zero_resolution_tier(resolution: str) -> None:
+    with pytest.raises(InvalidRequestError, match=f"such as 720p, or 4k, not {resolution!r}"):
+        VideoGenerationParams(model_id="m", prompt="p", resolution=resolution).parse_shape()
+
+
+@pytest.mark.parametrize(("resolution", "short_side"), [("0720p", 720), ("0720P", 720), ("01p", 1)])
+def test_parse_shape_keeps_a_positive_resolution_tier_with_leading_zeros(resolution: str, short_side: int) -> None:
+    shape = VideoGenerationParams(model_id="m", prompt="p", resolution=resolution).parse_shape()
+    assert shape is not None
+    assert shape.short_side == short_side
+
+
 @pytest.mark.parametrize("resolution", ["480", "hd", "p720", "4K2", "²p"])
 def test_parse_shape_rejects_a_malformed_resolution(resolution: str) -> None:
     with pytest.raises(InvalidRequestError, match=f"such as 720p, or 4k, not {resolution!r}"):
