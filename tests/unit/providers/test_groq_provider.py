@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from any_llm.exceptions import UnsupportedParameterError
-from any_llm.types.completion import CompletionParams
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
 
 groq = pytest.importorskip("groq")
 
@@ -1010,3 +1010,40 @@ async def test_chat_and_responses_use_configured_base_url(
         f"{expected_root}/openai/v1/responses",
     ]
     assert all(request.headers["authorization"] == "Bearer test-api-key" for request in requests)
+
+
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [(None, None), ({"cached_tokens": 0}, 0), ({"cached_tokens": 80}, 80)],
+)
+@pytest.mark.parametrize("usage_field", ["response", "chunk", "x_groq"])
+def test_usage_preserves_reported_cached_tokens(
+    usage_field: str, details: dict[str, int] | None, expected: int | None
+) -> None:
+    from groq.types.chat import ChatCompletion as GroqChatCompletion
+    from groq.types.chat import ChatCompletionChunk as GroqChatCompletionChunk
+
+    from any_llm.providers.groq.utils import _create_openai_chunk_from_groq_chunk, to_chat_completion
+
+    usage: dict[str, object] = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
+    if details is not None:
+        usage["prompt_tokens_details"] = details
+    body: dict[str, object] = {"id": "chatcmpl-123", "created": 1234567890, "model": "model-id", "choices": []}
+
+    result: ChatCompletion | ChatCompletionChunk
+    if usage_field == "response":
+        body |= {"object": "chat.completion", "usage": usage}
+        result = to_chat_completion(GroqChatCompletion.model_validate(body))
+    else:
+        body["object"] = "chat.completion.chunk"
+        body |= {"usage": usage} if usage_field == "chunk" else {"x_groq": {"usage": usage}}
+        result = _create_openai_chunk_from_groq_chunk(GroqChatCompletionChunk.model_validate(body))
+
+    assert result.usage is not None
+    assert result.usage.prompt_tokens == 100
+    assert result.usage.total_tokens == 150
+    if expected is None:
+        assert result.usage.prompt_tokens_details is None
+    else:
+        assert result.usage.prompt_tokens_details is not None
+        assert result.usage.prompt_tokens_details.cached_tokens == expected

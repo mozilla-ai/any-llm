@@ -131,6 +131,65 @@ def test_default_base_is_production(monkeypatch: pytest.MonkeyPatch) -> None:
     assert provider.client._client_wrapper.get_environment().base == "https://api.sarvam.ai"
 
 
+def _mock_redirect(monkeypatch: pytest.MonkeyPatch, status: int, target: str) -> list[httpx.Request]:
+    requests: list[httpx.Request] = []
+
+    async def respond(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(status, headers={"Location": target})
+        return httpx.Response(200, json=COMPLETION_BODY)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    return requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [307, 308])
+async def test_default_client_does_not_forward_prompt(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    requests = _mock_redirect(monkeypatch, status, "https://other.example.net/chat")
+    provider = SarvamProvider(api_key="test-key", api_base="https://proxy.example.net", unified_exceptions=True)
+    async with provider.client._client_wrapper.httpx_client.httpx_client:
+        with pytest.raises(ProviderError):
+            await provider.acompletion(model="sarvam-105b", messages=[{"role": "user", "content": "Hi"}])
+    assert len(requests) == 1
+    assert requests[0].headers["api-subscription-key"] == "test-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "expected_key"), [("/new-path", "test-key"), ("https://other.example.net/chat", None)]
+)
+async def test_explicit_follow_redirects_keeps_key_only_on_same_origin(
+    monkeypatch: pytest.MonkeyPatch, target: str, expected_key: str | None
+) -> None:
+    requests = _mock_redirect(monkeypatch, 307, target)
+    provider = SarvamProvider(api_key="test-key", api_base="https://proxy.example.net", follow_redirects=True)
+    async with provider.client._client_wrapper.httpx_client.httpx_client:
+        await provider.acompletion(model="sarvam-105b", messages=[{"role": "user", "content": "Hi"}])
+    first, redirected = requests
+    assert first.headers["api-subscription-key"] == "test-key"
+    assert redirected.url == first.url.join(target)
+    assert redirected.headers.get("api-subscription-key") == expected_key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["/new-path", "https://other.example.net/chat"])
+async def test_custom_client_keeps_key_only_on_same_origin_redirect(target: str) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if len(recorder.requests) == 1:
+            return httpx.Response(307, headers={"Location": target})
+        return httpx.Response(200, json=COMPLETION_BODY)
+
+    recorder = _Recorder(respond)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(recorder), follow_redirects=True) as client:
+        provider = SarvamProvider(api_key="test-key", api_base="https://proxy.example.net", httpx_client=client)
+        await provider.acompletion(model="sarvam-105b", messages=[{"role": "user", "content": "Hi"}])
+    first, redirected = recorder.requests
+    assert first.headers["api-subscription-key"] == "test-key"
+    assert redirected.headers.get("api-subscription-key") == ("test-key" if target == "/new-path" else None)
+
+
 def test_api_base_from_env_replaces_only_the_rest_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SARVAM_API_BASE", "https://proxy.internal/")
     provider = SarvamProvider(api_key="test-key")

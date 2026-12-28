@@ -11,7 +11,7 @@ import pytest
 from any_llm import AnyLLM
 from any_llm.api import aembedding, embedding
 from any_llm.constants import LLMProvider
-from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
+from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
 from any_llm.providers.openai.openai import OpenaiProvider
 from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from any_llm.utils.embedding import apply_encoding_format, check_embedding_inputs, pop_encoding_format
@@ -36,7 +36,7 @@ async def test_embedding_with_api_config() -> None:
         object="list",
         usage=Usage(prompt_tokens=2, total_tokens=2),
     )
-    mock_provider._aembedding = AsyncMock(return_value=mock_embedding_response)
+    mock_provider.aembedding = AsyncMock(return_value=mock_embedding_response)
 
     with patch("any_llm.any_llm.AnyLLM.create") as mock_create:
         mock_create.return_value = mock_provider
@@ -50,7 +50,7 @@ async def test_embedding_with_api_config() -> None:
         assert call_args[1]["api_key"] == "test_key"
         assert call_args[1]["api_base"] == "https://test.example.com"
 
-        mock_provider._aembedding.assert_called_once_with("test-model", "Hello world")
+        mock_provider.aembedding.assert_called_once_with("test-model", "Hello world")
         assert result == mock_embedding_response
 
 
@@ -305,6 +305,23 @@ async def test_aembedding_rejects_image_for_text_only_provider_before_any_reques
         with pytest.raises(UnsupportedParameterError, match="plain text only"):
             await aembedding("openai/text-embedding-3-small", [[_IMAGE]], api_key="test_key")
     sent.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_aembedding_maps_provider_errors_like_instance_api() -> None:
+    with patch.object(
+        OpenaiProvider,
+        "_aembedding",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("simulated SDK transport failure"),
+    ):
+        with pytest.raises(ProviderError, match="simulated SDK transport failure"):
+            await aembedding(
+                "openai:test-model",
+                "hello",
+                api_key="test_key",
+                client_args={"unified_exceptions": True},
+            )
 
 
 @pytest.mark.parametrize("part", [{"type": "text"}, {"type": "text", "text": 1}])

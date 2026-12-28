@@ -23,6 +23,7 @@ from any_llm.types.completion import (
     Usage,
 )
 from any_llm.utils.token_limit import resolve_output_token_limit
+from any_llm.utils.usage import completion_usage_from_dict
 
 
 def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -113,12 +114,7 @@ def _convert_response(response: dict[str, Any], model: str) -> ChatCompletion:
         )
 
     if "usage" in response:
-        usage_data = response["usage"]
-        usage = CompletionUsage(
-            completion_tokens=usage_data.get("completion_tokens", 0),
-            prompt_tokens=usage_data.get("prompt_tokens", 0),
-            total_tokens=usage_data.get("total_tokens", 0),
-        )
+        usage = completion_usage_from_dict(response["usage"])
 
     return ChatCompletion(
         id=response.get("id", f"chatcmpl-{int(time())}"),
@@ -249,13 +245,7 @@ def _create_openai_chunk_from_sagemaker_chunk(event: dict[str, Any], model: str)
         delta = ChoiceDelta(content=content, role="assistant", tool_calls=tool_calls)
         choices.append(ChunkChoice(delta=delta, finish_reason=finish_reason, index=0))
 
-    usage: CompletionUsage | None = None
-    if usage_data := payload.get("usage"):
-        usage = CompletionUsage(
-            completion_tokens=usage_data.get("completion_tokens", 0),
-            prompt_tokens=usage_data.get("prompt_tokens", 0),
-            total_tokens=usage_data.get("total_tokens", 0),
-        )
+    usage = completion_usage_from_dict(usage_data) if (usage_data := payload.get("usage")) else None
 
     return ChatCompletionChunk(
         id=payload.get("id") or f"chatcmpl-{int(time())}",

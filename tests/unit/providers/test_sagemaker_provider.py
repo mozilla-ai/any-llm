@@ -11,7 +11,11 @@ import pytest
 
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.sagemaker.sagemaker import SagemakerProvider
-from any_llm.providers.sagemaker.utils import _convert_params, _create_openai_chunk_from_sagemaker_chunk
+from any_llm.providers.sagemaker.utils import (
+    _convert_params,
+    _convert_response,
+    _create_openai_chunk_from_sagemaker_chunk,
+)
 from any_llm.types.completion import ChatCompletion, CompletionParams
 
 
@@ -417,3 +421,39 @@ async def test_aembedding_invokes_the_endpoint_off_the_event_loop() -> None:
     assert response.data[0].embedding == [0.25, -0.5]
     assert call_threads
     assert loop_thread not in call_threads
+
+
+_USAGE_WITH_DETAILS = {
+    "prompt_tokens": 10,
+    "completion_tokens": 5,
+    "total_tokens": 15,
+    "prompt_tokens_details": {"cached_tokens": 4},
+    "completion_tokens_details": {"reasoning_tokens": 2},
+}
+
+
+def test_convert_response_keeps_cached_and_reasoning_tokens() -> None:
+    response = {
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+        "usage": _USAGE_WITH_DETAILS,
+    }
+
+    usage = _convert_response(response, "model").usage
+
+    assert usage is not None
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 4
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 2
+
+
+def test_stream_chunk_keeps_cached_and_reasoning_tokens() -> None:
+    chunk = _create_openai_chunk_from_sagemaker_chunk(_event({"choices": [], "usage": _USAGE_WITH_DETAILS}), "model")
+
+    assert chunk is not None
+    usage = chunk.usage
+    assert usage is not None
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 4
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 2

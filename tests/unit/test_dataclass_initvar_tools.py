@@ -1,4 +1,4 @@
-from dataclasses import InitVar, dataclass
+from dataclasses import InitVar, dataclass, field
 from enum import IntEnum
 from typing import TYPE_CHECKING, ClassVar
 
@@ -16,10 +16,12 @@ class TokenWindow:
     tokens: list[int]
     offset: InitVar[int]
     limit: InitVar[int] = 2
+    count: int = field(init=False)
     unit: ClassVar[str] = "tokens"
 
     def __post_init__(self, offset: int, limit: int) -> None:
         self.tokens = self.tokens[offset : offset + limit]
+        self.count = len(self.tokens)
 
 
 def test_tool_schema_includes_required_and_defaulted_initvars() -> None:
@@ -34,15 +36,19 @@ def test_tool_schema_includes_required_and_defaulted_initvars() -> None:
     }
     assert schema["required"] == ["tokens", "offset"]
     payload = {"tokens": [10, 20, 30, 40], "offset": 1}
-    assert TypeAdapter(TokenWindow).validate_python(payload).tokens == [20, 30]
+    window = TypeAdapter(TokenWindow).validate_python(payload)
+    assert window.tokens == [20, 30]
+    assert window.count == 2
 
 
 @pydantic_dataclass
 class ScaledValue:
     value: float
     factor: InitVar[float] = Field(alias="scale")
+    original: float = field(init=False, default=0.0)
 
     def __post_init__(self, factor: float) -> None:
+        self.original = self.value
         self.value *= factor
 
 
@@ -53,7 +59,9 @@ def test_tool_schema_preserves_pydantic_initvar_alias() -> None:
     schema = callable_to_tool(report)["function"]["parameters"]["properties"]["reading"]
     assert schema["properties"] == {"value": {"type": "number"}, "scale": {"type": "number"}}
     assert schema["required"] == ["value", "scale"]
-    assert TypeAdapter(ScaledValue).validate_python({"value": 2, "scale": 3}).value == 6
+    reading = TypeAdapter(ScaledValue).validate_python({"value": 2, "scale": 3})
+    assert reading.value == 6
+    assert reading.original == 2
 
 
 def test_tool_schema_includes_bare_initvar() -> None:

@@ -18,22 +18,26 @@ from any_llm.types.model import Model
 
 @contextmanager
 def mock_huggingface_provider():  # type: ignore[no-untyped-def]
+    from huggingface_hub import ChatCompletionOutput
+
     with (
         patch("any_llm.providers.huggingface.huggingface.AsyncInferenceClient") as mock_huggingface,
     ):
         async_mock = AsyncMock()
         mock_huggingface.return_value = async_mock
-        async_mock.chat_completion.return_value = {
-            "id": "hf-response-id",
-            "created": 0,
-            "choices": [
-                {
-                    "message": {"role": "assistant", "content": "ok", "tool_calls": None},
-                    "finish_reason": "stop",
-                }
-            ],
-            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-        }
+        async_mock.chat_completion.return_value = ChatCompletionOutput.parse_obj_as_instance(
+            {
+                "id": "hf-response-id",
+                "created": 0,
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "ok", "tool_calls": None},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            }
+        )
         yield mock_huggingface
 
 
@@ -214,6 +218,8 @@ def test_huggingface_without_bill_to_bills_the_token_account() -> None:
 @pytest.mark.asyncio
 async def test_huggingface_extracts_multiple_tag_types() -> None:
     """Test that different reasoning tag formats are all extracted correctly."""
+    from huggingface_hub import ChatCompletionOutput
+
     api_key = "test-api-key"
     messages = [{"role": "user", "content": "Solve this problem"}]
 
@@ -227,17 +233,19 @@ async def test_huggingface_extracts_multiple_tag_types() -> None:
         with patch("any_llm.providers.huggingface.huggingface.AsyncInferenceClient") as mock_huggingface:
             async_mock = AsyncMock()
             mock_huggingface.return_value = async_mock
-            async_mock.chat_completion.return_value = {
-                "id": "hf-response-id",
-                "created": 0,
-                "choices": [
-                    {
-                        "message": {"role": "assistant", "content": content_with_tags, "tool_calls": None},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
-            }
+            async_mock.chat_completion.return_value = ChatCompletionOutput.parse_obj_as_instance(
+                {
+                    "id": "hf-response-id",
+                    "created": 0,
+                    "choices": [
+                        {
+                            "message": {"role": "assistant", "content": content_with_tags, "tool_calls": None},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                }
+            )
 
             provider = HuggingfaceProvider(api_key=api_key)
             result = await provider._acompletion(CompletionParams(model_id="model-id", messages=messages))
@@ -317,7 +325,7 @@ def make_hf_chunk(
     tool_calls: list[Any] | None = None,
     reasoning: dict[str, str] | None = None,
     finish_reason: str | None = "stop",
-    usage: dict[str, int] | None = None,
+    usage: dict[str, Any] | None = None,
 ) -> Mock:
     """Create a mock HuggingFace streaming chunk for testing."""
     delta_mock = Mock()
@@ -332,12 +340,9 @@ def make_hf_chunk(
     choice_mock.delta = delta_mock
     choice_mock.finish_reason = finish_reason
 
-    usage_mock = None
-    if usage:
-        usage_mock = Mock()
-        usage_mock.prompt_tokens = usage.get("prompt_tokens", 0)
-        usage_mock.completion_tokens = usage.get("completion_tokens", 0)
-        usage_mock.total_tokens = usage.get("total_tokens", 0)
+    from huggingface_hub import ChatCompletionStreamOutputUsage
+
+    usage_mock = ChatCompletionStreamOutputUsage.parse_obj_as_instance(usage) if usage else None
 
     chunk_mock = Mock()
     chunk_mock.choices = [choice_mock]
@@ -710,30 +715,34 @@ async def test_huggingface_tool_call_with_null_arguments() -> None:
     Regression for the agent-loop failure where ChatCompletionMessage validation rejected
     a tool call whose function.arguments was null.
     """
+    from huggingface_hub import ChatCompletionOutput
+
     messages = [{"role": "user", "content": "What is the date?"}]
 
     with mock_huggingface_provider() as mock_huggingface:
-        mock_huggingface.return_value.chat_completion.return_value = {
-            "id": "hf-response-id",
-            "created": 0,
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [
-                            {
-                                "id": "call-1",
-                                "type": "function",
-                                "function": {"name": "get_current_date", "arguments": None},
-                            }
-                        ],
-                    },
-                    "finish_reason": "tool_calls",
-                }
-            ],
-            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-        }
+        mock_huggingface.return_value.chat_completion.return_value = ChatCompletionOutput.parse_obj_as_instance(
+            {
+                "id": "hf-response-id",
+                "created": 0,
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {"name": "get_current_date", "arguments": None},
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            }
+        )
         provider = HuggingfaceProvider(api_key="test-api-key")
         result = await provider._acompletion(CompletionParams(model_id="model-id", messages=messages))
 
@@ -796,3 +805,49 @@ async def test_huggingface_list_models_with_hub_filters_searches_the_hub() -> No
 
     mock_hf_api.return_value.list_models.assert_called_once_with(search="Apertus", inference="warm", limit=20)
     assert [model.id for model in models] == ["swiss-ai/Apertus-v1.5-70B"]
+
+
+_USAGE_WITH_DETAILS = {
+    "prompt_tokens": 10,
+    "completion_tokens": 5,
+    "total_tokens": 15,
+    "prompt_tokens_details": {"cached_tokens": 4},
+    "completion_tokens_details": {"reasoning_tokens": 2},
+}
+
+
+@pytest.mark.asyncio
+async def test_huggingface_completion_keeps_cached_and_reasoning_tokens() -> None:
+    from huggingface_hub import ChatCompletionOutput
+
+    with mock_huggingface_provider() as mock_huggingface:
+        mock_huggingface.return_value.chat_completion.return_value = ChatCompletionOutput.parse_obj_as_instance(
+            {
+                "id": "hf-response-id",
+                "created": 0,
+                "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": _USAGE_WITH_DETAILS,
+            }
+        )
+        provider = HuggingfaceProvider(api_key="test-api-key")
+        result = await provider._acompletion(
+            CompletionParams(model_id="model-id", messages=[{"role": "user", "content": "Hello"}])
+        )
+
+    assert isinstance(result, ChatCompletion)
+    usage = result.usage
+    assert usage is not None
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 4
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 2
+
+
+def test_huggingface_chunk_keeps_cached_and_reasoning_tokens() -> None:
+    usage = _create_openai_chunk_from_huggingface_chunk(make_hf_chunk(content="", usage=_USAGE_WITH_DETAILS)).usage
+
+    assert usage is not None
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 4
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 2

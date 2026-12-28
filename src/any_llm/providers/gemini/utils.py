@@ -773,7 +773,7 @@ def _extract_usage_dict(response: types.GenerateContentResponse) -> dict[str, An
         metadata.prompt_tokens_details, metadata.tool_use_prompt_tokens_details
     ).get(types.MediaModality.AUDIO)
     cached_audio_tokens = _tokens_by_modality(metadata.cache_tokens_details).get(types.MediaModality.AUDIO)
-    if metadata.cached_content_token_count or input_audio_tokens:
+    if metadata.cached_content_token_count is not None or input_audio_tokens:
         usage["prompt_tokens_details"] = PromptTokensDetails(
             cached_tokens=metadata.cached_content_token_count,
             audio_tokens=input_audio_tokens,
