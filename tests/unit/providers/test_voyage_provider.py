@@ -192,3 +192,13 @@ def test_api_base_trailing_slash_is_stripped() -> None:
         VoyageProvider(api_key="test-api-key", api_base="https://proxy.example.com/v1/")
 
     mock_async_client.assert_called_once_with(api_key="test-api-key", base_url="https://proxy.example.com/v1")
+
+
+def test_voyage_metadata_does_not_advertise_messages() -> None:
+    metadata = VoyageProvider.get_provider_metadata()
+
+    assert metadata.messages is False
+    assert metadata.messages_native is False
+    assert metadata.completion is False
+    assert metadata.embedding is True
+    assert metadata.rerank is True
