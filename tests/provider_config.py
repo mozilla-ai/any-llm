@@ -184,7 +184,9 @@ PROVIDER_TEST_CONFIGS: dict[LLMProvider, ProviderTestConfig] = {
     LLMProvider.NEBIUS: ProviderTestConfig(
         completion_model="openai/gpt-oss-120b",
         reasoning_model="openai/gpt-oss-120b",
-        image_model="google/gemma-3-27b-it",
+        # Nebius removed gemma-3-27b-it on 2026-12-21
+        # (https://docs.tokenfactory.nebius.com/model-deprecations-december-2026).
+        image_model="Qwen/Qwen3.8-27B",
         embedding_model="Qwen/Qwen3-Embedding-8B",
     ),
     LLMProvider.NEOSANTARA: ProviderTestConfig(
