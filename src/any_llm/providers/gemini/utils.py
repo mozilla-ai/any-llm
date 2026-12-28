@@ -1389,6 +1389,17 @@ def _convert_openai_request_to_inlined_request(
     if "stop" in body:
         stop = body["stop"]
         config_kwargs["stop_sequences"] = [stop] if isinstance(stop, str) else stop
+    if body.get("tools") is not None:
+        config_kwargs["tools"] = _convert_tool_spec(body["tools"], provider_name)
+    if body.get("tool_choice") is not None:
+        config_kwargs["tool_config"] = _convert_tool_choice(body["tool_choice"], provider_name)
+    if tools := config_kwargs.get("tools"):
+        if tool_config := _enable_server_side_tool_invocations(tools, config_kwargs.get("tool_config")):
+            config_kwargs["tool_config"] = tool_config
+    if body.get("response_format") is not None:
+        from any_llm.providers.gemini.base import _convert_response_format
+
+        config_kwargs.update(_convert_response_format(body["response_format"]))
     if system_instruction:
         config_kwargs["system_instruction"] = system_instruction
 
