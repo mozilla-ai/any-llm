@@ -59,6 +59,7 @@ def build_summary() -> str:
 * [Quickstart](quickstart.md)
 * [Providers](providers.md)
 * [Files](files.md)
+* [Rerank](rerank.md)
 * [Decide](decide.md)
 * [Video Generation](video.md)
 * [TypeSafe](typesafe.md)
