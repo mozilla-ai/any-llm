@@ -1,3 +1,4 @@
+import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -217,8 +218,13 @@ def _block_order_if_needed(order: list[dict[str, Any]]) -> list[dict[str, Any]] 
     return order if ranks != sorted(ranks) else None
 
 
+def _text_digest(text: str) -> str:
+    """Fingerprint of a turn's text, stored with ``block_order`` to tell whether the caller edited it."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def _arrange_assistant_blocks(
-    message: dict[str, Any], thinking_blocks: list[dict[str, Any]], tool_blocks: list[dict[str, Any]]
+    message: dict[str, Any], text: str, thinking_blocks: list[dict[str, Any]], tool_blocks: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Put the thinking, text and tool_use blocks of a turn back in the order Claude produced them.
 
@@ -226,8 +232,6 @@ def _arrange_assistant_blocks(
     are sent as thinking, text, tool calls. The caller may have edited the message, so the current
     text and tool calls are always sent once, whatever the stored order says.
     """
-    content = message.get("content")
-    text = content if isinstance(content, str) else ""
     default = [*thinking_blocks, *([{"type": "text", "text": text}] if text else []), *tool_blocks]
 
     extra_content = message.get("extra_content")
@@ -244,7 +248,11 @@ def _arrange_assistant_blocks(
         return default
 
     # Text that was edited can't be split where the original was, so it goes whole in the first text position.
-    split_text = sum(lengths) == len(text)
+    split_text = (
+        sum(lengths) == len(text)
+        and isinstance(anthropic_extra, dict)
+        and anthropic_extra.get("text_sha256") == _text_digest(text)
+    )
     remaining_thinking = list(thinking_blocks)
     remaining_tools = list(tool_blocks)
     blocks: list[dict[str, Any]] = []
@@ -359,10 +367,22 @@ def _convert_messages_for_anthropic(
                     }
                     for tool_call in message["tool_calls"]
                 ]
+                content = message.get("content")
+                text = (
+                    content
+                    if isinstance(content, str)
+                    else "".join(
+                        block["text"]
+                        for block in content or []
+                        if isinstance(block, dict)
+                        and block.get("type") == "text"
+                        and isinstance(block.get("text"), str)
+                    )
+                )
                 message = {
                     "role": "assistant",
                     "content": _arrange_assistant_blocks(
-                        message, _build_anthropic_thinking_blocks(message), tool_blocks
+                        message, text, _build_anthropic_thinking_blocks(message), tool_blocks
                     ),
                 }
             elif message["role"] == "tool":
@@ -390,7 +410,9 @@ def _convert_messages_for_anthropic(
                 # existing_content may be None (a reasoning-only turn with no text/tool_calls),
                 # a plain string, or a list of content blocks.
                 existing_content = message.get("content")
-                content_blocks = _arrange_assistant_blocks(message, thinking_blocks, [])
+                content_blocks = _arrange_assistant_blocks(
+                    message, existing_content if isinstance(existing_content, str) else "", thinking_blocks, []
+                )
                 if isinstance(existing_content, list):
                     content_blocks.extend(existing_content)
                 message = {
@@ -418,6 +440,7 @@ class _StreamBlockState:
     thinking_block: dict[str, Any] | None = None
     # The block's entry in ``block_order``, or None if it is not sent back.
     order_entry: dict[str, Any] | None = None
+    text: str = ""
 
 
 def _create_openai_chunk_from_anthropic_chunk(
@@ -452,9 +475,11 @@ def _create_openai_chunk_from_anthropic_chunk(
         anthropic_extra: dict[str, Any] = {}
         if stop_details := _refusal_stop_details(chunk.delta):
             anthropic_extra["stop_details"] = stop_details
-        order = [state.order_entry for _, state in sorted((open_blocks or {}).items()) if state.order_entry]
+        states = [state for _, state in sorted((open_blocks or {}).items())]
+        order = [state.order_entry for state in states if state.order_entry]
         if stop_reason is not None and (block_order := _block_order_if_needed(order)):
             anthropic_extra["block_order"] = block_order
+            anthropic_extra["text_sha256"] = _text_digest("".join(state.text for state in states))
         if anthropic_extra:
             delta["extra_content"] = {"anthropic": anthropic_extra}
 
@@ -539,6 +564,7 @@ def _convert_content_block_event(
             if open_block is not None and chunk.delta.text:
                 open_block.order_entry = open_block.order_entry or {"type": "text", "length": 0}
                 open_block.order_entry["length"] += len(chunk.delta.text)
+                open_block.text += chunk.delta.text
             payload = {"content": chunk.delta.text}
         elif chunk.delta.type == "input_json_delta":
             # Without its start event the block may be a server tool's input, which is not a client tool call.
@@ -678,6 +704,7 @@ def _convert_response(response: Message) -> ChatCompletion:
         anthropic_extra_content["thinking_blocks"] = thinking_blocks
     if block_order := _block_order_if_needed(order):
         anthropic_extra_content["block_order"] = block_order
+        anthropic_extra_content["text_sha256"] = _text_digest("".join(content_parts))
     if stop_details := _refusal_stop_details(response):
         anthropic_extra_content["stop_details"] = stop_details
 

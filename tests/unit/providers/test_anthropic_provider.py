@@ -2617,6 +2617,27 @@ def test_turn_with_changed_parts_sends_the_current_text_and_tool_calls_once(
 
 
 @pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+def test_turn_with_text_edited_to_the_same_length_is_sent_whole(streamed: bool) -> None:
+    """Edited text is not cut at the original block boundaries, so a whitespace-only piece is not dropped."""
+    message = _stored_message(_EDITED_TURN, streamed=streamed)
+    edited = " " * 13 + "x" * 11
+    assert len(edited) == len(message["content"])
+    message["content"] = edited
+
+    sent = _sent_blocks(message)
+
+    assert "".join(block["text"] for block in sent if block["type"] == "text") == edited
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+def test_turn_with_tool_calls_keeps_text_given_as_a_list_of_parts(streamed: bool) -> None:
+    message = _stored_message(_EDITED_TURN, streamed=streamed)
+    message["content"] = [{"type": "text", "text": "Paris first. "}, {"type": "text", "text": "Then Rome. "}]
+
+    assert _sent_blocks(message) == _EDITED_TURN
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
 @pytest.mark.parametrize("kept", [slice(0, 0), slice(0, 1), slice(1, 2)], ids=["none", "first", "last"])
 def test_turn_with_removed_thinking_blocks_still_sends_everything_else_once(kept: slice, streamed: bool) -> None:
     message = _stored_message(_EDITED_TURN, streamed=streamed)
