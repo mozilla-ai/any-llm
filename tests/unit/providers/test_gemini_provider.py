@@ -5120,3 +5120,29 @@ def test_stream_chunk_without_candidates_has_no_annotations() -> None:
     chunk = _create_openai_chunk_from_google_chunk(types.GenerateContentResponse(candidates=[]))
 
     assert all(choice.delta.annotations is None for choice in chunk.choices)
+
+
+@pytest.mark.parametrize("cached_tokens", [None, 0, 80])
+def test_usage_preserves_reported_cached_tokens(cached_tokens: int | None) -> None:
+    response = _make_gemini_response([types.Part(text="Hello!")], types.FinishReason.STOP)
+    response.model_version = "gemini-2.5-flash"
+    response.usage_metadata = types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=100,
+        candidates_token_count=50,
+        total_token_count=150,
+        cached_content_token_count=cached_tokens,
+    )
+
+    usage = _convert_response_to_response_dict(response)["usage"]
+    chunk = _create_openai_chunk_from_google_chunk(response)
+
+    assert usage["prompt_tokens"] == 100
+    assert chunk.usage is not None
+    assert chunk.usage.prompt_tokens == 100
+    if cached_tokens is None:
+        assert "prompt_tokens_details" not in usage
+        assert chunk.usage.prompt_tokens_details is None
+    else:
+        assert usage["prompt_tokens_details"].cached_tokens == cached_tokens
+        assert chunk.usage.prompt_tokens_details is not None
+        assert chunk.usage.prompt_tokens_details.cached_tokens == cached_tokens

@@ -9,7 +9,7 @@ import pytest
 from openai.types.responses import ResponseOutputMessage, ResponseOutputText
 from pydantic import ValidationError
 
-from any_llm import adecide
+from any_llm import acompletion, adecide
 from any_llm.exceptions import (
     AnyLLMError,
     AuthenticationError,
@@ -200,6 +200,43 @@ async def test_reasoning_with_custom_reasoning_object() -> None:
         assert "extra_body" in call_args.kwargs
         assert call_args.kwargs["extra_body"]["reasoning"]["effort"] == "high"
         assert call_args.kwargs["extra_body"]["reasoning"]["max_tokens"] == 1000
+        assert "reasoning" not in call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_top_level_acompletion_sends_reasoning_object_and_extra_body() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "gen-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "openai/gpt-5",
+                "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hello!"}}
+                ],
+            },
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    result = await acompletion(
+        "openrouter:openai/gpt-5",
+        messages=[{"role": "user", "content": "Hello"}],
+        api_key="test-key",
+        client_args={"http_client": http_client},
+        reasoning={"effort": "high", "max_tokens": 1000},
+        extra_body={"provider": {"order": ["openai"]}},
+    )
+
+    assert isinstance(result, ChatCompletion)
+    body = json.loads(requests[0].content)
+    assert body["reasoning"] == {"effort": "high", "max_tokens": 1000}
+    assert body["provider"] == {"order": ["openai"]}
 
 
 @pytest.mark.asyncio

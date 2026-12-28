@@ -20,7 +20,6 @@ from any_llm.types.completion import (
     ChoiceDeltaToolCall,
     ChoiceDeltaToolCallFunction,
     ChunkChoice,
-    CompletionUsage,
     CreateEmbeddingResponse,
     Embedding,
     Function,
@@ -28,6 +27,7 @@ from any_llm.types.completion import (
 )
 from any_llm.types.model import Model
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
+from any_llm.utils.usage import completion_usage_from_dict
 
 
 def _convert_response_format(
@@ -96,13 +96,7 @@ def _convert_response(response_data: ChatCompletions) -> ChatCompletion:
         tool_calls = tool_calls_list
 
     # Usage
-    usage = None
-    if response_data.usage:
-        usage = CompletionUsage(
-            prompt_tokens=response_data.usage.prompt_tokens,
-            completion_tokens=response_data.usage.completion_tokens,
-            total_tokens=response_data.usage.total_tokens,
-        )
+    usage = completion_usage_from_dict(response_data.usage) if response_data.usage else None
 
     message = ChatCompletionMessage(
         role="assistant",
@@ -215,14 +209,7 @@ def _create_openai_chunk_from_azure_chunk(
         )
         openai_choices.append(openai_choice)
 
-    usage = None
-    usage_data = azure_chunk.usage
-    if usage_data:
-        usage = CompletionUsage(
-            prompt_tokens=usage_data.prompt_tokens,
-            completion_tokens=usage_data.completion_tokens,
-            total_tokens=usage_data.total_tokens,
-        )
+    usage = completion_usage_from_dict(azure_chunk.usage) if azure_chunk.usage else None
 
     return ChatCompletionChunk(
         id=azure_chunk.id,

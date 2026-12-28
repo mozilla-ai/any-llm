@@ -288,10 +288,12 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         # fields() omits both InitVars and ClassVars. Only the former are constructor inputs.
         stored_fields = {field.name for field in dataclasses.fields(python_type)}
         for field in python_type.__dataclass_fields__.values():
+            if not field.init:
+                continue
             field_type = type_hints.get(field.name, Any)
-            if field.init and field_type is dataclasses.InitVar:
+            if field_type is dataclasses.InitVar:
                 field_type = Any
-            elif field.init and isinstance(field_type, dataclasses.InitVar):
+            elif isinstance(field_type, dataclasses.InitVar):
                 field_type = _resolve_initvar_annotation(python_type, field, field_type.type)
             elif field.name not in stored_fields:
                 continue

@@ -1,6 +1,7 @@
 import json
 import tempfile
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -562,3 +563,60 @@ async def test_aretrieve_batch_results_errored_with_null_error() -> None:
         assert result.results[0].error is not None
         assert result.results[0].error.code == "unknown"
         assert result.results[0].error.message == "Unknown error"
+
+
+async def _batch_request_params(body: dict[str, Any]) -> dict[str, Any]:
+    """Run _acreate_batch on a single JSONL line and return the params sent to Anthropic."""
+    from any_llm.providers.anthropic.anthropic import AnthropicProvider
+
+    provider = AnthropicProvider(api_key="test-key")
+    mock_create = AsyncMock(return_value=_make_mock_message_batch(processing_status="in_progress"))
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl") as tmp:
+        tmp.write(json.dumps({"custom_id": "req-1", "body": body}) + "\n")
+        tmp.flush()
+        with patch.object(provider.client.messages.batches, "create", mock_create):
+            await provider._acreate_batch(input_file_path=tmp.name, endpoint="/v1/chat/completions")
+
+    params: dict[str, Any] = mock_create.call_args.kwargs["requests"][0]["params"]
+    return params
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_converts_openai_tools_and_stop() -> None:
+    """Test _acreate_batch forwards OpenAI tools, tool_choice and stop in Anthropic's format."""
+    pytest.importorskip("anthropic")
+    schema = {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+
+    params = await _batch_request_params(
+        {
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "Weather in Paris?"}],
+            "tools": [{"type": "function", "function": {"name": "get_weather", "parameters": schema}}],
+            "tool_choice": "required",
+            "parallel_tool_calls": False,
+            "stop": "END",
+        }
+    )
+
+    assert params["tools"] == [{"name": "get_weather", "description": "", "input_schema": schema}]
+    assert params["tool_choice"] == {"type": "any", "disable_parallel_tool_use": True}
+    assert params["stop_sequences"] == ["END"]
+
+
+@pytest.mark.asyncio
+async def test_acreate_batch_passes_anthropic_native_fields() -> None:
+    """Test _acreate_batch passes tools, tool_choice, stop_sequences and thinking written in Anthropic's format."""
+    pytest.importorskip("anthropic")
+    native = {
+        "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}],
+        "tool_choice": {"type": "auto"},
+        "stop_sequences": ["END"],
+        "thinking": {"type": "enabled", "budget_tokens": 1024},
+    }
+
+    params = await _batch_request_params(
+        {"model": "claude-sonnet-4-5", "max_tokens": 4096, "messages": [{"role": "user", "content": "Hi"}], **native}
+    )
+
+    assert {key: params.get(key) for key in native} == native

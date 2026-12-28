@@ -902,8 +902,7 @@ async def aembedding(
         model_name = model
 
     llm = AnyLLM.create(provider_key, api_key=api_key, api_base=api_base, **client_args or {})
-    check_embedding_inputs(llm, inputs)
-    return await llm._aembedding(model_name, cast("str | list[str]", inputs), **kwargs)
+    return await llm.aembedding(model_name, inputs, **kwargs)
 
 
 def image_generation(

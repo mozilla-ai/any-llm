@@ -86,7 +86,10 @@ def messages_params_to_responses_params(params: MessagesParams) -> ResponsesPara
         result["service_tier"] = params.service_tier
 
     if params.tools:
-        result["tools"] = [_flatten_responses_tool(tool) for tool in _convert_tools_to_openai(params.tools)]
+        result["tools"] = [
+            _messages_tool_to_responses(tool, converted)
+            for tool, converted in zip(params.tools, _convert_tools_to_openai(params.tools), strict=True)
+        ]
 
     if params.tool_choice is not None:
         result["tool_choice"] = _tool_choice_to_responses(params.tool_choice)
@@ -117,6 +120,15 @@ def messages_params_to_responses_params(params: MessagesParams) -> ResponsesPara
             result["response_format"] = {"type": "json_schema", **response_format["json_schema"]}
 
     return ResponsesParams(**result)
+
+
+def _messages_tool_to_responses(tool: dict[str, Any], converted: dict[str, Any]) -> dict[str, Any]:
+    flat = cast("dict[str, Any]", _flatten_responses_tool(converted))
+    # Responses attempts strict mode when the field is omitted, which can turn optional parameters
+    # into required ones. Messages tools are non-strict unless they ask for it.
+    if flat.get("type") == "function" and not tool.get("strict"):
+        flat["strict"] = False
+    return flat
 
 
 def _tool_choice_to_responses(tool_choice: dict[str, Any]) -> str | dict[str, Any]:
@@ -217,6 +229,16 @@ def _reasoning_text(item: Any) -> str:
     return "\n\n".join(text for text in parts if text)
 
 
+def _incomplete_stop_reason(response: Any, current: StopReason | None) -> StopReason:
+    """Resolve the Anthropic stop_reason for an incomplete Responses API turn."""
+    reason = _item_attr(_item_attr(response, "incomplete_details"), "reason")
+    if current == "refusal" or reason == "content_filter":
+        return "refusal"
+    if reason in (None, "max_output_tokens") or current in (None, "end_turn"):
+        return "max_tokens"
+    return current
+
+
 def response_to_message_response(response: Any) -> MessageResponse:
     """Convert a Responses API result to an Anthropic MessageResponse."""
     content_blocks: list[MessageContentBlock] = []
@@ -255,8 +277,8 @@ def response_to_message_response(response: Any) -> MessageResponse:
         content_blocks.append(TextBlock(type="text", text=""))
 
     status = _item_attr(response, "status")
-    if status == "incomplete" and stop_reason == "end_turn":
-        stop_reason = "max_tokens"
+    if status == "incomplete":
+        stop_reason = _incomplete_stop_reason(response, stop_reason)
 
     usage = MessageUsage(input_tokens=0, output_tokens=0)
     raw_usage = _item_attr(response, "usage")
@@ -498,8 +520,8 @@ def response_stream_event_to_message_events(
                 state.cache_creation_input_tokens,
                 state.output_tokens,
             ) = _usage_counts(raw_usage)
-        if etype == "response.incomplete" and state.stop_reason is None:
-            state.stop_reason = "max_tokens"
+        if etype == "response.incomplete":
+            state.stop_reason = _incomplete_stop_reason(response, state.stop_reason)
         for index in sorted(state.open_indexes):
             events.append(ContentBlockStopEvent(type="content_block_stop", index=index))
         state.open_indexes.clear()
