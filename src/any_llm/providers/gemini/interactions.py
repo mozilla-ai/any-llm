@@ -84,14 +84,11 @@ def _convert_usage(usage: Usage | None) -> ResponseUsage | None:
     reasoning_tokens = usage.total_thought_tokens or 0
     # Google reports visible output and thoughts separately; OpenAI output includes both.
     # https://ai.google.dev/gemini-api/docs/interactions/streaming
-    # https://github.com/openai/openai-python/blob/v2.18.0/src/openai/types/responses/response_usage.py
+    # https://github.com/openai/openai-python/blob/v3.26.0/src/openai/types/responses/response_usage.py
     output_tokens = (usage.total_output_tokens or 0) + reasoning_tokens
-    # OpenAI 3.7 requires cache_write_tokens, while 2.18 has no typed constructor field.
-    input_details = InputTokensDetails.model_validate(
-        {"cached_tokens": usage.total_cached_tokens or 0, "cache_write_tokens": 0}
-    )
+    input_details = InputTokensDetails(cached_tokens=usage.total_cached_tokens or 0, cache_write_tokens=0)
     if usage.total_cached_tokens is None:
-        # OpenAI requires a numeric value even when Gemini omitted the count.
+        # InputTokensDetails requires a numeric value even when Gemini omitted the count.
         input_details.model_fields_set.discard("cached_tokens")
     return ResponseUsage(
         input_tokens=input_tokens,
