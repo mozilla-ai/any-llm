@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from typing_extensions import override
@@ -78,7 +80,9 @@ class SagemakerProvider(AnyLLM):
     def _convert_completion_chunk_response(response: Any, **kwargs: Any) -> ChatCompletionChunk:
         """Convert SageMaker chunk response to OpenAI format."""
         model = kwargs.get("model", "")
-        chunk = _create_openai_chunk_from_sagemaker_chunk(response, model)
+        chunk = _create_openai_chunk_from_sagemaker_chunk(
+            response, model, chunk_id=kwargs.get("chunk_id"), created=kwargs.get("created")
+        )
         if chunk is None:
             msg = "Failed to convert SageMaker chunk to OpenAI format"
             raise ValueError(msg)
@@ -173,8 +177,14 @@ class SagemakerProvider(AnyLLM):
             )
 
             event_stream = response["Body"]
+            # One id and timestamp for the whole stream: OpenAI clients group chunks by id, so a
+            # fresh one per chunk splits one reply into several messages.
+            stream_id = f"chatcmpl-{uuid.uuid4()}"
+            stream_created = int(time.time())
             return (
-                self._convert_completion_chunk_response(event, model=params.model_id)
+                self._convert_completion_chunk_response(
+                    event, model=params.model_id, chunk_id=stream_id, created=stream_created
+                )
                 for event in _iter_sagemaker_stream_lines(event_stream)
                 if _create_openai_chunk_from_sagemaker_chunk(event, model=params.model_id) is not None
             )

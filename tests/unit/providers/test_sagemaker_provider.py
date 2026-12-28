@@ -262,6 +262,29 @@ def test_stream_request_body_asks_the_container_to_stream() -> None:
     assert body["stream_options"] == {"include_usage": True}
 
 
+def test_stream_shares_one_id_and_created_across_chunks_without_a_payload_id() -> None:
+    """TGI-style containers stream bare token events, so the provider must not mint an id per chunk."""
+    parts = [json.dumps({"token": {"text": t}}).encode() + b"\n" for t in "abc"]
+    ticking_clock = iter(range(1000, 2000))
+
+    with patch("any_llm.providers.sagemaker.utils.time", side_effect=lambda: next(ticking_clock)):
+        chunks, _ = _stream_with_body(parts)
+
+    assert len(chunks) == 3
+    assert len({chunk.id for chunk in chunks}) == 1
+    assert len({chunk.created for chunk in chunks}) == 1
+
+
+def test_stream_keeps_the_payload_id_when_the_container_sends_one() -> None:
+    parts = [
+        json.dumps({"id": "chatcmpl-abc", "created": 5, "choices": [{"delta": {"content": "a"}}]}).encode() + b"\n"
+    ]
+
+    chunks, _ = _stream_with_body(parts)
+
+    assert (chunks[0].id, chunks[0].created) == ("chatcmpl-abc", 5)
+
+
 def test_stream_parses_server_sent_events_split_across_payload_parts() -> None:
     chunks, _ = _stream_with_body(
         [
