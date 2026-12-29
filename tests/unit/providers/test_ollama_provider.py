@@ -1201,6 +1201,13 @@ async def test_missing_or_null_content_is_normalized(assistant_message: dict[str
 
 
 @pytest.mark.asyncio
+async def test_message_without_content_is_sent_without_it() -> None:
+    sent = await _sent_messages([{"role": "assistant"}, {"role": "user", "content": "Hi"}], stream=False)
+
+    assert sent[0] == {"role": "assistant"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("arguments", "expected"),
     [
