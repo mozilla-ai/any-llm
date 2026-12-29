@@ -1443,7 +1443,7 @@ async def amoderation(
         model_name = model
 
     llm = AnyLLM.create(provider_key, api_key=api_key, api_base=api_base, **client_args or {})
-    return await llm._amoderation(model_name, input, **kwargs)
+    return await llm.amoderation(model_name, input, **kwargs)
 
 
 def _resolve_llm(

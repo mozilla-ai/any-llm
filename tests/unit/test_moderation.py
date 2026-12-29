@@ -7,7 +7,7 @@ from openai import OpenAIError
 
 from any_llm import AnyLLM, amoderation, moderation
 from any_llm.constants import LLMProvider
-from any_llm.exceptions import MissingApiKeyError
+from any_llm.exceptions import MissingApiKeyError, ProviderError
 from any_llm.types.moderation import ModerationResponse, ModerationResult
 
 
@@ -31,7 +31,7 @@ async def test_amoderation_with_api_config() -> None:
     """amoderation forwards api_key / api_base to AnyLLM.create and returns the provider response."""
     mock_response = _sample_response()
     mock_provider = Mock()
-    mock_provider._amoderation = AsyncMock(return_value=mock_response)
+    mock_provider.amoderation = AsyncMock(return_value=mock_response)
 
     with patch("any_llm.any_llm.AnyLLM.create") as mock_create:
         mock_create.return_value = mock_provider
@@ -47,15 +47,42 @@ async def test_amoderation_with_api_config() -> None:
     assert call_args[0][0] == LLMProvider.OPENAI
     assert call_args[1]["api_key"] == "test_key"
     assert call_args[1]["api_base"] == "https://test.example.com"
-    mock_provider._amoderation.assert_awaited_once_with("omni-moderation-latest", "I want to hurt someone")
+    mock_provider.amoderation.assert_awaited_once_with("omni-moderation-latest", "I want to hurt someone")
     assert result is mock_response
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.asyncio
+async def test_amoderation_respects_unified_exceptions(enabled: bool) -> None:
+    provider = AnyLLM.get_provider_class("openai")
+    original = RuntimeError("Upstream failure")
+    with (
+        patch.object(provider, "_init_client"),
+        patch.object(provider, "_amoderation", side_effect=original),
+    ):
+        request = amoderation(
+            "openai:omni-moderation-latest", input="hi", api_key="test", client_args={"unified_exceptions": enabled}
+        )
+        if enabled:
+            with pytest.raises(ProviderError) as error:
+                await request
+            assert error.value.original_exception is original
+            assert error.value.__cause__ is original
+            assert error.value.provider_name == "openai"
+        else:
+            with (
+                pytest.warns(DeprecationWarning, match="Provider-specific exceptions"),
+                pytest.raises(RuntimeError) as raw,
+            ):
+                await request
+            assert raw.value is original
 
 
 @pytest.mark.asyncio
 async def test_amoderation_explicit_provider_kwarg() -> None:
     """Passing provider= separately skips provider:model parsing."""
     mock_provider = Mock()
-    mock_provider._amoderation = AsyncMock(return_value=_sample_response())
+    mock_provider.amoderation = AsyncMock(return_value=_sample_response())
 
     with patch("any_llm.any_llm.AnyLLM.create", return_value=mock_provider):
         await amoderation(
@@ -65,14 +92,14 @@ async def test_amoderation_explicit_provider_kwarg() -> None:
             api_key="k",
         )
 
-    mock_provider._amoderation.assert_awaited_once_with("omni-moderation-latest", "be kind")
+    mock_provider.amoderation.assert_awaited_once_with("omni-moderation-latest", "be kind")
 
 
 @pytest.mark.asyncio
 async def test_amoderation_multi_input() -> None:
     """List-of-strings input flows through without coercion."""
     mock_provider = Mock()
-    mock_provider._amoderation = AsyncMock(return_value=_sample_response())
+    mock_provider.amoderation = AsyncMock(return_value=_sample_response())
 
     with patch("any_llm.any_llm.AnyLLM.create", return_value=mock_provider):
         await amoderation(
@@ -81,7 +108,7 @@ async def test_amoderation_multi_input() -> None:
             api_key="k",
         )
 
-    mock_provider._amoderation.assert_awaited_once_with("omni-moderation-latest", ["first", "second"])
+    mock_provider.amoderation.assert_awaited_once_with("omni-moderation-latest", ["first", "second"])
 
 
 @pytest.mark.asyncio
@@ -92,19 +119,19 @@ async def test_amoderation_multimodal_input_passthrough() -> None:
         {"type": "image_url", "image_url": {"url": "http://x"}},
     ]
     mock_provider = Mock()
-    mock_provider._amoderation = AsyncMock(return_value=_sample_response())
+    mock_provider.amoderation = AsyncMock(return_value=_sample_response())
 
     with patch("any_llm.any_llm.AnyLLM.create", return_value=mock_provider):
         await amoderation("openai:omni-moderation-latest", input=parts, api_key="k")
 
-    mock_provider._amoderation.assert_awaited_once_with("omni-moderation-latest", parts)
+    mock_provider.amoderation.assert_awaited_once_with("omni-moderation-latest", parts)
 
 
 @pytest.mark.asyncio
 async def test_amoderation_forwards_include_raw_kwarg() -> None:
-    """Extra kwargs (include_raw) reach the provider's _amoderation call."""
+    """Extra kwargs (include_raw) reach the provider's amoderation call."""
     mock_provider = Mock()
-    mock_provider._amoderation = AsyncMock(return_value=_sample_response())
+    mock_provider.amoderation = AsyncMock(return_value=_sample_response())
 
     with patch("any_llm.any_llm.AnyLLM.create", return_value=mock_provider):
         await amoderation(
@@ -114,7 +141,7 @@ async def test_amoderation_forwards_include_raw_kwarg() -> None:
             include_raw=True,
         )
 
-    mock_provider._amoderation.assert_awaited_once_with("omni-moderation-latest", "hi", include_raw=True)
+    mock_provider.amoderation.assert_awaited_once_with("omni-moderation-latest", "hi", include_raw=True)
 
 
 def test_moderation_sync_wraps_amoderation() -> None:
@@ -400,7 +427,7 @@ def test_moderation_sync_forwards_api_base_and_client_args() -> None:
 async def test_amoderation_client_args_forwarded() -> None:
     """Async moderation passes client_args dict through to AnyLLM.create."""
     mock_provider = Mock()
-    mock_provider._amoderation = AsyncMock(return_value=_sample_response())
+    mock_provider.amoderation = AsyncMock(return_value=_sample_response())
 
     with patch("any_llm.any_llm.AnyLLM.create") as mock_create:
         mock_create.return_value = mock_provider
