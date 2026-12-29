@@ -365,6 +365,15 @@ def test_convert_completion_params_sends_stream_options_in_extra_body() -> None:
     assert result["extra_body"] == {"other": 1, "stream_options": {"include_usage": True}}
 
 
+@pytest.mark.parametrize(("stop", "expected"), [("END", ["END"]), (["END", "STOP"], ["END", "STOP"])])
+def test_convert_completion_params_sends_stop_as_a_list(stop: str | list[str], expected: list[str]) -> None:
+    from any_llm.providers.together.together import TogetherProvider
+
+    params = CompletionParams(model_id="test-model", messages=[{"role": "user", "content": "Hello"}], stop=stop)
+
+    assert TogetherProvider._convert_completion_params(params)["stop"] == expected
+
+
 def test_convert_completion_params_drops_stream_options_when_not_streaming() -> None:
     from any_llm.providers.together.together import TogetherProvider
 

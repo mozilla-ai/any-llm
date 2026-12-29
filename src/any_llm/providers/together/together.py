@@ -147,6 +147,9 @@ class TogetherProvider(AnyLLM):
         # `chat.completions.create` only knows `max_tokens`, so the OpenAI name is mapped onto it.
         if (limit := resolve_output_token_limit(params)) is not None:
             converted_params["max_tokens"] = limit
+        # `chat.completions.create` types stop as a sequence of strings that excludes a bare string.
+        if isinstance(converted_params.get("stop"), str):
+            converted_params["stop"] = [converted_params["stop"]]
         if converted_params.get("reasoning_effort") in ("auto", "none"):
             converted_params.pop("reasoning_effort")
         if params.response_format is not None:

@@ -223,6 +223,13 @@ def test_convert_completion_params_filters_reasoning_effort(reasoning_effort: st
     assert "reasoning_effort" not in result
 
 
+@pytest.mark.parametrize(("stop", "expected"), [("END", ["END"]), (["END", "STOP"], ["END", "STOP"])])
+def test_convert_completion_params_sends_stop_as_a_list(stop: str | list[str], expected: list[str]) -> None:
+    params = CompletionParams(model_id="test-model", messages=[{"role": "user", "content": "Hello"}], stop=stop)
+
+    assert WatsonxProvider._convert_completion_params(params)["stop"] == expected
+
+
 def test_convert_completion_params_drops_stream_options() -> None:
     """stream_options is an OpenAI-only knob (set by the Messages bridge for
     streaming usage). Watsonx merges the params dict straight into its chat

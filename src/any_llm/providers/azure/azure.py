@@ -232,6 +232,9 @@ class AzureProvider(AnyLLM):
         call_kwargs = params.model_dump(
             exclude_none=True, exclude={"model_id", "messages", "response_format", "stream_options"}
         )
+        # `ChatCompletionsClient.complete` types stop as a list of strings.
+        if isinstance(call_kwargs.get("stop"), str):
+            call_kwargs["stop"] = [call_kwargs["stop"]]
         if azure_response_format:
             call_kwargs["response_format"] = azure_response_format
 

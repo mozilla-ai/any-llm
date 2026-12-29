@@ -609,3 +609,10 @@ def test_stream_chunk_keeps_cached_and_reasoning_tokens() -> None:
     assert usage.prompt_tokens_details.cached_tokens == 4
     assert usage.completion_tokens_details is not None
     assert usage.completion_tokens_details.reasoning_tokens == 2
+
+
+@pytest.mark.parametrize(("stop", "expected"), [("END", ["END"]), (["END", "STOP"], ["END", "STOP"])])
+def test_convert_completion_params_sends_stop_as_a_list(stop: str | list[str], expected: list[str]) -> None:
+    params = CompletionParams(model_id="test-model", messages=[{"role": "user", "content": "Hello"}], stop=stop)
+
+    assert AzureProvider._convert_completion_params(params)["stop"] == expected

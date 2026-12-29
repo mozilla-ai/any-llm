@@ -82,6 +82,9 @@ class WatsonxProvider(AnyLLM):
         )
         if converted_params.get("reasoning_effort") in ("auto", "none"):
             converted_params.pop("reasoning_effort")
+        # `TextChatParameters` types stop as a list of strings.
+        if isinstance(converted_params.get("stop"), str):
+            converted_params["stop"] = [converted_params["stop"]]
         converted_params.update(kwargs)
 
         return converted_params
