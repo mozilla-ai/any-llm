@@ -37,6 +37,8 @@ _PYDANTIC_HAS_VALIDATE_BY_ALIAS = "validate_by_alias" in ConfigDict.__annotation
 def callable_to_tool(func: Callable[..., Any]) -> dict[str, Any]:
     """Convert a Python callable to OpenAI tools format.
 
+    A return type imported only under TYPE_CHECKING need not be available at runtime.
+
     Args:
         func: A Python callable (function) to convert to a tool
 
@@ -59,8 +61,24 @@ def callable_to_tool(func: Callable[..., Any]) -> dict[str, Any]:
         msg = f"Function {func.__name__} must have a docstring"
         raise ValueError(msg)
 
-    sig = inspect.signature(func)
-    type_hints = get_type_hints(func)
+    if sys.version_info >= (3, 14):
+        from annotationlib import Format
+
+        # Deferred annotations can raise before we even get the parameter list.
+        sig = inspect.signature(func, annotation_format=Format.FORWARDREF)
+    else:
+        sig = inspect.signature(func)
+
+    try:
+        type_hints = get_type_hints(func)
+    except NameError:
+        # The return type is absent from the tool schema. Resolve only the inputs in the original namespace.
+        inputs = _types.SimpleNamespace(
+            __wrapped__=func,
+            __type_params__=getattr(func, "__type_params__", ()),
+            __annotations__={name: p.annotation for name, p in sig.parameters.items() if p.annotation is not p.empty},
+        )
+        type_hints = get_type_hints(inputs)
 
     properties: dict[str, dict[str, Any]] = {}
     required: list[str] = []

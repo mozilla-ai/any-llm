@@ -1,14 +1,18 @@
 import enum
 import json
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from typing import Annotated, Any, Literal, NewType, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NewType, NotRequired, TypedDict
 
 import pytest
 from pydantic import BaseModel
 
 from any_llm.tools import callable_to_tool, prepare_tools
+
+if TYPE_CHECKING:
+    from pathlib import Path  # noqa: TC004  # Deliberately unavailable when Python 3.14 evaluates annotations.
 
 
 def test_callable_to_tool_basic() -> None:
@@ -45,6 +49,37 @@ def test_callable_to_tool_with_optional_params() -> None:
     assert "greeting" in params["properties"]
     assert params["properties"]["name"]["type"] == "string"
     assert params["properties"]["greeting"]["type"] == "string"
+
+
+def test_callable_to_tool_ignores_unresolved_return_type() -> None:
+    def find_files(since: "date", limit: int = 10) -> "list[Path]":
+        """Find recent files."""
+        return []
+
+    params = callable_to_tool(find_files)["function"]["parameters"]
+
+    assert params["required"] == ["since"]
+    assert params["properties"]["since"]["format"] == "date"
+    assert params["properties"]["limit"]["type"] == "integer"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="Native deferred annotations require Python 3.14")
+def test_callable_to_tool_ignores_deferred_return_type() -> None:
+    def list_files(limit: int) -> list[Path]:
+        """List files."""
+        return []
+
+    params = prepare_tools([list_files])[0]["function"]["parameters"]
+    assert params["properties"]["limit"]["type"] == "integer"
+
+
+def test_callable_to_tool_still_raises_for_unresolved_parameter() -> None:
+    def read_file(path: "Path") -> str:
+        """Read a file."""
+        return path.read_text()
+
+    with pytest.raises(NameError, match="Path"):
+        callable_to_tool(read_file)
 
 
 def test_callable_to_tool_missing_docstring() -> None:
