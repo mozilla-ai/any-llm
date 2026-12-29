@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -72,14 +73,25 @@ async def _stream(source: _FakeStream) -> AsyncIterator[ChatCompletionChunk]:
 
 
 @pytest.mark.asyncio
+async def test_nebius_stream_reassembles_misnumbered_arguments() -> None:
+    deltas = [_opening(0), _arguments(0, '{"location": "Paris,'), _arguments(1, ' France"}')]
+    source = _FakeStream([*(_chunk(delta) for delta in deltas), _chunk(None, finish="tool_calls")])
+    arguments: dict[int, str] = {}
+    async for chunk in await _stream(source):
+        for choice in chunk.choices:
+            for call in choice.delta.tool_calls or []:
+                if call.function:
+                    arguments[call.index] = arguments.get(call.index, "") + (call.function.arguments or "")
+
+    assert set(arguments) == {0}
+    assert json.loads(arguments[0]) == {"location": "Paris, France"}
+    assert source.closed
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("deltas", "expected"),
     [
-        pytest.param(
-            [_opening(0), _arguments(0, '{"location": "Paris,'), _arguments(1, ' France"}')],
-            [0, 0, 0],
-            id="misnumbered-tail",
-        ),
         pytest.param(
             [_opening(0), _arguments(1, "{}"), _opening(1), _arguments(1, "{"), _arguments(2, "}")],
             [0, 0, 1, 1, 1],
