@@ -85,6 +85,8 @@ _ALL_THINKING_LEVELS = frozenset(REASONING_EFFORT_TO_THINKING_LEVELS.values())
 # Source: https://ai.google.dev/gemini-api/docs/generate-content/thinking#thinking-levels
 # Gemini 4 source: https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thinking
 _THINKING_LEVELS_BY_MODEL = {
+    # Helium's ID carries no version number, so only this entry routes it to `thinking_level`.
+    "gemini-helium": _ALL_THINKING_LEVELS | {types.ThinkingLevel.XHIGH},
     "gemini-4-neon": frozenset(
         {types.ThinkingLevel.LOW, types.ThinkingLevel.MEDIUM, types.ThinkingLevel.HIGH, types.ThinkingLevel.XHIGH}
     ),
@@ -156,7 +158,11 @@ def _convert_reasoning_effort(
     supported_levels = _known_thinking_levels(model_name)
     additional_message = f"'{reasoning_effort}' is not available for model '{model_id}'."
     if reasoning_effort == "none":
-        if _uses_thinking_level(model_id) or _matches_known_model(model_name, "gemini-2.5-pro"):
+        if (
+            supported_levels is not None
+            or _uses_thinking_level(model_id)
+            or _matches_known_model(model_name, "gemini-2.5-pro")
+        ):
             raise UnsupportedParameterError(parameter_name, provider_name, additional_message)
         return types.ThinkingConfig(thinking_budget=0)
 
