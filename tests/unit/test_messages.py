@@ -1703,6 +1703,16 @@ def test_supports_messages_native_matches_amessages_override() -> None:
         assert provider_class.SUPPORTS_MESSAGES_NATIVE is overrides, provider_name
 
 
+def test_supports_messages_matches_available_backend() -> None:
+    """Providers only advertise Messages when they support native Messages or chat completions."""
+    for provider_name in AnyLLM.get_supported_providers():
+        if sys.version_info >= (3, 14) and provider_name in {"voyage", "watsonx"}:
+            continue
+        provider_class = AnyLLM.get_provider_class(provider_name)
+        can_serve_messages = provider_class.SUPPORTS_MESSAGES_NATIVE or provider_class.SUPPORTS_COMPLETION
+        assert provider_class.SUPPORTS_MESSAGES is can_serve_messages, provider_name
+
+
 def test_provider_metadata_messages_native() -> None:
     """Test that ProviderMetadata reports messages_native correctly."""
     anthropic_meta = AnyLLM.get_provider_class("anthropic").get_provider_metadata()
