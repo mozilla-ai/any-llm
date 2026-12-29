@@ -90,6 +90,13 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         supports_completion_reasoning=True,
         api_key_optional=True,
     ),
+    "cometapi": OpenAICompatibleProviderConfig(
+        name="cometapi",
+        api_base="https://api.cometapi.com/v1",
+        env_api_key_name="COMETAPI_API_KEY",
+        env_api_base_name="COMETAPI_API_BASE",
+        provider_documentation_url="https://www.cometapi.com/quickstart/",
+    ),
     "dashscope": OpenAICompatibleProviderConfig(
         name="dashscope",
         api_base="https://dashscope.aliyuncs.com/compatible-mode/v1",
