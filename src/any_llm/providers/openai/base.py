@@ -1,5 +1,4 @@
 import asyncio
-import json
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
 from io import BytesIO
 from pathlib import Path
@@ -25,7 +24,7 @@ from any_llm.providers.openai.utils import (
     _normalize_openai_dict_response,
 )
 from any_llm.types.audio import AudioSpeechParams, AudioTranscriptionParams, Transcription
-from any_llm.types.batch import Batch, BatchResult, BatchResultError, BatchResultItem
+from any_llm.types.batch import Batch, BatchResult, BatchResultItem
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -46,6 +45,7 @@ from any_llm.types.model import Model
 from any_llm.types.moderation import ModerationResponse
 from any_llm.types.responses import ParsedResponse, Response, ResponsesParams, ResponseStreamEvent
 from any_llm.utils.aio import aclose_quietly
+from any_llm.utils.batch import parse_batch_results
 from any_llm.utils.decide import question_to_dict
 from any_llm.utils.exception_handler import raise_for_error_chunk
 from any_llm.utils.reasoning import strip_extra_content
@@ -659,24 +659,10 @@ class BaseOpenAIProvider(AnyLLM):
                 provider_name=self.PROVIDER_NAME,
             )
 
-        if not batch.output_file_id:
-            return BatchResult(results=[])
-
-        content = await self.client.files.content(batch.output_file_id)
+        # Failed requests are written to a separate error file, and the batch still completes.
         results: list[BatchResultItem] = []
-        for line in content.text.strip().split("\n"):
-            if not line.strip():
-                continue
-            entry = json.loads(line)
-            item = BatchResultItem(custom_id=entry["custom_id"])
-            if entry.get("response") and entry["response"].get("status_code") == 200:
-                item.result = ChatCompletion(**entry["response"]["body"])
-            elif entry.get("error"):
-                item.error = BatchResultError(
-                    code=entry["error"].get("code", "unknown"),
-                    message=entry["error"].get("message", "Unknown error"),
-                )
-            else:
-                item.error = BatchResultError(code="unknown", message="Unexpected response format")
-            results.append(item)
+        for file_id in (batch.output_file_id, batch.error_file_id):
+            if file_id:
+                content = await self.client.files.content(file_id)
+                results.extend(parse_batch_results(content.text, lambda body: ChatCompletion(**body)))
         return BatchResult(results=results)

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from any_llm.exceptions import BatchNotCompleteError
-from any_llm.types.batch import BatchResult
+from any_llm.types.batch import BatchResult, BatchResultError
 
 
 @pytest.mark.asyncio
@@ -31,6 +31,7 @@ async def test_aretrieve_batch_results_success() -> None:
         mock_batch = MagicMock()
         mock_batch.status = "completed"
         mock_batch.output_file_id = "file-output-123"
+        mock_batch.error_file_id = None
         provider.client.batches.retrieve = AsyncMock(return_value=mock_batch)  # type: ignore[method-assign]
 
         success_line = json.dumps(
@@ -116,6 +117,7 @@ async def test_aretrieve_batch_results_empty_output_file() -> None:
         mock_batch = MagicMock()
         mock_batch.status = "completed"
         mock_batch.output_file_id = None
+        mock_batch.error_file_id = None
         provider.client.batches.retrieve = AsyncMock(return_value=mock_batch)  # type: ignore[method-assign]
 
         result = await provider._aretrieve_batch_results("batch-789")
@@ -135,6 +137,7 @@ async def test_aretrieve_batch_results_skips_empty_lines() -> None:
         mock_batch = MagicMock()
         mock_batch.status = "completed"
         mock_batch.output_file_id = "file-output-empty-lines"
+        mock_batch.error_file_id = None
         provider.client.batches.retrieve = AsyncMock(return_value=mock_batch)  # type: ignore[method-assign]
 
         line1 = json.dumps(
@@ -203,6 +206,7 @@ async def test_aretrieve_batch_results_unexpected_format() -> None:
         mock_batch = MagicMock()
         mock_batch.status = "completed"
         mock_batch.output_file_id = "file-output-unexpected"
+        mock_batch.error_file_id = None
         provider.client.batches.retrieve = AsyncMock(return_value=mock_batch)  # type: ignore[method-assign]
 
         unexpected_line = json.dumps(
@@ -220,3 +224,62 @@ async def test_aretrieve_batch_results_unexpected_format() -> None:
         assert result.results[0].custom_id == "req-3"
         assert result.results[0].error is not None
         assert result.results[0].error.code == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_aretrieve_batch_results_reads_error_file() -> None:
+    """Failed requests are written to the error file, not the output file."""
+    from any_llm.providers.openai.openai import OpenaiProvider
+
+    completion = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": "gpt-4",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "4"}, "finish_reason": "stop"}],
+    }
+    files = {
+        "file-out": {"custom_id": "req-1", "response": {"status_code": 200, "body": completion}, "error": None},
+        "file-err": {
+            "custom_id": "req-2",
+            "response": {
+                "status_code": 400,
+                "body": {"error": {"message": "Bad max_tokens", "type": "invalid_request_error", "code": None}},
+            },
+            "error": None,
+        },
+    }
+
+    with patch("any_llm.providers.openai.base.AsyncOpenAI"):
+        provider = OpenaiProvider(api_key="test-key")
+        batch = MagicMock(status="completed", output_file_id="file-out", error_file_id="file-err")
+        provider.client.batches.retrieve = AsyncMock(return_value=batch)  # type: ignore[method-assign]
+        provider.client.files.content = AsyncMock(  # type: ignore[method-assign]
+            side_effect=lambda file_id: MagicMock(text=json.dumps(files[file_id]) + "\n")
+        )
+
+        result = await provider._aretrieve_batch_results("batch-123")
+
+        succeeded, failed = result.results
+        assert succeeded.custom_id == "req-1"
+        assert succeeded.result is not None
+        assert failed.custom_id == "req-2"
+        assert failed.error == BatchResultError(code="invalid_request_error", message="Bad max_tokens")
+
+
+@pytest.mark.asyncio
+async def test_aretrieve_batch_results_all_requests_failed() -> None:
+    """A batch where every request failed has only an error file."""
+    from any_llm.providers.openai.openai import OpenaiProvider
+
+    line = {"custom_id": "req-1", "response": None, "error": {"code": "batch_expired", "message": "Too late"}}
+
+    with patch("any_llm.providers.openai.base.AsyncOpenAI"):
+        provider = OpenaiProvider(api_key="test-key")
+        batch = MagicMock(status="completed", output_file_id=None, error_file_id="file-err")
+        provider.client.batches.retrieve = AsyncMock(return_value=batch)  # type: ignore[method-assign]
+        provider.client.files.content = AsyncMock(return_value=MagicMock(text=json.dumps(line)))  # type: ignore[method-assign]
+
+        result = await provider._aretrieve_batch_results("batch-123")
+
+        assert [item.error for item in result.results] == [BatchResultError(code="batch_expired", message="Too late")]
