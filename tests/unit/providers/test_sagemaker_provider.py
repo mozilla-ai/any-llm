@@ -55,6 +55,17 @@ def test_convert_params_omits_unset_sampling_params() -> None:
     assert "top_p" not in result
 
 
+@pytest.mark.parametrize(("stop", "expected"), [("END", ["END"]), (["END", "STOP"], ["END", "STOP"])])
+def test_convert_params_sends_stop_as_a_list(stop: str | list[str], expected: list[str]) -> None:
+    """TGI reads stop as a list of strings, so a single stop string is wrapped."""
+    result = _convert_params(
+        CompletionParams(model_id="model-id", messages=[{"role": "user", "content": "hi"}], stop=stop),
+        {},
+    )
+
+    assert result["stop"] == expected
+
+
 def _event(payload: dict[str, Any]) -> dict[str, Any]:
     return {"PayloadPart": {"Bytes": json.dumps(payload).encode("utf-8")}}
 
