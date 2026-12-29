@@ -80,6 +80,15 @@ PROVIDER_REGISTRY: dict[str, OpenAICompatibleProviderConfig] = {
         supports_completion_n=True,
         supports_completion_reasoning=True,
     ),
+    "martllm": OpenAICompatibleProviderConfig(
+        name="martllm",
+        api_base="https://api.martllm.com/v1",
+        env_api_key_name="MARTLLM_API_KEY",
+        env_api_base_name="MARTLLM_API_BASE",
+        provider_documentation_url="https://martllm.com/docs",
+        supports_completion_n=True,
+        supports_completion_reasoning=True,
+    ),
     "cascadia": OpenAICompatibleProviderConfig(
         name="cascadia",
         api_base="http://localhost:9090/v1",
