@@ -2664,6 +2664,23 @@ def test_list_text_keeps_its_fields_and_place(with_tools: bool, streamed: bool) 
 
 
 @pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+@pytest.mark.parametrize("with_tools", [False, True], ids=["text-only", "tools"])
+def test_list_text_with_a_whitespace_part_keeps_its_place(with_tools: bool, streamed: bool) -> None:
+    """A whitespace-only part still counts when matching the stored text, and is not sent."""
+    blocks = [_thinking("a"), _text("First"), _redacted("b"), _text(" "), _thinking("c"), _text("Last")]
+    if with_tools:
+        blocks.append(_tool_use("Paris"))
+    message = _stored_message(blocks, streamed=streamed)
+    cached = {"type": "text", "text": "Last", "cache_control": {"type": "ephemeral"}}
+    message["content"] = [{"type": "text", "text": "First"}, {"type": "text", "text": " "}, cached]
+
+    sent = _sent_blocks(message)
+
+    assert sent.index(cached) > sent.index(_thinking("c"))
+    assert {"type": "text", "text": " "} not in sent
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
 def test_edited_list_text_keeps_its_fields(streamed: bool) -> None:
     blocks = [_thinking("a"), _text("First. "), _redacted("b"), _text("Last."), _tool_use("Paris")]
     message = _stored_message(blocks, streamed=streamed)

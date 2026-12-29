@@ -249,10 +249,11 @@ def _arrange_assistant_blocks(
     are sent as thinking, text, tool calls. The caller may have edited the message, so the current
     text and tool calls are always sent once, whatever the stored order says.
     """
-    # Anthropic rejects a text block that is only whitespace.
-    text_parts = [part for part in text_parts if part["text"].strip()]
+    # Whitespace-only parts still count when the text is matched against the stored order, and
+    # are left out of what is sent, since Anthropic rejects a text block that is only whitespace.
     text = "".join(part["text"] for part in text_parts)
-    default = [*thinking_blocks, *text_parts, *tool_blocks]
+    sent_parts = [part for part in text_parts if part["text"].strip()]
+    default = [*thinking_blocks, *sent_parts, *tool_blocks]
 
     extra_content = message.get("extra_content")
     anthropic_extra = extra_content.get("anthropic") if isinstance(extra_content, dict) else None
@@ -283,9 +284,9 @@ def _arrange_assistant_blocks(
             # Anthropic rejects a text block that is only whitespace.
             pieces.append([{"type": "text", "text": piece}] if piece.strip() else [])
     elif unchanged and [len(part["text"]) for part in text_parts] == lengths:
-        pieces = [[part] for part in text_parts]
+        pieces = [[part] if part["text"].strip() else [] for part in text_parts]
     else:
-        pieces = [text_parts, *([] for _ in lengths[1:])]
+        pieces = [sent_parts, *([] for _ in lengths[1:])]
     remaining_thinking = list(thinking_blocks)
     remaining_tools = list(tool_blocks)
     blocks: list[dict[str, Any]] = []
