@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -74,7 +75,7 @@ def _merge_extra_content(target: dict[str, Any], update: dict[str, Any]) -> None
 class _ToolCallState:
     id: str | None = None
     name: str = ""
-    arguments: str = ""
+    argument_parts: list[str] = field(default_factory=list)
     extra_content: dict[str, Any] = field(default_factory=dict)
 
     def is_new_call(self, delta: ChoiceDeltaToolCall) -> bool:
@@ -100,7 +101,7 @@ class _ToolCallState:
             if delta.function.name and delta.function.name != self.name:
                 self.name += delta.function.name
             if delta.function.arguments:
-                self.arguments += delta.function.arguments
+                self.argument_parts.append(delta.function.arguments)
         if delta.extra_content:
             _merge_extra_content(self.extra_content, delta.extra_content)
 
@@ -152,7 +153,7 @@ class ChatCompletionAccumulator:
         self._system_fingerprint: str | None = None
         self._service_tier: str | None = None
         self._usage: CompletionUsage | None = None
-        self._choices: dict[int, _ChoiceState] = {}
+        self._choices: dict[int, _ChoiceState] = defaultdict(_ChoiceState)
         self._completion: ChatCompletion | None = None
 
     def add(self, chunk: ChatCompletionChunk) -> None:
@@ -167,7 +168,7 @@ class ChatCompletionAccumulator:
             self._usage = chunk.usage
 
         for choice in chunk.choices:
-            state = self._choices.setdefault(choice.index, _ChoiceState())
+            state = self._choices[choice.index]
             delta = choice.delta
             if delta.content:
                 state.content.append(delta.content)
@@ -252,7 +253,7 @@ class ChatCompletionAccumulator:
             ChatCompletionMessageFunctionToolCall(
                 id=call.id or "",
                 type="function",
-                function=Function(name=call.name, arguments=call.arguments),
+                function=Function(name=call.name, arguments="".join(call.argument_parts)),
                 extra_content=copy.deepcopy(call.extra_content) or None,
             )
             for call in state.tool_calls
