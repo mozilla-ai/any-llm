@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import uuid
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from typing_extensions import override
@@ -214,8 +215,8 @@ class OllamaProvider(AnyLLM):
             tuple of (text_content, list_of_image_bytes)
 
         Raises:
-            InvalidRequestError: If a content part is neither text nor a data URI image with a
-                valid base64 payload, since Ollama has no field to send it in.
+            InvalidRequestError: If a content part is malformed, or is neither text nor a data URI
+                image with a valid base64 payload, since Ollama has no field to send it in.
         """
         content = message.get("content", "")
         images = []
@@ -223,10 +224,21 @@ class OllamaProvider(AnyLLM):
         if isinstance(content, list):
             text_parts = []
             for item in content:
+                if not isinstance(item, Mapping):
+                    msg = f"Content parts must be objects. Got: {type(item).__name__}"
+                    raise InvalidRequestError(msg, provider_name=self.PROVIDER_NAME)
                 if item.get("type") == "text":
-                    text_parts.append(item.get("text", ""))
+                    text = item.get("text", "")
+                    if not isinstance(text, str):
+                        msg = f"A text content part needs a string 'text'. Got: {type(text).__name__}"
+                        raise InvalidRequestError(msg, provider_name=self.PROVIDER_NAME)
+                    text_parts.append(text)
                 elif item.get("type") == "image_url":
-                    image_url = item.get("image_url", {}).get("url", "")
+                    image = item.get("image_url", {})
+                    image_url = image.get("url", "") if isinstance(image, Mapping) else None
+                    if not isinstance(image_url, str):
+                        msg = "An image_url content part needs an 'image_url' object with a string 'url'."
+                        raise InvalidRequestError(msg, provider_name=self.PROVIDER_NAME)
                     if not image_url.startswith("data:image/"):
                         msg = f"URL-based images are not supported by Ollama. Please provide a base64 data URI. Got: {image_url[:100]}"
                         raise InvalidRequestError(msg, provider_name=self.PROVIDER_NAME)
