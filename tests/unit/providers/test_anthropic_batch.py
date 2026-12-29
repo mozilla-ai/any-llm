@@ -1,6 +1,7 @@
 import json
 import tempfile
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -572,11 +573,12 @@ async def _batch_request_params(body: dict[str, Any]) -> dict[str, Any]:
     provider = AnthropicProvider(api_key="test-key")
     mock_create = AsyncMock(return_value=_make_mock_message_batch(processing_status="in_progress"))
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl") as tmp:
-        tmp.write(json.dumps({"custom_id": "req-1", "body": body}) + "\n")
-        tmp.flush()
+    with tempfile.TemporaryDirectory() as directory:
+        # Close the writer before the provider reopens the JSONL file on Windows.
+        batch_file = Path(directory) / "batch.jsonl"
+        batch_file.write_text(json.dumps({"custom_id": "req-1", "body": body}) + "\n", encoding="utf-8")
         with patch.object(provider.client.messages.batches, "create", mock_create):
-            await provider._acreate_batch(input_file_path=tmp.name, endpoint="/v1/chat/completions")
+            await provider._acreate_batch(input_file_path=str(batch_file), endpoint="/v1/chat/completions")
 
     params: dict[str, Any] = mock_create.call_args.kwargs["requests"][0]["params"]
     return params
