@@ -69,6 +69,8 @@ __all__ = [
 ]
 
 StopReason = BetaStopReason
+# anthropic releases before 2.24.0 lack "schema_enforcement_failed", which the API can still send.
+_WireStopReason = StopReason | Literal["schema_enforcement_failed"]
 
 
 class MessageIterationUsage(BetaMessageIterationUsage):
@@ -165,7 +167,7 @@ class MessageResponse(AnthropicMessage):
 
     container: BetaContainer | None = None  # type: ignore[assignment]
     content: list[MessageContentBlock]  # type: ignore[assignment]
-    stop_reason: StopReason | None = None  # type: ignore[assignment]
+    stop_reason: _WireStopReason | None = None  # type: ignore[assignment]
     usage: MessageUsage
     context_management: BetaContextManagementResponse | None = None
     diagnostics: BetaDiagnostics | None = None  # type: ignore[assignment]
@@ -174,7 +176,7 @@ class MessageResponse(AnthropicMessage):
 
 
 class MessageDelta(AnthropicMessageDelta):
-    stop_reason: StopReason | None = None  # type: ignore[assignment]
+    stop_reason: _WireStopReason | None = None  # type: ignore[assignment]
     safeguard_results: list[dict[str, Any]] | None = None
     """Server-side auto-mode verdicts, which arrive with the final delta."""
 
