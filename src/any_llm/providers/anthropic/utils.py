@@ -218,6 +218,17 @@ def _block_order_if_needed(order: list[dict[str, Any]]) -> list[dict[str, Any]] 
     return order if ranks != sorted(ranks) else None
 
 
+def _is_text_part(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+
+
+def _content_text(content: Any) -> str:
+    """The text of an assistant message's content, whether a string or a list of parts."""
+    if isinstance(content, str):
+        return content
+    return "".join(block["text"] for block in content or [] if _is_text_part(block))
+
+
 def _text_digest(text: str) -> str:
     """Fingerprint of a turn's text, stored with ``block_order`` to tell whether the caller edited it."""
     return hashlib.sha256(text.encode()).hexdigest()
@@ -232,7 +243,8 @@ def _arrange_assistant_blocks(
     are sent as thinking, text, tool calls. The caller may have edited the message, so the current
     text and tool calls are always sent once, whatever the stored order says.
     """
-    default = [*thinking_blocks, *([{"type": "text", "text": text}] if text else []), *tool_blocks]
+    # Anthropic rejects a text block that is only whitespace.
+    default = [*thinking_blocks, *([{"type": "text", "text": text}] if text.strip() else []), *tool_blocks]
 
     extra_content = message.get("extra_content")
     anthropic_extra = extra_content.get("anthropic") if isinstance(extra_content, dict) else None
@@ -367,22 +379,13 @@ def _convert_messages_for_anthropic(
                     }
                     for tool_call in message["tool_calls"]
                 ]
-                content = message.get("content")
-                text = (
-                    content
-                    if isinstance(content, str)
-                    else "".join(
-                        block["text"]
-                        for block in content or []
-                        if isinstance(block, dict)
-                        and block.get("type") == "text"
-                        and isinstance(block.get("text"), str)
-                    )
-                )
                 message = {
                     "role": "assistant",
                     "content": _arrange_assistant_blocks(
-                        message, text, _build_anthropic_thinking_blocks(message), tool_blocks
+                        message,
+                        _content_text(message.get("content")),
+                        _build_anthropic_thinking_blocks(message),
+                        tool_blocks,
                     ),
                 }
             elif message["role"] == "tool":
@@ -410,11 +413,12 @@ def _convert_messages_for_anthropic(
                 # existing_content may be None (a reasoning-only turn with no text/tool_calls),
                 # a plain string, or a list of content blocks.
                 existing_content = message.get("content")
+                # Text parts go where Claude wrote them; other parts, such as images, follow the turn.
                 content_blocks = _arrange_assistant_blocks(
-                    message, existing_content if isinstance(existing_content, str) else "", thinking_blocks, []
+                    message, _content_text(existing_content), thinking_blocks, []
                 )
                 if isinstance(existing_content, list):
-                    content_blocks.extend(existing_content)
+                    content_blocks.extend(block for block in existing_content if not _is_text_part(block))
                 message = {
                     "role": "assistant",
                     "content": content_blocks,

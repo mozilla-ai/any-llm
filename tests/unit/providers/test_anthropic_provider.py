@@ -2638,6 +2638,28 @@ def test_turn_with_tool_calls_keeps_text_given_as_a_list_of_parts(streamed: bool
 
 
 @pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+def test_turn_without_tool_calls_keeps_the_place_of_text_given_as_a_list_of_parts(streamed: bool) -> None:
+    blocks = [_thinking("a"), _text("First. "), _redacted("b"), _text("Last.")]
+    message = _stored_message(blocks, streamed=streamed)
+    message["content"] = [{"type": "text", "text": "First. "}, {"type": "text", "text": "Last."}]
+
+    assert _sent_blocks(message) == blocks
+
+
+def test_whitespace_only_list_text_is_not_sent_with_tool_calls() -> None:
+    """Anthropic rejects a text block that is only whitespace."""
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": [{"type": "text", "text": " "}, {"type": "text", "text": "\n"}],
+        "reasoning": "thought a. ",
+        "extra_content": {"anthropic": {"signature": "sig-a"}},
+        "tool_calls": [_openai_tool_call("Paris")],
+    }
+
+    assert _sent_blocks(message) == [_thinking("a"), _tool_use("Paris")]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
 @pytest.mark.parametrize("kept", [slice(0, 0), slice(0, 1), slice(1, 2)], ids=["none", "first", "last"])
 def test_turn_with_removed_thinking_blocks_still_sends_everything_else_once(kept: slice, streamed: bool) -> None:
     message = _stored_message(_EDITED_TURN, streamed=streamed)
