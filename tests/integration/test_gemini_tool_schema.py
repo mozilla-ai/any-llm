@@ -57,7 +57,7 @@ async def _call_tool(
     except Exception as exc:
         # Vertex AI with a project but no Application Default Credentials fails at the request.
         # Matched by name because google-auth is an optional dependency.
-        if type(exc).__name__ != "DefaultCredentialsError":
+        if type(exc).__name__ != "DefaultCredentialsError" or provider in EXPECTED_PROVIDERS:
             raise
         pytest.skip(f"{provider.value} has no default credentials, skipping")
 
