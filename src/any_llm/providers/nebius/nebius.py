@@ -16,8 +16,8 @@ class _ToolCallIndexRepairStream(AsyncIterator[ChatCompletionChunk]):
     """Move misnumbered tool-call argument deltas back onto the call they belong to.
 
     Nebius can send the last part of a ``gpt-oss-120b`` call's arguments under the next
-    index, with no id or name. An index that never received either is not a call of its
-    own, so its deltas belong to the call opened last in the same choice.
+    index, with no id or name. Only repair argument fragments at that adjacent index
+    if it has not already opened a separate call in the same choice.
     """
 
     def __init__(self, chunks: AsyncIterator[ChatCompletionChunk]) -> None:
@@ -33,8 +33,10 @@ class _ToolCallIndexRepairStream(AsyncIterator[ChatCompletionChunk]):
                 if call.id or (call.function and call.function.name):
                     self._opened.add((choice.index, call.index))
                     self._last_opened[choice.index] = call.index
-                elif (choice.index, call.index) not in self._opened:
-                    call.index = self._last_opened.get(choice.index, call.index)
+                elif call.function and call.function.arguments and (choice.index, call.index) not in self._opened:
+                    last = self._last_opened.get(choice.index)
+                    if last is not None and call.index == last + 1:
+                        call.index = last
         return chunk
 
     async def aclose(self) -> None:

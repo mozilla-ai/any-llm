@@ -91,6 +91,9 @@ async def _stream(source: _FakeStream) -> AsyncIterator[ChatCompletionChunk]:
             id="interleaved-calls",
         ),
         pytest.param([_arguments(1, "{}")], [1], id="no-call-opened"),
+        pytest.param([_opening(0), _arguments(9, "{}")], [0, 9], id="non-adjacent-index"),
+        pytest.param([_opening(0), {"index": 1}, _arguments(1, "")], [0, 1, 1], id="no-argument-fragment"),
+        pytest.param([_opening(1), _opening(0), _arguments(1, "{}")], [1, 0, 1], id="already-open-next-index"),
     ],
 )
 async def test_nebius_stream_repairs_tool_call_indexes(deltas: list[dict[str, Any]], expected: list[int]) -> None:
