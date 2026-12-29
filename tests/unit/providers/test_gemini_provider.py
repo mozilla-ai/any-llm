@@ -716,6 +716,27 @@ def test_convert_tool_spec_additional_properties_routes_through_json_schema() ->
     assert decl.parameters_json_schema == raw_params
 
 
+@pytest.mark.parametrize(
+    "param_schema",
+    [
+        {"type": "object", "additionalProperties": {"type": "integer"}},
+        {"type": "object", "additionalProperties": False},
+        {"type": "array", "items": {"type": "integer"}, "uniqueItems": True},
+    ],
+)
+def test_convert_tool_spec_direct_parameter_keywords_route_through_json_schema(
+    param_schema: dict[str, Any],
+) -> None:
+    raw_params = {"type": "object", "properties": {"value": param_schema}, "required": ["value"]}
+    openai_tools = [{"type": "function", "function": {"name": "f", "description": "F.", "parameters": raw_params}}]
+
+    tools = _convert_tool_spec(openai_tools, "gemini")
+
+    decl = tools[0].function_declarations[0]  # type: ignore[index]
+    assert decl.parameters is None
+    assert decl.parameters_json_schema == raw_params
+
+
 def test_convert_tool_spec_malformed_schema_is_refused_before_the_request() -> None:
     """Only keywords ``types.Schema`` does not model go out raw; a malformed shape is the caller's error."""
     openai_tools = [
@@ -1991,8 +2012,7 @@ def test_convert_tool_spec_basic_mapping() -> None:
                         "count_list": {"type": "array", "items": {"type": "integer"}},
                         # Enum should be preserved
                         "mode": {"type": "string", "enum": ["a", "b"]},
-                        # additionalProperties should be dropped
-                        "config": {"type": "object", "additionalProperties": {"type": "integer"}},
+                        "config": {"type": "object"},
                     },
                     "required": ["query"],
                 },
@@ -2011,7 +2031,6 @@ def test_convert_tool_spec_basic_mapping() -> None:
     assert tools[0].function_declarations[0].parameters.properties["count_list"].type == "ARRAY"  # type: ignore[union-attr, index]
     assert tools[0].function_declarations[0].parameters.properties["mode"].type == "STRING"  # type: ignore[union-attr, index]
     assert tools[0].function_declarations[0].parameters.properties["config"].type == "OBJECT"  # type: ignore[union-attr, index]
-    assert "additionalProperties" not in tools[0].function_declarations[0].parameters.properties["config"]  # type: ignore[union-attr, index]
 
 
 def test_convert_tool_spec_none_parameters() -> None:
