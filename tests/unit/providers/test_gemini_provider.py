@@ -737,6 +737,24 @@ def test_convert_tool_spec_direct_parameter_keywords_route_through_json_schema(
     assert decl.parameters_json_schema == raw_params
 
 
+def test_convert_tool_spec_top_level_additional_properties_routes_through_json_schema() -> None:
+    raw_params = {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+        "additionalProperties": False,
+    }
+    openai_tools = [
+        {"type": "function", "function": {"name": "search", "description": "Search.", "parameters": raw_params}}
+    ]
+
+    tools = _convert_tool_spec(openai_tools, "gemini")
+
+    decl = tools[0].function_declarations[0]  # type: ignore[index]
+    assert decl.parameters is None
+    assert decl.parameters_json_schema == raw_params
+
+
 def test_convert_tool_spec_malformed_schema_is_refused_before_the_request() -> None:
     """Only keywords ``types.Schema`` does not model go out raw; a malformed shape is the caller's error."""
     openai_tools = [

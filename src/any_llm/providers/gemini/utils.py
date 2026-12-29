@@ -158,7 +158,7 @@ def _convert_tool_spec(tools: list[dict[str, Any] | Any], provider_name: str) ->
         # Such a schema goes out raw, as one with a ``$ref`` does. Any other validation error is the
         # schema's own and is refused here, before the request.
         declared = (params.get("properties") or {}).values()
-        if any(_has_additional_properties(info) or "uniqueItems" in info for info in declared):
+        if _has_additional_properties(params) or any("uniqueItems" in info for info in declared):
             function_declarations.append(_raw_function_declaration(function, params))
             continue
         try:
