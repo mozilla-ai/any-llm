@@ -28,6 +28,7 @@ from any_llm.types.messages import (
 )
 from any_llm.utils.messages_compat import prepare_blocks_for_native_messages, sampling_params_in_extra_body
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type, normalize_output_config
+from any_llm.utils.token_limit import resolve_output_token_limit_values
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -481,9 +482,13 @@ class BaseAnthropicProvider(AnyLLM, ABC):
                 continue
             entry = json.loads(line)
             body = entry.get("body", {})
+            max_tokens = resolve_output_token_limit_values(
+                max_tokens=body.get("max_tokens"),
+                max_completion_tokens=body.get("max_completion_tokens"),
+            )
             params: dict[str, Any] = {
                 "model": body.get("model", ""),
-                "max_tokens": body.get("max_tokens", 1024),
+                "max_tokens": max_tokens if max_tokens is not None else 1024,
                 "messages": body.get("messages", []),
             }
             if "temperature" in body:
