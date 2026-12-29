@@ -2269,6 +2269,31 @@ def test_convert_list_models_response_keeps_stated_fields() -> None:
     assert model.created == 1687882411
 
 
+@pytest.mark.parametrize(
+    "created",
+    ["2026-12-25T01:49:57.351351", "2026-12-25T01:49:57Z", "2026-12-25T03:49:57+02:00", "1798163397"],
+)
+def test_convert_list_models_response_reads_a_string_created(created: str) -> None:
+    # Telnyx sends the first form. The SDK keeps the string, as it builds without validating.
+    listed = OpenAIModel.model_construct(id="zai-org/GLM-5.3", object="model", created=created, owned_by="Telnyx")
+
+    [model] = BaseOpenAIProvider._convert_list_models_response([listed])
+
+    assert model.created == 1798163397
+
+
+def test_convert_list_models_response_keeps_a_numeric_string_as_epoch_seconds() -> None:
+    # Eight digits are also a valid ISO 8601 basic date.
+    [model] = BaseOpenAIProvider._convert_list_models_response([{"id": "bare-model", "created": "20260101"}])
+
+    assert model.created == 20260101
+
+
+def test_convert_list_models_response_rejects_a_created_that_is_not_a_date() -> None:
+    with pytest.raises(ValidationError, match="created"):
+        BaseOpenAIProvider._convert_list_models_response([{"id": "bare-model", "created": "yesterday"}])
+
+
 @pytest.mark.asyncio
 async def test_amessages_tools_and_thinking_rejects_safeguards() -> None:
     """The Responses bridge cannot carry safeguards, so it refuses rather than dropping them."""
