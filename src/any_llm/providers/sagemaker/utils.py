@@ -189,8 +189,14 @@ def _iter_sagemaker_stream_lines(events: Iterable[dict[str, Any]]) -> Iterator[d
             pending = suffix if index == len(segments) - 1 else b""
 
 
-def _create_openai_chunk_from_sagemaker_chunk(event: dict[str, Any], model: str) -> ChatCompletionChunk | None:
-    """Create an OpenAI ChatCompletionChunk from a SageMaker streaming event."""
+def _create_openai_chunk_from_sagemaker_chunk(
+    event: dict[str, Any], model: str, *, chunk_id: str | None = None, created: int | None = None
+) -> ChatCompletionChunk | None:
+    """Create an OpenAI ChatCompletionChunk from a SageMaker streaming event.
+
+    ``chunk_id`` and ``created`` stand in for the fields a container does not send (TGI and similar
+    containers stream bare token events). Callers pass one value per stream, so every chunk shares it.
+    """
     if "PayloadPart" not in event:
         return None
 
@@ -249,10 +255,10 @@ def _create_openai_chunk_from_sagemaker_chunk(event: dict[str, Any], model: str)
     usage = completion_usage_from_dict(usage_data) if (usage_data := payload.get("usage")) else None
 
     return ChatCompletionChunk(
-        id=payload.get("id") or f"chatcmpl-{int(time())}",
+        id=payload.get("id") or chunk_id or f"chatcmpl-{int(time())}",
         choices=choices,
         model=model,
-        created=payload.get("created") or int(time()),
+        created=payload.get("created") or created or int(time()),
         object="chat.completion.chunk",
         usage=usage,
     )
