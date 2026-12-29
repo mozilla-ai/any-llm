@@ -968,3 +968,22 @@ async def test_tool_message_with_none_content_is_sent_as_empty_result() -> None:
     assert tool_message.role == chat_pb2.ROLE_TOOL
     assert "".join(part.text for part in tool_message.content) == ""
     assert tool_message.tool_call_id == "call_1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [{}, 0, False])
+async def test_tool_message_with_non_text_content_raises_unsupported_parameter(content: Any) -> None:
+    from any_llm.exceptions import UnsupportedParameterError
+    from any_llm.providers.xai.xai import XaiProvider
+
+    with mock_xai_provider() as (mock_xai, _):
+        provider = XaiProvider(api_key="test-api-key")
+        with pytest.raises(UnsupportedParameterError, match="text content only, in a 'tool' message"):
+            await provider._acompletion(
+                CompletionParams(
+                    model_id="model",
+                    messages=[{"role": "tool", "tool_call_id": "call_1", "content": content}],
+                )
+            )
+
+    mock_xai.return_value.chat.create.assert_not_called()

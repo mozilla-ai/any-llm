@@ -62,7 +62,7 @@ def _text_parts(content: str | list[Any], role: str) -> list[str]:
     """
     if isinstance(content, str):
         return [content]
-    if all(
+    if isinstance(content, list) and all(
         isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str) for part in content
     ):
         return [part["text"] for part in content]
@@ -263,7 +263,8 @@ class XaiProvider(AnyLLM):
                 xai_messages.append(developer(*_text_parts(message["content"], "developer")))
             elif message["role"] == "tool":
                 # A tool that returned nothing can have None content, which is sent as an empty result.
-                result = "\n".join(_text_parts(message["content"] or "", "tool"))
+                content = message["content"]
+                result = "\n".join(_text_parts("" if content is None else content, "tool"))
                 xai_messages.append(tool_result(result, tool_call_id=message.get("tool_call_id")))
         if params.tools is not None:
             kwargs["tools"] = _convert_openai_tools_to_xai_tools(params.tools)
