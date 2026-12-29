@@ -202,6 +202,7 @@ def test_providers_raise_MissingApiKeyError(provider: LLMProvider) -> None:
         ("together", "together"),
         ("tinfoil", "tinfoil"),
         ("typesafe", "typesafe_sdk"),
+        ("vertexaimeta", "google.auth"),
         ("voyage", "voyageai"),
         ("watsonx", "ibm_watsonx_ai"),
         ("xai", "xai_sdk"),
