@@ -98,6 +98,15 @@ def _has_additional_properties(schema: Any) -> bool:
     return False
 
 
+def _has_nested_property_schemas(params: dict[str, Any]) -> bool:
+    """Return True if a parameter is an object with its own properties, or an ``anyOf``.
+
+    ``_convert_tool_spec`` rebuilds each parameter from its type, description, enum and items. That would
+    turn the first into an object without fields and the second into a string.
+    """
+    return any("properties" in schema or "anyOf" in schema for schema in (params.get("properties") or {}).values())
+
+
 def _raw_function_declaration(function: dict[str, Any], params: dict[str, Any]) -> types.FunctionDeclaration:
     """A declaration whose parameters the SDK forwards to the server as raw JSON Schema."""
     return types.FunctionDeclaration(
@@ -167,6 +176,11 @@ def _convert_tool_spec(tools: list[dict[str, Any] | Any], provider_name: str) ->
             if any(error["type"] != "extra_forbidden" for error in exc.errors()):
                 msg = f"Tool {function['name']!r} has an invalid parameters schema: {exc.errors()[0]['msg']}"
                 raise InvalidRequestError(msg, provider_name=provider_name) from exc
+            function_declarations.append(_raw_function_declaration(function, params))
+            continue
+
+        # Checked only now, so that a malformed parameter beside a nested one is refused above.
+        if _has_nested_property_schemas(params):
             function_declarations.append(_raw_function_declaration(function, params))
             continue
 
