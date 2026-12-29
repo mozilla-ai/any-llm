@@ -19,6 +19,7 @@ MISSING_PACKAGES_ERROR = None
 try:
     from mistralai.client import Mistral
     from mistralai.client.errors import MistralError
+    from mistralai.client.models.chatcompletionresponse import ChatCompletionResponse
     from mistralai.client.models.responseformat import ResponseFormat
     from mistralai.extra import response_format_from_pydantic_model
 
@@ -442,7 +443,6 @@ class MistralProvider(AnyLLM):
         """Retrieve the results of a completed batch job using the Mistral Batch API."""
         from any_llm.exceptions import BatchNotCompleteError
         from any_llm.types.batch import BatchResult, BatchResultError, BatchResultItem
-        from any_llm.types.completion import ChatCompletion
 
         batch_job = await self.client.batch.jobs.get_async(job_id=batch_id)
         converted = _convert_batch_job_to_openai(batch_job)
@@ -464,7 +464,14 @@ class MistralProvider(AnyLLM):
             entry = json.loads(line)
             item = BatchResultItem(custom_id=entry["custom_id"])
             if entry.get("response") and entry["response"].get("status_code") == 200:
-                item.result = ChatCompletion(**entry["response"]["body"])
+                try:
+                    body = ChatCompletionResponse.model_validate(entry["response"]["body"])
+                    item.result = self._convert_completion_response(body)
+                except Exception as exc:
+                    item.error = BatchResultError(
+                        code="parse_error",
+                        message=f"Failed to parse response: {exc}",
+                    )
             elif entry.get("error"):
                 item.error = BatchResultError(
                     code=entry["error"].get("code", "unknown"),

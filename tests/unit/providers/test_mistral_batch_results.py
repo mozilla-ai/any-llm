@@ -1,4 +1,5 @@
 import json
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -275,3 +276,102 @@ async def test_aretrieve_batch_results_unexpected_format() -> None:
         assert result.results[0].error is not None
         assert result.results[0].error.code == "unknown"
         assert result.results[0].error.message == "Unexpected response format"
+
+
+def _completed_batch_job() -> Mock:
+    return Mock(
+        id="batch-123",
+        input_files=["file-in"],
+        endpoint="/v1/chat/completions",
+        status=Mock(value="SUCCESS"),
+        created_at=1700000000,
+        total_requests=2,
+        completed_requests=2,
+        succeeded_requests=2,
+        failed_requests=0,
+        errors=[],
+        metadata=None,
+        output_file="file-out",
+        error_file=None,
+        started_at=None,
+        completed_at=None,
+    )
+
+
+def _output_line(custom_id: str, message: dict[str, Any], finish_reason: str = "stop") -> str:
+    body = {
+        "id": f"cmpl-{custom_id}",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": "magistral-medium-latest",
+        "choices": [{"index": 0, "message": {"role": "assistant", **message}, "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    }
+    return json.dumps({"custom_id": custom_id, "response": {"status_code": 200, "body": body}, "error": None})
+
+
+@pytest.mark.asyncio
+async def test_aretrieve_batch_results_with_reasoning_content() -> None:
+    """Reasoning models return content as a list of chunks, converted as in a regular completion."""
+    pytest.importorskip("mistralai")
+    from any_llm.providers.mistral.mistral import MistralProvider
+
+    reasoning_message = {
+        "content": [
+            {"type": "thinking", "thinking": [{"type": "text", "text": "2 plus 2"}], "signature": "sig"},
+            {"type": "text", "text": "4"},
+        ]
+    }
+    lines = [
+        _output_line("req-text", {"content": "Paris"}),
+        _output_line("req-reasoning", reasoning_message, finish_reason="model_length"),
+    ]
+
+    with patch("any_llm.providers.mistral.mistral.Mistral") as mocked_mistral:
+        provider = MistralProvider(api_key="test-api-key")
+        mocked_mistral.return_value.batch.jobs.get_async = AsyncMock(return_value=_completed_batch_job())
+        mocked_mistral.return_value.files.download_async = AsyncMock(return_value=Mock(text="\n".join(lines)))
+
+        result = await provider._aretrieve_batch_results("batch-123")
+
+    text_item, reasoning_item = result.results
+    assert text_item.result is not None
+    assert text_item.result.choices[0].message.content == "Paris"
+
+    assert reasoning_item.custom_id == "req-reasoning"
+    assert reasoning_item.error is None
+    assert reasoning_item.result is not None
+    assert reasoning_item.result.model == "magistral-medium-latest"
+    choice = reasoning_item.result.choices[0]
+    assert choice.finish_reason == "length"
+    assert choice.message.content == "4"
+    assert choice.message.reasoning is not None
+    assert choice.message.reasoning.content == "2 plus 2"
+    assert choice.message.extra_content == {"mistral": {"signature": "sig"}}
+
+
+@pytest.mark.asyncio
+async def test_aretrieve_batch_results_unparseable_body_keeps_other_results() -> None:
+    """A body that cannot be parsed is reported on its own item."""
+    pytest.importorskip("mistralai")
+    from any_llm.providers.mistral.mistral import MistralProvider
+
+    lines = [
+        json.dumps({"custom_id": "req-bad", "response": {"status_code": 200, "body": {"id": "cmpl-bad"}}}),
+        _output_line("req-good", {"content": "Paris"}),
+    ]
+
+    with patch("any_llm.providers.mistral.mistral.Mistral") as mocked_mistral:
+        provider = MistralProvider(api_key="test-api-key")
+        mocked_mistral.return_value.batch.jobs.get_async = AsyncMock(return_value=_completed_batch_job())
+        mocked_mistral.return_value.files.download_async = AsyncMock(return_value=Mock(text="\n".join(lines)))
+
+        result = await provider._aretrieve_batch_results("batch-123")
+
+    bad_item, good_item = result.results
+    assert bad_item.custom_id == "req-bad"
+    assert bad_item.result is None
+    assert bad_item.error is not None
+    assert bad_item.error.code == "parse_error"
+    assert good_item.result is not None
+    assert good_item.result.choices[0].message.content == "Paris"
