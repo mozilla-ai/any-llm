@@ -90,13 +90,18 @@ def _tool_plan_from_content(content: Any) -> str | None:
     return None
 
 
-def _create_openai_chunk_from_cohere_chunk(chunk: Any, model: str) -> ChatCompletionChunk:
+def _create_openai_chunk_from_cohere_chunk(
+    chunk: Any, model: str, *, chunk_id: str | None = None
+) -> ChatCompletionChunk:
     """Convert Cohere streaming chunk to OpenAI ChatCompletionChunk format.
 
     Cohere's stream events carry no model id, so ``model`` is the id the request was made with.
+    ``chunk_id`` is the id of the whole stream, which Cohere sends on its message-start event:
+    OpenAI clients group the chunks of one completion by ``id``, so every chunk must reuse it.
+    A conversion without one keeps its own id.
     """
     chunk_dict: dict[str, Any] = {
-        "id": f"chatcmpl-{hash(str(chunk))}",
+        "id": chunk_id or f"chatcmpl-{hash(str(chunk))}",
         "object": "chat.completion.chunk",
         "created": 0,
         "model": model,
