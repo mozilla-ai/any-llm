@@ -2646,6 +2646,36 @@ def test_turn_without_tool_calls_keeps_the_place_of_text_given_as_a_list_of_part
     assert _sent_blocks(message) == blocks
 
 
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+@pytest.mark.parametrize("with_tools", [False, True], ids=["text-only", "tools"])
+def test_list_text_keeps_its_fields_and_place(with_tools: bool, streamed: bool) -> None:
+    """Fields on a text part, such as cache_control, go back with that part."""
+    blocks = [_thinking("a"), _text("First. "), _redacted("b"), _text("Last.")]
+    if with_tools:
+        blocks.append(_tool_use("Paris"))
+    message = _stored_message(blocks, streamed=streamed)
+    cached = {"type": "text", "text": "Last.", "cache_control": {"type": "ephemeral"}}
+    message["content"] = [{"type": "text", "text": "First. "}, cached]
+
+    sent = _sent_blocks(message)
+
+    assert cached in sent
+    assert sent.index(cached) > sent.index(_redacted("b"))
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "stream"])
+def test_edited_list_text_keeps_its_fields(streamed: bool) -> None:
+    blocks = [_thinking("a"), _text("First. "), _redacted("b"), _text("Last."), _tool_use("Paris")]
+    message = _stored_message(blocks, streamed=streamed)
+    cached = {"type": "text", "text": "Changed.", "cache_control": {"type": "ephemeral"}}
+    message["content"] = [cached]
+
+    sent = _sent_blocks(message)
+
+    assert cached in sent
+    assert [block for block in sent if "thinking" in block["type"]] == [_thinking("a"), _redacted("b")]
+
+
 def test_whitespace_only_list_text_is_not_sent_with_tool_calls() -> None:
     """Anthropic rejects a text block that is only whitespace."""
     message: dict[str, Any] = {

@@ -222,11 +222,14 @@ def _is_text_part(block: Any) -> bool:
     return isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
 
 
-def _content_text(content: Any) -> str:
-    """The text of an assistant message's content, whether a string or a list of parts."""
+def _text_parts(content: Any) -> list[dict[str, Any]]:
+    """The text blocks of an assistant message's content, whether a string or a list of parts.
+
+    List parts are kept whole, so fields such as ``cache_control`` stay on their text.
+    """
     if isinstance(content, str):
-        return content
-    return "".join(block["text"] for block in content or [] if _is_text_part(block))
+        return [{"type": "text", "text": content}] if content else []
+    return [dict(block) for block in content or [] if _is_text_part(block)]
 
 
 def _text_digest(text: str) -> str:
@@ -235,7 +238,10 @@ def _text_digest(text: str) -> str:
 
 
 def _arrange_assistant_blocks(
-    message: dict[str, Any], text: str, thinking_blocks: list[dict[str, Any]], tool_blocks: list[dict[str, Any]]
+    message: dict[str, Any],
+    text_parts: list[dict[str, Any]],
+    thinking_blocks: list[dict[str, Any]],
+    tool_blocks: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Put the thinking, text and tool_use blocks of a turn back in the order Claude produced them.
 
@@ -244,7 +250,9 @@ def _arrange_assistant_blocks(
     text and tool calls are always sent once, whatever the stored order says.
     """
     # Anthropic rejects a text block that is only whitespace.
-    default = [*thinking_blocks, *([{"type": "text", "text": text}] if text.strip() else []), *tool_blocks]
+    text_parts = [part for part in text_parts if part["text"].strip()]
+    text = "".join(part["text"] for part in text_parts)
+    default = [*thinking_blocks, *text_parts, *tool_blocks]
 
     extra_content = message.get("extra_content")
     anthropic_extra = extra_content.get("anthropic") if isinstance(extra_content, dict) else None
@@ -259,12 +267,25 @@ def _arrange_assistant_blocks(
     ):
         return default
 
-    # Text that was edited can't be split where the original was, so it goes whole in the first text position.
-    split_text = (
+    # Text goes back where Claude wrote it only while it is unchanged. Plain text is split at the
+    # original boundaries. Parts with fields of their own, such as cache_control, are never split,
+    # so they keep their places only when they match the original blocks one for one. Otherwise
+    # all the text goes in the first text position.
+    unchanged = (
         sum(lengths) == len(text)
         and isinstance(anthropic_extra, dict)
         and anthropic_extra.get("text_sha256") == _text_digest(text)
     )
+    if unchanged and all(part.keys() == {"type", "text"} for part in text_parts):
+        pieces = []
+        for length in lengths:
+            piece, text = text[:length], text[length:]
+            # Anthropic rejects a text block that is only whitespace.
+            pieces.append([{"type": "text", "text": piece}] if piece.strip() else [])
+    elif unchanged and [len(part["text"]) for part in text_parts] == lengths:
+        pieces = [[part] for part in text_parts]
+    else:
+        pieces = [text_parts, *([] for _ in lengths[1:])]
     remaining_thinking = list(thinking_blocks)
     remaining_tools = list(tool_blocks)
     blocks: list[dict[str, Any]] = []
@@ -272,11 +293,7 @@ def _arrange_assistant_blocks(
         if entry.get("type") == "thinking":
             blocks.append(remaining_thinking.pop(0))
         elif entry.get("type") == "text":
-            end = entry["length"] if split_text else len(text)
-            part, text = text[:end], text[end:]
-            # Anthropic rejects a text block that is only whitespace.
-            if part.strip():
-                blocks.append({"type": "text", "text": part})
+            blocks.extend(pieces.pop(0))
         elif tool_block := next((tool for tool in remaining_tools if tool["id"] == entry.get("id")), None):
             remaining_tools.remove(tool_block)
             blocks.append(tool_block)
@@ -383,7 +400,7 @@ def _convert_messages_for_anthropic(
                     "role": "assistant",
                     "content": _arrange_assistant_blocks(
                         message,
-                        _content_text(message.get("content")),
+                        _text_parts(message.get("content")),
                         _build_anthropic_thinking_blocks(message),
                         tool_blocks,
                     ),
@@ -414,9 +431,7 @@ def _convert_messages_for_anthropic(
                 # a plain string, or a list of content blocks.
                 existing_content = message.get("content")
                 # Text parts go where Claude wrote them; other parts, such as images, follow the turn.
-                content_blocks = _arrange_assistant_blocks(
-                    message, _content_text(existing_content), thinking_blocks, []
-                )
+                content_blocks = _arrange_assistant_blocks(message, _text_parts(existing_content), thinking_blocks, [])
                 if isinstance(existing_content, list):
                     content_blocks.extend(block for block in existing_content if not _is_text_part(block))
                 message = {
