@@ -152,11 +152,13 @@ def _convert_tool_spec(tools: list[dict[str, Any] | Any], provider_name: str) ->
             "required": params.get("required", []),
         }
 
-        # An ``items`` schema is copied verbatim, so it can carry valid JSON Schema that
-        # ``types.Schema`` does not model (``exclusiveMinimum``, ``const``, ...) or misserializes
-        # (``additionalProperties``). Such a schema goes out raw, as one with a ``$ref`` does. Any
-        # other validation error is the schema's own and is refused here, before the request.
-        if any(_has_additional_properties(prop.get("items")) for prop in properties.values()):
+        # The reshaping above leaves out ``additionalProperties`` and ``uniqueItems``, and an ``items``
+        # schema is copied verbatim, so it can carry valid JSON Schema that ``types.Schema`` does not
+        # model (``exclusiveMinimum``, ``const``, ...) or misserializes (``additionalProperties``).
+        # Such a schema goes out raw, as one with a ``$ref`` does. Any other validation error is the
+        # schema's own and is refused here, before the request.
+        declared = (params.get("properties") or {}).values()
+        if _has_additional_properties(params) or any("uniqueItems" in info for info in declared):
             function_declarations.append(_raw_function_declaration(function, params))
             continue
         try:
