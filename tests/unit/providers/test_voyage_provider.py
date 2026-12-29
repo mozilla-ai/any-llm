@@ -101,6 +101,16 @@ async def test_embedding_with_additional_kwargs() -> None:
         assert call_args[1]["input_type"] == input_type
 
 
+def test_metadata_does_not_advertise_messages() -> None:
+    """Voyage supports embedding and reranking, not chat completions or Messages."""
+    metadata = VoyageProvider.get_provider_metadata()
+    assert metadata.messages is False
+    assert metadata.messages_native is False
+    assert metadata.completion is False
+    assert metadata.embedding is True
+    assert metadata.rerank is True
+
+
 def test_convert_embedding_params_single_string() -> None:
     """Test that _convert_embedding_params correctly handles a single string."""
     params = "Hello world"
