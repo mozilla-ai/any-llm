@@ -198,7 +198,7 @@ def test_row_defaults_are_conservative(community_row: OpenAICompatibleProviderCo
 
 @pytest.mark.asyncio
 async def test_row_that_opts_in_forwards_n() -> None:
-    provider = get_registry_provider_class("nebius")(api_key="test-api-key")
+    provider = get_registry_provider_class("neosantara")(api_key="test-api-key")
     assert provider.SUPPORTS_COMPLETION_N
     with patch.object(provider.client.chat.completions, "create", new=AsyncMock()) as mock_create:
         await provider.acompletion(model="any-model", messages=[{"role": "user", "content": "Hi"}], n=2)

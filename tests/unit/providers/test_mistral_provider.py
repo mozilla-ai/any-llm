@@ -15,7 +15,7 @@ from any_llm.providers.mistral.utils import (
     _patch_messages,
     _service_tier_from_usage,
 )
-from any_llm.types.completion import CompletionParams
+from any_llm.types.completion import CompletionParams, ReasoningEffort
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -651,10 +651,79 @@ async def test_user_parameter_excluded() -> None:
         assert len(completion_call_kwargs["messages"]) == 1
 
 
+_TEMPERATURE_ERROR = json.dumps(
+    {"message": "temperature is controlled by reasoning_effort for this model; omit it or use 1.0."}
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_mistral_retries_without_rejected_temperature(stream: bool) -> None:
+    from mistralai.client.errors import SDKError
+
+    from any_llm.providers.mistral.mistral import MistralProvider
+
+    rejection = SDKError("API error occurred", Mock(status_code=400, headers={}), _TEMPERATURE_ERROR)
+    chat = AsyncMock(side_effect=[rejection, AsyncMock()])
+    with (
+        patch("any_llm.providers.mistral.mistral.Mistral") as client,
+        patch("any_llm.providers.mistral.mistral._create_mistral_completion_from_response"),
+    ):
+        provider = MistralProvider(api_key="test-api-key")
+        if stream:
+            client.return_value.chat.stream_async = chat
+        else:
+            client.return_value.chat.complete_async = chat
+        result = await provider._acompletion(
+            CompletionParams(
+                model_id="mistral-medium-3-5",
+                messages=[{"role": "user", "content": "Hello"}],
+                stream=stream,
+                reasoning_effort="medium",
+                temperature=0.0,
+            )
+        )
+        if stream:
+            async for _ in cast("AsyncIterator[Any]", result):
+                pass
+
+    first, retry = chat.await_args_list
+    assert first.kwargs["temperature"] == 0.0
+    assert retry.kwargs["reasoning_effort"] == "high"
+    assert retry.kwargs == {key: value for key, value in first.kwargs.items() if key != "temperature"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "temperature", "attempts"),
+    [
+        (400, _TEMPERATURE_ERROR, None, 1),
+        (400, _TEMPERATURE_ERROR, 1.0, 1),
+        (500, _TEMPERATURE_ERROR, 0.5, 1),
+        (400, '{"message":"invalid tools"}', 0.5, 1),
+        (400, "bad request", 0.5, 1),
+        (400, _TEMPERATURE_ERROR, 0.5, 2),
+    ],
+)
+async def test_mistral_propagates_chat_rejection(
+    status: int, body: str, temperature: float | None, attempts: int
+) -> None:
+    from mistralai.client.errors import SDKError
+
+    from any_llm.providers.mistral.mistral import _start_chat
+
+    rejection = SDKError("API error occurred", Mock(status_code=status, headers={}), body)
+    chat = AsyncMock(side_effect=rejection)
+    with pytest.raises(SDKError) as caught:
+        await _start_chat(chat, temperature=temperature)
+    assert caught.value is rejection
+    assert chat.await_count == attempts
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reasoning_effort", ["auto", "none"])
 async def test_reasoning_effort_filtered_out(reasoning_effort: str) -> None:
-    """Test that reasoning_effort 'auto' and 'none' are filtered from Mistral API calls."""
+    """Mistral Small omits both auto and none."""
     pytest.importorskip("mistralai")
     from any_llm.providers.mistral.mistral import MistralProvider
 
@@ -682,16 +751,29 @@ async def test_reasoning_effort_filtered_out(reasoning_effort: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "reasoning_effort",
-    ["minimal", "low", "medium", "high", "xhigh", "max"],
+    ("model_id", "reasoning_effort", "expected"),
+    [
+        ("mistral-large-4", "low", "low"),
+        ("mistral-large-4-0", "medium", "medium"),
+        ("mistral-large-latest", "none", "low"),
+        ("mistral-large", "minimal", "low"),
+        ("mistral-large-4", "high", "high"),
+        ("mistral-large-4", "xhigh", "high"),
+        ("mistral-large-4", "max", "high"),
+        ("mistral-large-4", "auto", None),
+        ("mistral-large-4", None, None),
+        ("mistral-5-flash", "low", "high"),
+        *[
+            (model, effort, "high")
+            for model in ("mistral-medium-3-5", "magistral-medium-latest")
+            for effort in ("minimal", "low", "medium", "high", "xhigh", "max")
+        ],
+    ],
 )
-@pytest.mark.parametrize("model_id", ["mistral-medium-3-5", "magistral-medium-latest"])
-async def test_explicit_reasoning_effort_collapses_to_high(model_id: str, reasoning_effort: str) -> None:
-    """Mistral accepts only "high" or "none", so every explicit any_llm effort sends "high".
-
-    prompt_mode must never accompany it: Mistral rejects that param on every model, including
-    the magistral ones it was originally documented for.
-    """
+async def test_reasoning_effort_sent_to_mistral(
+    model_id: str, reasoning_effort: ReasoningEffort | None, expected: str | None
+) -> None:
+    """Check the outgoing SDK call for models with different supported efforts."""
     pytest.importorskip("mistralai")
     from any_llm.providers.mistral.mistral import MistralProvider
 
@@ -708,12 +790,15 @@ async def test_explicit_reasoning_effort_collapses_to_high(model_id: str, reason
             CompletionParams(
                 model_id=model_id,
                 messages=[{"role": "user", "content": "Hello"}],
-                reasoning_effort=reasoning_effort,  # type: ignore[arg-type]
+                reasoning_effort=reasoning_effort,
             ),
         )
 
         completion_call_kwargs = mocked_mistral.return_value.chat.complete_async.call_args[1]
-        assert completion_call_kwargs["reasoning_effort"] == "high"
+        if expected is None:
+            assert "reasoning_effort" not in completion_call_kwargs
+        else:
+            assert completion_call_kwargs["reasoning_effort"] == expected
         assert "prompt_mode" not in completion_call_kwargs
 
 

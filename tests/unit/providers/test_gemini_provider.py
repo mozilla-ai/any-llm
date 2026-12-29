@@ -716,6 +716,45 @@ def test_convert_tool_spec_additional_properties_routes_through_json_schema() ->
     assert decl.parameters_json_schema == raw_params
 
 
+@pytest.mark.parametrize(
+    "param_schema",
+    [
+        {"type": "object", "additionalProperties": {"type": "integer"}},
+        {"type": "object", "additionalProperties": False},
+        {"type": "array", "items": {"type": "integer"}, "uniqueItems": True},
+    ],
+)
+def test_convert_tool_spec_direct_parameter_keywords_route_through_json_schema(
+    param_schema: dict[str, Any],
+) -> None:
+    raw_params = {"type": "object", "properties": {"value": param_schema}, "required": ["value"]}
+    openai_tools = [{"type": "function", "function": {"name": "f", "description": "F.", "parameters": raw_params}}]
+
+    tools = _convert_tool_spec(openai_tools, "gemini")
+
+    decl = tools[0].function_declarations[0]  # type: ignore[index]
+    assert decl.parameters is None
+    assert decl.parameters_json_schema == raw_params
+
+
+def test_convert_tool_spec_top_level_additional_properties_routes_through_json_schema() -> None:
+    raw_params = {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+        "additionalProperties": False,
+    }
+    openai_tools = [
+        {"type": "function", "function": {"name": "search", "description": "Search.", "parameters": raw_params}}
+    ]
+
+    tools = _convert_tool_spec(openai_tools, "gemini")
+
+    decl = tools[0].function_declarations[0]  # type: ignore[index]
+    assert decl.parameters is None
+    assert decl.parameters_json_schema == raw_params
+
+
 def test_convert_tool_spec_malformed_schema_is_refused_before_the_request() -> None:
     """Only keywords ``types.Schema`` does not model go out raw; a malformed shape is the caller's error."""
     openai_tools = [
@@ -997,6 +1036,25 @@ async def test_completion_inside_agent_loop(agent_loop_messages: list[dict[str, 
 @pytest.mark.parametrize(
     ("model_id", "reasoning_effort", "expected"),
     [
+        ("gemini-helium", "minimal", {"includeThoughts": True, "thinkingLevel": "MINIMAL"}),
+        ("gemini-helium", "low", {"includeThoughts": True, "thinkingLevel": "LOW"}),
+        ("gemini-helium", "medium", {"includeThoughts": True, "thinkingLevel": "MEDIUM"}),
+        ("gemini-helium", "high", {"includeThoughts": True, "thinkingLevel": "HIGH"}),
+        ("gemini-helium", "xhigh", {"includeThoughts": True, "thinkingLevel": "XHIGH"}),
+        ("gemini-helium", "max", {"includeThoughts": True, "thinkingLevel": "XHIGH"}),
+        ("gemini-4-hydrogen", "low", {"includeThoughts": True, "thinkingLevel": "LOW"}),
+        ("gemini-4-hydrogen", "xhigh", {"includeThoughts": True, "thinkingLevel": "XHIGH"}),
+        ("gemini-4-hydrogen", "max", {"includeThoughts": True, "thinkingLevel": "XHIGH"}),
+        ("gemini-4-neon", "xhigh", {"includeThoughts": True, "thinkingLevel": "XHIGH"}),
+        ("gemini-4-neon", "medium", {"includeThoughts": True, "thinkingLevel": "MEDIUM"}),
+        ("gemini-4-carbon", "xhigh", {"includeThoughts": True, "thinkingLevel": "HIGH"}),
+        ("gemini-4-argon", "max", {"includeThoughts": True, "thinkingLevel": "HIGH"}),
+        ("gemini-4-hydrogen-custom", "xhigh", {"includeThoughts": True, "thinkingLevel": "HIGH"}),
+        (
+            "projects/p/locations/l/publishers/google/models/gemini-4-hydrogen",
+            "xhigh",
+            {"includeThoughts": True, "thinkingLevel": "XHIGH"},
+        ),
         ("gemini-3.8-flash", "low", {"includeThoughts": True, "thinkingLevel": "LOW"}),
         ("gemini-3.7-flash", "medium", {"includeThoughts": True, "thinkingLevel": "MEDIUM"}),
         ("gemini-3.6-flash", "minimal", {"includeThoughts": True, "thinkingLevel": "MINIMAL"}),
@@ -1050,6 +1108,12 @@ def test_gemini_reasoning_effort_matches_documented_thinking_config(
 @pytest.mark.parametrize(
     ("model_id", "reasoning_effort"),
     [
+        ("gemini-4-hydrogen", "minimal"),
+        ("gemini-4-neon", "minimal"),
+        ("gemini-4-carbon", "minimal"),
+        ("gemini-4-argon", "minimal"),
+        ("gemini-4-hydrogen", "none"),
+        ("gemini-helium", "none"),
         ("gemini-3.8-flash", "minimal"),
         ("gemini-3.1-flash-image", "low"),
         ("gemini-3.1-flash-lite-image", "low"),
@@ -1114,6 +1178,7 @@ def test_gemini_preserves_default_thinking_config_wire_behavior(
 @pytest.mark.parametrize(
     ("model_id", "reasoning_effort", "expected"),
     [
+        ("gemini-4-hydrogen", "xhigh", {"include_thoughts": True, "thinking_level": "XHIGH"}),
         ("gemini-3.8-flash", "high", {"include_thoughts": True, "thinking_level": "HIGH"}),
         ("gemini-2.5-flash", "none", {"thinking_budget": 0}),
     ],
@@ -1965,8 +2030,7 @@ def test_convert_tool_spec_basic_mapping() -> None:
                         "count_list": {"type": "array", "items": {"type": "integer"}},
                         # Enum should be preserved
                         "mode": {"type": "string", "enum": ["a", "b"]},
-                        # additionalProperties should be dropped
-                        "config": {"type": "object", "additionalProperties": {"type": "integer"}},
+                        "config": {"type": "object"},
                     },
                     "required": ["query"],
                 },
@@ -1985,7 +2049,6 @@ def test_convert_tool_spec_basic_mapping() -> None:
     assert tools[0].function_declarations[0].parameters.properties["count_list"].type == "ARRAY"  # type: ignore[union-attr, index]
     assert tools[0].function_declarations[0].parameters.properties["mode"].type == "STRING"  # type: ignore[union-attr, index]
     assert tools[0].function_declarations[0].parameters.properties["config"].type == "OBJECT"  # type: ignore[union-attr, index]
-    assert "additionalProperties" not in tools[0].function_declarations[0].parameters.properties["config"]  # type: ignore[union-attr, index]
 
 
 def test_convert_tool_spec_none_parameters() -> None:
@@ -5120,3 +5183,29 @@ def test_stream_chunk_without_candidates_has_no_annotations() -> None:
     chunk = _create_openai_chunk_from_google_chunk(types.GenerateContentResponse(candidates=[]))
 
     assert all(choice.delta.annotations is None for choice in chunk.choices)
+
+
+@pytest.mark.parametrize("cached_tokens", [None, 0, 80])
+def test_usage_preserves_reported_cached_tokens(cached_tokens: int | None) -> None:
+    response = _make_gemini_response([types.Part(text="Hello!")], types.FinishReason.STOP)
+    response.model_version = "gemini-2.5-flash"
+    response.usage_metadata = types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=100,
+        candidates_token_count=50,
+        total_token_count=150,
+        cached_content_token_count=cached_tokens,
+    )
+
+    usage = _convert_response_to_response_dict(response)["usage"]
+    chunk = _create_openai_chunk_from_google_chunk(response)
+
+    assert usage["prompt_tokens"] == 100
+    assert chunk.usage is not None
+    assert chunk.usage.prompt_tokens == 100
+    if cached_tokens is None:
+        assert "prompt_tokens_details" not in usage
+        assert chunk.usage.prompt_tokens_details is None
+    else:
+        assert usage["prompt_tokens_details"].cached_tokens == cached_tokens
+        assert chunk.usage.prompt_tokens_details is not None
+        assert chunk.usage.prompt_tokens_details.cached_tokens == cached_tokens

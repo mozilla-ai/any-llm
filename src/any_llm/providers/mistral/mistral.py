@@ -4,7 +4,7 @@ import asyncio
 import base64
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 
 from pydantic import BaseModel
 from typing_extensions import override
@@ -18,6 +18,7 @@ from any_llm.utils.token_limit import resolve_output_token_limit
 MISSING_PACKAGES_ERROR = None
 try:
     from mistralai.client import Mistral
+    from mistralai.client.errors import MistralError
     from mistralai.client.models.responseformat import ResponseFormat
     from mistralai.extra import response_format_from_pydantic_model
 
@@ -37,7 +38,7 @@ except ImportError as e:
     MISSING_PACKAGES_ERROR = e
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
     from mistralai.client import Mistral  # noqa: TC004
     from mistralai.client.models import APIEndpoint
@@ -50,17 +51,37 @@ if TYPE_CHECKING:
     from any_llm.types.moderation import ModerationResponse
 
 
-# Mistral's API accepts a reasoning_effort of only "high" or "none", regardless of the wider
-# set its SDK types allow (https://docs.mistral.ai/studio-api/conversations/reasoning). Any
-# other value is rejected with "reasoning_effort <value> is not supported for this model,
-# supported values: [high, none]". any_llm's ReasoningEffort vocabulary is more granular, so
-# every explicit level other than "auto"/"none" collapses onto "high" rather than surfacing a
-# 400 for an effort any_llm advertises.
-_MISTRAL_REASONING_EFFORT = "high"
+_LARGE_4_MODELS = frozenset({"mistral-large-4", "mistral-large-4-0", "mistral-large-latest", "mistral-large"})
+# Large 4 always reasons and defaults to high, so omitting "none" would select the highest effort.
+# https://docs.mistral.ai/resources/release-notes/2026-10-29-mistral-large-4-reasoning-effort-update
+_LARGE_4_EFFORT_ALIASES = {"none": "low", "minimal": "low", "xhigh": "high", "max": "high"}
 
 # Mistral's speech endpoint encodes pcm, wav, mp3, flac and opus
 # (https://docs.mistral.ai/api/endpoint/audio/speech); aac is the one any-llm format it lacks.
 _SPEECH_RESPONSE_FORMATS = frozenset({"pcm", "wav", "mp3", "flac", "opus"})
+
+
+_T = TypeVar("_T")
+
+
+async def _start_chat(request: Callable[..., Awaitable[_T]], **kwargs: Any) -> _T:
+    """Retry only a rejected request, before any stream events can be delivered."""
+    try:
+        return await request(**kwargs)
+    except MistralError as exc:
+        if exc.status_code != 400 or kwargs.get("temperature") in (None, 1.0):
+            raise
+        try:
+            body = json.loads(exc.body)
+        except ValueError:
+            body = None
+        message = body.get("message") if isinstance(body, dict) else None
+        if not isinstance(message, str) or not message.startswith(
+            "temperature is controlled by reasoning_effort for this model"
+        ):
+            raise
+    del kwargs["temperature"]
+    return await request(**kwargs)
 
 
 class MistralProvider(AnyLLM):
@@ -134,15 +155,13 @@ class MistralProvider(AnyLLM):
             elif isinstance(params.response_format, dict):
                 converted_params["response_format"] = ResponseFormat.model_validate(params.response_format)
 
-        # An explicit reasoning_effort is all Mistral needs to emit a `thinking` block; every
-        # model defaults to not reasoning, so "auto" (leave the choice to Mistral) and "none"
-        # both mean send nothing. Note that prompt_mode="reasoning" must not be sent alongside
-        # it: Mistral documents that param only for the deprecated native-reasoning magistral
-        # models and now rejects it on every model, magistral included, with "Reasoning prompt
-        # mode is not enabled for this model".
         reasoning_effort = converted_params.pop("reasoning_effort", None)
-        if reasoning_effort is not None and reasoning_effort not in ("auto", "none"):
-            converted_params["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
+        if reasoning_effort is not None and reasoning_effort != "auto":
+            if params.model_id in _LARGE_4_MODELS:
+                converted_params["reasoning_effort"] = _LARGE_4_EFFORT_ALIASES.get(reasoning_effort, reasoning_effort)
+            elif reasoning_effort != "none":
+                # Older models reject intermediate levels and the legacy prompt_mode flag.
+                converted_params["reasoning_effort"] = "high"
 
         converted_params.update(kwargs)
 
@@ -198,7 +217,7 @@ class MistralProvider(AnyLLM):
     async def _stream_completion_async(
         self, model: str, messages: list[dict[str, Any]], **kwargs: Any
     ) -> AsyncIterator[ChatCompletionChunk]:
-        mistral_stream = await self.client.chat.stream_async(model=model, messages=messages, **kwargs)  # type: ignore[arg-type]
+        mistral_stream = await _start_chat(self.client.chat.stream_async, model=model, messages=messages, **kwargs)
 
         chunks = (self._convert_completion_chunk_response(event) async for event in mistral_stream)
         async for chunk in raise_on_incomplete_stream(chunks, self.PROVIDER_NAME):
@@ -216,7 +235,8 @@ class MistralProvider(AnyLLM):
                 **completion_kwargs,
             )
 
-        response = await self.client.chat.complete_async(
+        response = await _start_chat(
+            self.client.chat.complete_async,
             model=params.model_id,
             **completion_kwargs,
         )

@@ -9,7 +9,11 @@ import pytest
 from pydantic import BaseModel
 
 from any_llm.exceptions import ProviderError
-from any_llm.providers.watsonx.utils import _convert_streaming_chunk, _convert_structured_type_to_watsonx_json
+from any_llm.providers.watsonx.utils import (
+    _convert_response,
+    _convert_streaming_chunk,
+    _convert_structured_type_to_watsonx_json,
+)
 from any_llm.providers.watsonx.watsonx import WatsonxProvider
 from any_llm.types.completion import ChatCompletionChunk, CompletionParams
 
@@ -323,6 +327,30 @@ def test_convert_streaming_chunk_with_tool_calls_missing_fields() -> None:
     assert tool_call.id.startswith("call_")
 
 
+def test_convert_streaming_chunk_keeps_tool_call_id_on_first_delta_only() -> None:
+    """Argument deltas after a call's first delta carry no id, so clients joining deltas by id see one call."""
+
+    def tool_call_chunk(tool_call: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "created": 123456,
+            "model": "test-model",
+            "choices": [{"index": 0, "delta": {"tool_calls": [tool_call]}, "finish_reason": None}],
+        }
+
+    first = {"index": 0, "id": "call_01a1", "type": "function", "function": {"name": "get_weather", "arguments": ""}}
+    second = {"index": 0, "function": {"arguments": "{"}}
+    third = {"index": 0, "function": {"arguments": '"location":"Paris"}'}}
+
+    deltas = [
+        _convert_streaming_chunk(tool_call_chunk(tc)).choices[0].delta.tool_calls[0]  # type: ignore[index]
+        for tc in (first, second, third)
+    ]
+
+    assert [delta.id for delta in deltas] == ["call_01a1", None, None]
+    assert [delta.type for delta in deltas] == ["function", None, None]
+    assert "".join(delta.function.arguments or "" for delta in deltas) == '{"location":"Paris"}'  # type: ignore[union-attr]
+
+
 def test_convert_streaming_chunk_with_text_content() -> None:
     """Test streaming chunk conversion with text content."""
     chunk = {
@@ -454,3 +482,39 @@ async def test_streamed_chunks_share_one_id() -> None:
     assert first[0].id.startswith("chatcmpl-")
     # Separate completions keep separate ids.
     assert second[0].id != first[0].id
+
+
+_USAGE_WITH_DETAILS = {
+    "prompt_tokens": 10,
+    "completion_tokens": 5,
+    "total_tokens": 15,
+    "prompt_tokens_details": {"cached_tokens": 4},
+    "completion_tokens_details": {"reasoning_tokens": 2},
+}
+
+
+def test_convert_response_keeps_cached_and_reasoning_tokens() -> None:
+    response = {
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+        "usage": _USAGE_WITH_DETAILS,
+    }
+
+    usage = _convert_response(response).usage
+
+    assert usage is not None
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 4
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 2
+
+
+def test_convert_streaming_chunk_keeps_cached_and_reasoning_tokens() -> None:
+    chunk = {"created": 123456, "model": "test-model", "choices": [], "usage": _USAGE_WITH_DETAILS}
+
+    usage = _convert_streaming_chunk(chunk).usage
+
+    assert usage is not None
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 4
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 2

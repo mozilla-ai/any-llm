@@ -231,8 +231,8 @@ def test_build_config_reports_a_malformed_option_as_an_invalid_request(option: d
 
 
 def test_build_config_rejects_an_unknown_option() -> None:
-    with pytest.raises(UnsupportedParameterError, match="'background' is not supported for gemini"):
-        build_config(None, None, None, "gemini", background="transparent")
+    with pytest.raises(UnsupportedParameterError, match="'unknown_test_option' is not supported for gemini"):
+        build_config(None, None, None, "gemini", unknown_test_option=True)
 
 
 def test_edit_request_sends_the_image_before_the_prompt() -> None:

@@ -1011,6 +1011,26 @@ async def test_tool_message_content_parts_are_flattened_to_text() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"role": "system", "content": [{"type": "text", "text": "Be brief."}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Be brief."}]},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Be brief."}],
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "get_time", "arguments": "{}"}}],
+        },
+    ],
+    ids=["system", "assistant", "assistant_with_tool_calls"],
+)
+async def test_non_user_content_parts_are_flattened_to_text(message: dict[str, Any]) -> None:
+    sent = await _sent_messages([message, {"role": "user", "content": "Hi"}], stream=False)
+
+    assert sent[0]["content"] == "Be brief."
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_data_url_image_is_sent_as_base64(stream: bool) -> None:
     sent = await _sent_messages(
@@ -1058,6 +1078,28 @@ async def test_tool_result_image_is_sent_with_the_tool_message(stream: bool) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_assistant_tool_call_message_image_is_sent_as_base64(stream: bool) -> None:
+    sent = await _sent_messages(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Checking the image."},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+                ],
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "get_time", "arguments": "{}"}}
+                ],
+            }
+        ],
+        stream,
+    )
+
+    assert sent[0]["images"] == [b"\x89PNG\r\n\x1a\n"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["user", "tool"])
 async def test_image_payload_naming_a_local_file_is_sent_as_given(
     role: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1100,7 +1142,7 @@ async def test_image_payload_naming_a_local_file_is_sent_as_given(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("role", ["user", "tool"])
+@pytest.mark.parametrize("role", ["user", "tool", "system", "assistant"])
 @pytest.mark.parametrize(
     "part",
     [
@@ -1110,10 +1152,25 @@ async def test_image_payload_naming_a_local_file_is_sent_as_given(
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,"}},
         {"type": "image_url", "image_url": {"url": "data:image/png,AAAA"}},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,/etc/hosts"}},
+        "text",
+        {"type": "text", "text": None},
+        {"type": "image_url", "image_url": "data:image/png;base64,AAAA"},
+        {"type": "image_url", "image_url": {"url": None}},
     ],
-    ids=["pdf-file", "url-image", "audio", "empty-data-uri", "non-base64-data-uri", "invalid-base64-payload"],
+    ids=[
+        "pdf-file",
+        "url-image",
+        "audio",
+        "empty-data-uri",
+        "non-base64-data-uri",
+        "invalid-base64-payload",
+        "non-object-part",
+        "non-string-text",
+        "non-object-image-url",
+        "non-string-url",
+    ],
 )
-async def test_content_ollama_cannot_send_is_refused(part: dict[str, Any], role: str, stream: bool) -> None:
+async def test_content_ollama_cannot_send_is_refused(part: Any, role: str, stream: bool) -> None:
     """Ollama takes text and base64 images only, so dropping anything else answers as if nothing was attached."""
     message: dict[str, Any] = {"role": role, "content": [{"type": "text", "text": "What is in the attachment?"}, part]}
     if role == "tool":
@@ -1141,6 +1198,13 @@ async def test_missing_or_null_content_is_normalized(assistant_message: dict[str
 
     assert sent[1]["content"] == ""
     assert sent[2] == {"role": "tool", "content": "", "tool_name": "get_time"}
+
+
+@pytest.mark.asyncio
+async def test_message_without_content_is_sent_without_it() -> None:
+    sent = await _sent_messages([{"role": "assistant"}, {"role": "user", "content": "Hi"}], stream=False)
+
+    assert sent[0] == {"role": "assistant"}
 
 
 @pytest.mark.asyncio

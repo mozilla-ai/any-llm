@@ -152,11 +152,13 @@ def _convert_tool_spec(tools: list[dict[str, Any] | Any], provider_name: str) ->
             "required": params.get("required", []),
         }
 
-        # An ``items`` schema is copied verbatim, so it can carry valid JSON Schema that
-        # ``types.Schema`` does not model (``exclusiveMinimum``, ``const``, ...) or misserializes
-        # (``additionalProperties``). Such a schema goes out raw, as one with a ``$ref`` does. Any
-        # other validation error is the schema's own and is refused here, before the request.
-        if any(_has_additional_properties(prop.get("items")) for prop in properties.values()):
+        # The reshaping above leaves out ``additionalProperties`` and ``uniqueItems``, and an ``items``
+        # schema is copied verbatim, so it can carry valid JSON Schema that ``types.Schema`` does not
+        # model (``exclusiveMinimum``, ``const``, ...) or misserializes (``additionalProperties``).
+        # Such a schema goes out raw, as one with a ``$ref`` does. Any other validation error is the
+        # schema's own and is refused here, before the request.
+        declared = (params.get("properties") or {}).values()
+        if _has_additional_properties(params) or any("uniqueItems" in info for info in declared):
             function_declarations.append(_raw_function_declaration(function, params))
             continue
         try:
@@ -773,7 +775,7 @@ def _extract_usage_dict(response: types.GenerateContentResponse) -> dict[str, An
         metadata.prompt_tokens_details, metadata.tool_use_prompt_tokens_details
     ).get(types.MediaModality.AUDIO)
     cached_audio_tokens = _tokens_by_modality(metadata.cache_tokens_details).get(types.MediaModality.AUDIO)
-    if metadata.cached_content_token_count or input_audio_tokens:
+    if metadata.cached_content_token_count is not None or input_audio_tokens:
         usage["prompt_tokens_details"] = PromptTokensDetails(
             cached_tokens=metadata.cached_content_token_count,
             audio_tokens=input_audio_tokens,
@@ -1389,6 +1391,17 @@ def _convert_openai_request_to_inlined_request(
     if "stop" in body:
         stop = body["stop"]
         config_kwargs["stop_sequences"] = [stop] if isinstance(stop, str) else stop
+    if body.get("tools") is not None:
+        config_kwargs["tools"] = _convert_tool_spec(body["tools"], provider_name)
+    if body.get("tool_choice") is not None:
+        config_kwargs["tool_config"] = _convert_tool_choice(body["tool_choice"], provider_name)
+    if tools := config_kwargs.get("tools"):
+        if tool_config := _enable_server_side_tool_invocations(tools, config_kwargs.get("tool_config")):
+            config_kwargs["tool_config"] = tool_config
+    if body.get("response_format") is not None:
+        from any_llm.providers.gemini.base import _convert_response_format
+
+        config_kwargs.update(_convert_response_format(body["response_format"]))
     if system_instruction:
         config_kwargs["system_instruction"] = system_instruction
 

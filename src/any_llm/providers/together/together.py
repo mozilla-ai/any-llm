@@ -12,6 +12,7 @@ from any_llm.logging import logger
 from any_llm.types.batch import BatchResult, BatchResultError, BatchResultItem
 from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
 from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
+from any_llm.utils.token_limit import resolve_output_token_limit
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -133,8 +134,19 @@ class TogetherProvider(AnyLLM):
         """Convert CompletionParams to kwargs for Together API."""
         converted_params = params.model_dump(
             exclude_none=True,
-            exclude={"model_id", "messages", "response_format", "stream_options", "prompt_cache_key"},
+            exclude={
+                "model_id",
+                "messages",
+                "response_format",
+                "stream_options",
+                "prompt_cache_key",
+                "max_tokens",
+                "max_completion_tokens",
+            },
         )
+        # `chat.completions.create` only knows `max_tokens`, so the OpenAI name is mapped onto it.
+        if (limit := resolve_output_token_limit(params)) is not None:
+            converted_params["max_tokens"] = limit
         if converted_params.get("reasoning_effort") in ("auto", "none"):
             converted_params.pop("reasoning_effort")
         if params.response_format is not None:

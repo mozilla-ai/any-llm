@@ -11,10 +11,10 @@ from any_llm.types.completion import (
     ChoiceDeltaToolCall,
     ChoiceDeltaToolCallFunction,
     ChunkChoice,
-    CompletionUsage,
 )
 from any_llm.types.model import Model
 from any_llm.utils.structured_output import get_json_schema
+from any_llm.utils.usage import completion_usage_from_dict
 
 
 def _convert_response(response: dict[str, Any]) -> ChatCompletion:
@@ -34,14 +34,7 @@ def _convert_response(response: dict[str, Any]) -> ChatCompletion:
         message=message,
     )
 
-    usage = None
-    if "usage" in response:
-        usage_data = response["usage"]
-        usage = CompletionUsage(
-            completion_tokens=usage_data.get("completion_tokens", 0),
-            prompt_tokens=usage_data.get("prompt_tokens", 0),
-            total_tokens=usage_data.get("total_tokens", 0),
-        )
+    usage = completion_usage_from_dict(response["usage"]) if "usage" in response else None
 
     return ChatCompletion(
         id=response.get("id", ""),
@@ -82,16 +75,19 @@ def _convert_streaming_chunk(chunk: dict[str, Any], *, chunk_id: str | None = No
         if tool_calls_data:
             openai_tool_calls = []
             for idx, tc in enumerate(tool_calls_data):
-                tc_id = tc.get("id") or f"call_{uuid.uuid4()}"
                 tc_index = tc.get("index") if tc.get("index") is not None else idx
                 func = tc.get("function") or {}
+                name = func.get("name", "")
+                # OpenAI-style streams send the id and name only on a call's first delta. Later deltas must keep
+                # the id absent: clients join deltas by id, so an id minted for each one splits one call into several.
+                tc_id = tc.get("id") or (f"call_{uuid.uuid4()}" if name else None)
                 openai_tool_calls.append(
                     ChoiceDeltaToolCall(
                         index=tc_index,
                         id=tc_id,
-                        type="function",
+                        type="function" if tc_id else None,
                         function=ChoiceDeltaToolCallFunction(
-                            name=func.get("name", ""),
+                            name=name,
                             arguments=func.get("arguments", ""),
                         ),
                     )
@@ -108,18 +104,7 @@ def _convert_streaming_chunk(chunk: dict[str, Any], *, chunk_id: str | None = No
         )
         choices.append(choice)
 
-    usage = None
-    chunk_usage = chunk.get("usage")
-    if chunk_usage:
-        prompt_tokens = chunk_usage.get("prompt_tokens", 0)
-        completion_tokens = chunk_usage.get("completion_tokens", 0)
-        total_tokens = chunk_usage.get("total_tokens", 0)
-
-        usage = CompletionUsage(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-        )
+    usage = completion_usage_from_dict(chunk_usage) if (chunk_usage := chunk.get("usage")) else None
 
     return ChatCompletionChunk(
         id=chunk_id,
