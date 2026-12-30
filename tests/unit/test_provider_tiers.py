@@ -40,6 +40,16 @@ def test_verified_local_set_matches_workflow_local_providers() -> None:
     assert VERIFIED_LOCAL_PROVIDERS == local
 
 
+def test_portkey_is_not_in_the_ci_provider_list() -> None:
+    """Portkey is community: CI does not list it and does not inject its key."""
+    non_local, local = _workflow_expected_providers()
+    assert "portkey" not in non_local
+    assert "portkey" not in local
+    text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "PORTKEY_API_KEY" not in text
+    assert get_provider_tier("portkey") is ProviderTier.COMMUNITY
+
+
 def test_verified_local_providers_are_a_subset_of_verified() -> None:
     assert VERIFIED_LOCAL_PROVIDERS <= VERIFIED_PROVIDERS
 

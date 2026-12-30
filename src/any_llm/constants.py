@@ -172,7 +172,6 @@ VERIFIED_PROVIDERS: frozenset[str] = VERIFIED_LOCAL_PROVIDERS | frozenset(
         LLMProvider.OTARI,
         # Registry-only, so named by value: resolving it through LLMProvider would import the registry from here.
         "ovhcloud",
-        LLMProvider.PORTKEY,
         LLMProvider.TOGETHER,
         LLMProvider.SAMBANOVA,
         LLMProvider.TYPESAFE,
