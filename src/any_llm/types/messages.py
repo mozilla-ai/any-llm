@@ -163,7 +163,7 @@ ContentBlock = MessageContentBlock
 
 class MessageResponse(AnthropicMessage):
     request_id: str | None = None
-    """Provider request identifier, when exposed by the transport."""
+    """Otari request identifier. Set on the otari messages response and on its streaming message_start event. Other providers leave it unset."""
 
     container: BetaContainer | None = None  # type: ignore[assignment]
     content: list[MessageContentBlock]  # type: ignore[assignment]
