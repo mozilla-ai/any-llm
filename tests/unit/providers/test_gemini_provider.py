@@ -722,6 +722,8 @@ def test_convert_tool_spec_additional_properties_routes_through_json_schema() ->
         {"type": "object", "additionalProperties": {"type": "integer"}},
         {"type": "object", "additionalProperties": False},
         {"type": "array", "items": {"type": "integer"}, "uniqueItems": True},
+        {"type": "integer", "enum": [1, 2, 3]},
+        {"type": "array", "items": {"type": "boolean", "enum": [True, False]}},
     ],
 )
 def test_convert_tool_spec_direct_parameter_keywords_route_through_json_schema(
@@ -778,6 +780,16 @@ def test_convert_tool_spec_malformed_schema_is_refused_before_the_request() -> N
 
     with pytest.raises(InvalidRequestError, match="'render' has an invalid parameters schema"):
         _convert_tool_spec(openai_tools, "gemini")
+
+
+@pytest.mark.parametrize("invalid", [{"enum": 1}, {"description": 7}, {"type": "array", "items": {"required": [1]}}])
+def test_convert_tool_spec_numeric_enum_does_not_mask_invalid_sibling(invalid: dict[str, Any]) -> None:
+    properties = {"priority": {"type": "integer", "enum": [1, 2, 3]}, "enum": invalid}
+    params = {"type": "object", "properties": properties}
+    tool = {"type": "function", "function": {"name": "schedule", "parameters": params}}
+
+    with pytest.raises(InvalidRequestError, match="'schedule' has an invalid parameters schema"):
+        _convert_tool_spec([tool], "gemini")
 
 
 def test_convert_tool_spec_without_type_unions_still_uses_openapi_path() -> None:
