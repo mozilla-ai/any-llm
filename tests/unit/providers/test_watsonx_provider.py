@@ -237,6 +237,55 @@ def test_convert_completion_params_drops_stream_options() -> None:
     assert "stream_options" not in result
 
 
+@pytest.mark.parametrize("tool_choice", ["auto", "none", "required"])
+def test_convert_completion_params_maps_string_tool_choice_to_tool_choice_option(tool_choice: str) -> None:
+    """String tool_choice values go in tool_choice_option, not in tool_choice,
+    which Watsonx reserves for naming a specific tool."""
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+        tool_choice=tool_choice,
+    )
+    result = WatsonxProvider._convert_completion_params(params)
+    assert "tool_choice" not in result
+    assert result["tool_choice_option"] == tool_choice
+
+
+def test_convert_completion_params_keeps_dict_tool_choice() -> None:
+    """A dict tool_choice names a specific tool and stays in tool_choice."""
+    tool_choice = {"type": "function", "function": {"name": "get_weather"}}
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+        tool_choice=tool_choice,
+    )
+    result = WatsonxProvider._convert_completion_params(params)
+    assert result["tool_choice"] == tool_choice
+    assert "tool_choice_option" not in result
+
+
+def test_convert_completion_params_omits_tool_choice_when_none() -> None:
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+    result = WatsonxProvider._convert_completion_params(params)
+    assert "tool_choice" not in result
+    assert "tool_choice_option" not in result
+
+
+def test_convert_completion_params_preserves_explicit_tool_choice_option() -> None:
+    """An explicit tool_choice_option kwarg is not overwritten by a string tool_choice."""
+    params = CompletionParams(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Hello"}],
+        tool_choice="auto",
+    )
+    result = WatsonxProvider._convert_completion_params(params, tool_choice_option="none")
+    assert "tool_choice" not in result
+    assert result["tool_choice_option"] == "none"
+
+
 def test_convert_streaming_chunk_with_tool_calls() -> None:
     """Test streaming chunk conversion with tool calls."""
     chunk = {

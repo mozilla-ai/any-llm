@@ -83,6 +83,12 @@ class WatsonxProvider(AnyLLM):
         if converted_params.get("reasoning_effort") in ("auto", "none"):
             converted_params.pop("reasoning_effort")
         converted_params.update(kwargs)
+        # Watsonx reserves tool_choice for naming a specific tool; the OpenAI
+        # string choices are sent as tool_choice_option instead.
+        if converted_params.get("tool_choice") in ("auto", "none", "required"):
+            if "tool_choice_option" not in converted_params:
+                converted_params["tool_choice_option"] = converted_params["tool_choice"]
+            converted_params.pop("tool_choice")
 
         return converted_params
 
