@@ -104,6 +104,24 @@ def test_parse_size_rejects_malformed_sizes(size: str) -> None:
         VideoGenerationParams(model_id="m", prompt="a cat", size=size).parse_size()
 
 
+@pytest.mark.parametrize(
+    ("resolution", "expected_short_side"),
+    [("720p", 720), ("1080P", 1080), ("0720P", 720), ("4k", 2160), ("4K", 2160)],
+)
+def test_parse_shape_parses_valid_resolution_tiers(resolution: str, expected_short_side: int) -> None:
+    shape = VideoGenerationParams(model_id="m", prompt="a cat", resolution=resolution).parse_shape()
+    assert shape is not None
+    assert shape.short_side == expected_short_side
+    assert shape.ratio is None
+    assert shape.dimensions is None
+
+
+@pytest.mark.parametrize("resolution", ["0p", "0P", "000p", "000P", "\u0660p", "p", "-720p", "720", "720px", "²p"])
+def test_parse_shape_rejects_zero_and_malformed_resolutions(resolution: str) -> None:
+    with pytest.raises(InvalidRequestError, match="resolution must be a short side"):
+        VideoGenerationParams(model_id="m", prompt="a cat", resolution=resolution).parse_shape()
+
+
 def test_merge_provider_options_lays_options_over_the_shared_fields() -> None:
     params = VideoGenerationParams(model_id="m", prompt="p", seconds=5)
     merged = params.merge_provider_options({"duration": ("seconds", 5)}, {"fps": 24})
