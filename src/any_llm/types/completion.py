@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import Any, Generic, Literal, TypeVar
+from typing import Any, Generic, Literal, TypeVar, cast
 
 from openai.types import CreateEmbeddingResponse as OpenAICreateEmbeddingResponse
 from openai.types.chat import ChatCompletionContentPartParam
@@ -28,11 +28,13 @@ from openai.types.embedding import Embedding as OpenAIEmbedding
 from pydantic import (
     BaseModel,
     ConfigDict,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
     model_validator,
 )
+from typing_extensions import override
 
 
 class CacheCreationTokenDetails(BaseModel):
@@ -210,6 +212,58 @@ class ChatCompletionMessage(OpenAIChatCompletionMessage):
     images: list[ImageContent] | None = None
 
 
+class _SdkRaw:
+    """Hold a provider object so ``model_copy(deep=True)`` keeps the same one.
+
+    The XML reasoning stream copies chunks with ``model_copy(deep=True)``. A plain private
+    value would be duplicated. Returning this wrapper from ``__deepcopy__`` keeps one object.
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __deepcopy__(self, _memo: dict[int, Any]) -> "_SdkRaw":
+        return self
+
+
+def _unwrap_raw(raw: Any) -> Any:
+    if isinstance(raw, _SdkRaw):
+        return raw.value
+    return raw
+
+
+def _private_without_raw(private: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not private or "_raw_response" not in private:
+        return private
+    kept = {key: value for key, value in private.items() if key != "_raw_response"}
+    return kept or None
+
+
+def _eq_ignoring_raw(model: BaseModel, other: object) -> bool:
+    """Compare fields and extras, leaving out the private provider object.
+
+    Pydantic includes ``__pydantic_private__`` in ``==``. Two completions with the same
+    OpenAI-shaped fields stay equal when only that object differs. The original private
+    dicts are put back even when comparison raises.
+    """
+    if not isinstance(other, BaseModel):
+        # __eq__ must return NotImplemented so the other operand can try. The stubs type it as Any.
+        return cast("bool", NotImplemented)
+    saved_model = model.__pydantic_private__
+    saved_other = other.__pydantic_private__
+    model.__pydantic_private__ = _private_without_raw(saved_model)
+    try:
+        other.__pydantic_private__ = _private_without_raw(saved_other)
+        try:
+            return BaseModel.__eq__(model, other)
+        finally:
+            other.__pydantic_private__ = saved_other
+    finally:
+        model.__pydantic_private__ = saved_model
+
+
 class Choice(OpenAIChoice):
     message: ChatCompletionMessage
     finish_reason: str  # type: ignore[assignment]
@@ -219,6 +273,22 @@ class ChatCompletion(OpenAIChatCompletion):
     choices: list[Choice]  # type: ignore[assignment]
     service_tier: str | None = None  # type: ignore[assignment]
     usage: CompletionUsage | None = None
+    _raw_response: Any = PrivateAttr(default=None)
+
+    @property
+    def raw_response(self) -> Any:
+        """Provider SDK object this completion was converted from.
+
+        ``None`` when the provider is not wired to keep that object yet.
+        """
+        return _unwrap_raw(self._raw_response)
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        return _eq_ignoring_raw(self, other)
+
+    # Equality ignores the provider object, and these models stay unhashable like other pydantic models.
+    __hash__ = None  # type: ignore[assignment]
 
 
 ContentType = TypeVar("ContentType")
@@ -272,6 +342,33 @@ class ChatCompletionChunk(OpenAIChatCompletionChunk):
     choices: list[ChunkChoice]  # type: ignore[assignment]
     service_tier: str | None = None  # type: ignore[assignment]
     usage: CompletionUsage | None = None
+    _raw_response: Any = PrivateAttr(default=None)
+
+    @property
+    def raw_response(self) -> Any:
+        """Provider SDK object this chunk was converted from.
+
+        ``None`` when the provider is not wired to keep that object yet.
+        """
+        return _unwrap_raw(self._raw_response)
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        return _eq_ignoring_raw(self, other)
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+def attach_raw_response(model: ChatCompletion | ChatCompletionChunk, raw: Any) -> None:
+    """Remember the provider object. It stays out of ``model_dump``."""
+    model._raw_response = _SdkRaw(raw)
+
+
+def carry_raw_response(
+    source: ChatCompletion | ChatCompletionChunk, dest: ChatCompletion | ChatCompletionChunk
+) -> None:
+    """Copy the private provider object onto a model rebuilt with ``model_validate``."""
+    dest._raw_response = source._raw_response
 
 
 Function = OpenAIFunction

@@ -24,7 +24,7 @@ from any_llm.exceptions import (
 )
 from any_llm.types.audio import AudioSpeechParams, AudioTranscriptionParams
 from any_llm.types.batch import BatchResult
-from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, attach_raw_response
 from any_llm.types.image import ImageGenerationParams
 from any_llm.types.model import Model
 
@@ -357,11 +357,20 @@ def test_otari_to_parsed_completion_parses_json_content() -> None:
         }
     )
 
+    assert completion.raw_response is None
     parsed = OtariProvider._to_parsed_completion(completion, Schema)
 
     assert isinstance(parsed, ParsedChatCompletion)
     assert parsed.choices[0].message.parsed == Schema(city="Paris")
     assert parsed.choices[0].message.content == '{"city": "Paris"}'
+    assert parsed.raw_response is None
+
+    sdk = object()
+    attach_raw_response(completion, sdk)
+    parsed_with_raw = OtariProvider._to_parsed_completion(completion, Schema)
+
+    assert parsed_with_raw.raw_response is sdk
+    assert parsed_with_raw.choices[0].message.parsed == Schema(city="Paris")
 
 
 @pytest.mark.asyncio

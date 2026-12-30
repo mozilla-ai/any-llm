@@ -33,6 +33,7 @@ from any_llm.types.completion import (
     CompletionParams,
     ParsedChatCompletion,
     ReasoningEffort,
+    carry_raw_response,
 )
 from any_llm.types.decide import Question, QuestionsInput
 from any_llm.types.image import ImageEditParams, ImageGenerationParams, ImageInput, ImagesResponse
@@ -1043,6 +1044,7 @@ class AnyLLM(FilesMixin, ABC):
                 parsed_completion = result
             elif isinstance(result, ChatCompletion):
                 parsed_completion = ParsedChatCompletion.model_validate(result, from_attributes=True)
+                carry_raw_response(result, parsed_completion)
             else:
                 return result
 

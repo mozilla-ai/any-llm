@@ -3,14 +3,14 @@ import subprocess
 import sys
 import textwrap
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from inspect import signature
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, PrivateAttr, ValidationError
 from typing_extensions import override
 
 from any_llm import AnyLLM
@@ -20,13 +20,18 @@ from any_llm.exceptions import UnsupportedParameterError
 from any_llm.providers.openai.openai import OpenaiProvider
 from any_llm.types.completion import (
     ChatCompletion,
+    ChatCompletionChunk,
     ChatCompletionMessage,
     ChatCompletionMessageFunctionToolCall,
     Choice,
     CompletionParams,
     Function,
+    ParsedChatCompletion,
     Reasoning,
     ReasoningEffort,
+    _private_without_raw,
+    attach_raw_response,
+    carry_raw_response,
 )
 
 _PYTHON_314_INCOMPATIBLE_PROVIDERS = {"voyage", "watsonx"}
@@ -811,3 +816,123 @@ def test_base_convert_completion_chunk_response_raises() -> None:
     """The base class default _convert_completion_chunk_response raises NotImplementedError."""
     with pytest.raises(NotImplementedError, match="Subclasses must implement"):
         AnyLLM._convert_completion_chunk_response({})
+
+
+_COMPLETION_PAYLOAD: dict[str, Any] = {
+    "id": "chatcmpl-raw",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "gpt-4o-mini",
+    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hi"}}],
+}
+
+_CHUNK_PAYLOAD: dict[str, Any] = {
+    "id": "chatcmpl-raw",
+    "object": "chat.completion.chunk",
+    "created": 0,
+    "model": "gpt-4o-mini",
+    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}, "finish_reason": None}],
+}
+
+
+class _Marker:
+    @override
+    def __repr__(self) -> str:
+        return "RAW_MARKER_9f3c"
+
+
+class _OtherPrivate(BaseModel):
+    _note: str = PrivateAttr(default="note")
+    x: int = 1
+
+
+def _completion() -> ChatCompletion:
+    return ChatCompletion.model_validate(_COMPLETION_PAYLOAD)
+
+
+def _chunk() -> ChatCompletionChunk:
+    return ChatCompletionChunk.model_validate(_CHUNK_PAYLOAD)
+
+
+@pytest.mark.parametrize("build", [_completion, _chunk], ids=["completion", "chunk"])
+def test_raw_response_defaults_to_none_and_stays_out_of_the_dump(
+    build: Callable[[], ChatCompletion | ChatCompletionChunk],
+) -> None:
+    model = build()
+    marker = _Marker()
+
+    assert model.raw_response is None
+    attach_raw_response(model, marker)
+
+    assert model.raw_response is marker
+    assert "raw_response" not in model.model_dump()
+    assert "_raw_response" not in model.model_dump()
+    dumped = model.model_dump_json()
+    assert "raw_response" not in dumped
+    assert "RAW_MARKER_9f3c" not in dumped
+    rendered = repr(model)
+    assert "RAW_MARKER_9f3c" not in rendered
+    assert "_raw_response" not in rendered
+    with pytest.raises(AttributeError):
+        model.raw_response = object()
+
+
+@pytest.mark.parametrize("model_cls", [ChatCompletion, ChatCompletionChunk], ids=["completion", "chunk"])
+def test_raw_response_is_absent_from_json_schema(model_cls: type[ChatCompletion] | type[ChatCompletionChunk]) -> None:
+    properties = model_cls.model_json_schema()["properties"]
+    assert "raw_response" not in properties
+    assert "_raw_response" not in properties
+
+
+@pytest.mark.parametrize("build", [_completion, _chunk], ids=["completion", "chunk"])
+def test_raw_response_is_ignored_by_equality_and_kept_by_model_copy(
+    build: Callable[[], ChatCompletion | ChatCompletionChunk],
+) -> None:
+    left = build()
+    right = build()
+    first = object()
+    second = object()
+
+    assert left == right
+    assert (left == object()) is False
+    attach_raw_response(left, first)
+    assert left == right
+    attach_raw_response(right, second)
+    assert left == right
+    assert left.model_copy().raw_response is first
+    assert left.model_copy(deep=True).raw_response is first
+
+    right.model = "other-model"
+    assert left != right
+    assert left != _OtherPrivate()
+
+
+def test_carry_raw_response_survives_parsed_validation() -> None:
+    source = _completion()
+    sdk = object()
+    attach_raw_response(source, sdk)
+    dropped: ParsedChatCompletion[Any] = ParsedChatCompletion.model_validate(source, from_attributes=True)
+    assert dropped.raw_response is None
+
+    carry_raw_response(source, dropped)
+    assert dropped.raw_response is sdk
+    other: ParsedChatCompletion[Any] = ParsedChatCompletion.model_validate(source, from_attributes=True)
+    attach_raw_response(other, object())
+    assert dropped == other
+
+
+def test_private_without_raw_keeps_other_private_keys() -> None:
+    assert _private_without_raw(None) is None
+    assert _private_without_raw({"other": 1}) == {"other": 1}
+    assert _private_without_raw({"_raw_response": object(), "other": 1}) == {"other": 1}
+    assert _private_without_raw({"_raw_response": object()}) is None
+
+
+def test_raw_response_does_not_hide_extra_field_differences() -> None:
+    left = ChatCompletion.model_validate({**_COMPLETION_PAYLOAD, "vendor_trace": "a"})
+    right = ChatCompletion.model_validate({**_COMPLETION_PAYLOAD, "vendor_trace": "b"})
+    sdk = object()
+    attach_raw_response(left, sdk)
+    attach_raw_response(right, sdk)
+
+    assert left != right

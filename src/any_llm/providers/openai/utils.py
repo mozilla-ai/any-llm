@@ -8,7 +8,7 @@ from openai.types.chat.parsed_chat_completion import ParsedChatCompletion as Ope
 from any_llm.constants import REASONING_FIELD_NAMES
 from any_llm.exceptions import ProviderError
 from any_llm.logging import logger
-from any_llm.types.completion import ChatCompletion, ParsedChatCompletion
+from any_llm.types.completion import ChatCompletion, ParsedChatCompletion, attach_raw_response, carry_raw_response
 from any_llm.types.moderation import ModerationResponse, ModerationResult
 
 
@@ -94,13 +94,19 @@ def _convert_chat_completion(response: OpenAIChatCompletion) -> ChatCompletion:
     metadata = normalized.get("metadata")
     if isinstance(metadata, dict):
         normalized["metadata"] = {key: value for key, value in metadata.items() if isinstance(value, str)}
-    return ChatCompletion.model_validate(normalized)
+    completion = ChatCompletion.model_validate(normalized)
+    # Our ChatCompletion subclasses the SDK model. Attaching that subclass would store the
+    # any-llm value instead of the provider object.
+    if not isinstance(response, ChatCompletion):
+        attach_raw_response(completion, response)
+    return completion
 
 
 def _convert_parsed_chat_completion(response: OpenAIParsedChatCompletion[Any]) -> ParsedChatCompletion[Any]:
     """Convert an OpenAI ParsedChatCompletion preserving the .parsed field on each choice."""
     base = _convert_chat_completion(response)
     parsed_completion: ParsedChatCompletion[Any] = ParsedChatCompletion.model_validate(base, from_attributes=True)
+    carry_raw_response(base, parsed_completion)
     for base_choice, parsed_choice in zip(response.choices, parsed_completion.choices, strict=True):
         parsed_choice.message.parsed = base_choice.message.parsed
     return parsed_completion

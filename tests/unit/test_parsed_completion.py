@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 from any_llm import AnyLLM, AnyLLMError, ParsedChatCompletion
 from any_llm.exceptions import ContentFilterFinishReasonError, LengthFinishReasonError
-from any_llm.types.completion import ChatCompletion
+from any_llm.types.completion import ChatCompletion, attach_raw_response
 
 
 class CityResponse(BaseModel):
@@ -217,6 +217,23 @@ async def test_parsed_completion_dataclass_from_content(provider: AnyLLM) -> Non
     assert isinstance(result, ParsedChatCompletion)
     assert isinstance(result.choices[0].message.parsed, CityResponseDataclass)
     assert result.choices[0].message.parsed.city_name == "Paris"
+
+
+@pytest.mark.asyncio
+async def test_parsed_completion_dataclass_keeps_raw_response(provider: AnyLLM) -> None:
+    completion = _make_chat_completion()
+    sdk = object()
+    attach_raw_response(completion, sdk)
+    provider._acompletion = AsyncMock(return_value=completion)  # type: ignore[method-assign]
+
+    result = await provider.acompletion(
+        model="test-model",
+        messages=[{"role": "user", "content": "What is the capital of France?"}],
+        response_format=CityResponseDataclass,
+    )
+
+    assert isinstance(result, ParsedChatCompletion)
+    assert result.raw_response is sdk
 
 
 @pytest.mark.asyncio

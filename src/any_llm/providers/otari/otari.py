@@ -30,6 +30,7 @@ from any_llm.types.completion import (
     CompletionParams,
     CreateEmbeddingResponse,
     ParsedChatCompletion,
+    carry_raw_response,
 )
 from any_llm.types.messages import (
     ContentBlockDeltaEvent,
@@ -370,6 +371,7 @@ class OtariProvider(BaseOpenAIProvider):
     def _to_parsed_completion(completion: ChatCompletion, response_format: type) -> ParsedChatCompletion[Any]:
         """Wrap a completion as a ParsedChatCompletion, parsing each message's JSON content."""
         parsed: ParsedChatCompletion[Any] = ParsedChatCompletion.model_validate(completion, from_attributes=True)
+        carry_raw_response(completion, parsed)
         for choice in parsed.choices:
             if choice.message.content is not None:
                 choice.message.parsed = parse_json_content(response_format, choice.message.content)
