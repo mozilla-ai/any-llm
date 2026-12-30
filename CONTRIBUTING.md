@@ -374,7 +374,7 @@ git push origin feature/example-provider
 2. Click "New Pull Request"
 3. Click "compare across forks"
 4. Select your fork and branch
-5. Fill out the [PR template](pull_request_template.md) completely
+5. Fill out the [PR template](.github/pull_request_template.md) completely
 6. Click "Create Pull Request"
 
 ### Pull Request Limits
