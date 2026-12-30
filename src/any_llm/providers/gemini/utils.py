@@ -108,6 +108,7 @@ def _raw_function_declaration(function: dict[str, Any], params: dict[str, Any]) 
 
 
 def _convert_tool_spec(tools: list[dict[str, Any] | Any], provider_name: str) -> list[types.Tool]:
+    """Use raw JSON Schema for tools with non-string enum values, which ``types.Schema.enum`` cannot represent."""
     converted_tools = []
     function_declarations = []
 
@@ -164,8 +165,18 @@ def _convert_tool_spec(tools: list[dict[str, Any] | Any], provider_name: str) ->
         try:
             parameters = types.Schema(**parameters_dict)
         except ValidationError as exc:
-            if any(error["type"] != "extra_forbidden" for error in exc.errors()):
-                msg = f"Tool {function['name']!r} has an invalid parameters schema: {exc.errors()[0]['msg']}"
+            for error in exc.errors():
+                if error["type"] == "extra_forbidden":
+                    continue
+                location = error["loc"]
+                if (
+                    error["type"] == "string_type"
+                    and len(location) >= 2
+                    and location[-2] == "enum"
+                    and isinstance(location[-1], int)
+                ):
+                    continue
+                msg = f"Tool {function['name']!r} has an invalid parameters schema: {error['msg']}"
                 raise InvalidRequestError(msg, provider_name=provider_name) from exc
             function_declarations.append(_raw_function_declaration(function, params))
             continue
