@@ -238,16 +238,22 @@ def _create_openai_embedding_response_from_azure(
             if isinstance(embedding_vector, str):
                 try:
                     embedding_list = json.loads(embedding_vector)
-                    if isinstance(embedding_list, list):
-                        embedding_vector = embedding_list
-                    else:
-                        embedding_vector = []
                 except (json.JSONDecodeError, TypeError):
-                    embedding_vector = []
-            elif not isinstance(embedding_vector, list):
-                embedding_vector = []
+                    embedding_list = None
+                if isinstance(embedding_list, list):
+                    openai_embedding = Embedding(embedding=embedding_list, index=index, object="embedding")
+                else:
+                    # Azure returns base64-encoded strings for encoding_format="base64".
+                    # OpenAI's Embedding schema types `embedding` as list[float], so mirror
+                    # apply_encoding_format() and attach the string with model_copy().
+                    openai_embedding = Embedding(embedding=[], index=index, object="embedding").model_copy(
+                        update={"embedding": embedding_vector}
+                    )
+            elif isinstance(embedding_vector, list):
+                openai_embedding = Embedding(embedding=embedding_vector, index=index, object="embedding")
+            else:
+                openai_embedding = Embedding(embedding=[], index=index, object="embedding")
 
-            openai_embedding = Embedding(embedding=embedding_vector, index=index, object="embedding")
             openai_embeddings.append(openai_embedding)
 
     usage = Usage(

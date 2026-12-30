@@ -5,7 +5,13 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from azure.ai.inference.models import ChatCompletions, JsonSchemaFormat, ModelInfo, StreamingChatCompletionsUpdate
+from azure.ai.inference.models import (
+    ChatCompletions,
+    EmbeddingsResult,
+    JsonSchemaFormat,
+    ModelInfo,
+    StreamingChatCompletionsUpdate,
+)
 from azure.core.exceptions import HttpResponseError
 
 from any_llm.exceptions import MissingApiKeyError, ProviderError
@@ -15,6 +21,7 @@ from any_llm.providers.azure.utils import (
     _convert_response,
     _convert_response_format,
     _create_openai_chunk_from_azure_chunk,
+    _create_openai_embedding_response_from_azure,
     _ToolCallIndexer,
 )
 from any_llm.types.completion import ChatCompletionMessageFunctionToolCall, CompletionParams
@@ -609,3 +616,58 @@ def test_stream_chunk_keeps_cached_and_reasoning_tokens() -> None:
     assert usage.prompt_tokens_details.cached_tokens == 4
     assert usage.completion_tokens_details is not None
     assert usage.completion_tokens_details.reasoning_tokens == 2
+
+
+def _azure_embeddings_result(embedding: Any) -> EmbeddingsResult:
+    return EmbeddingsResult(
+        {
+            "id": "emb-1",
+            "model": "text-embedding-3-small",
+            "data": [{"embedding": embedding, "index": 0}],
+            "usage": {"prompt_tokens": 3, "total_tokens": 3},
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw_embedding", "expected"),
+    [
+        pytest.param([0.25, -0.5], [0.25, -0.5], id="float-list"),
+        pytest.param("AACAPgAAAL8=", "AACAPgAAAL8=", id="base64-string"),
+        pytest.param("12345678", "12345678", id="numeric-base64-string"),
+        pytest.param("[0.25, -0.5]", [0.25, -0.5], id="json-list-string"),
+        pytest.param(None, [], id="none-fallback"),
+    ],
+)
+def test_create_openai_embedding_response_from_azure_preserves_embedding_formats(
+    raw_embedding: Any, expected: Any
+) -> None:
+    response = _create_openai_embedding_response_from_azure(_azure_embeddings_result(raw_embedding))
+
+    assert response.model == "text-embedding-3-small"
+    assert len(response.data) == 1
+    assert response.data[0].index == 0
+    assert response.data[0].embedding == expected
+    assert response.usage.prompt_tokens == 3
+    assert response.usage.total_tokens == 3
+
+
+@pytest.mark.asyncio
+async def test_azure_aembedding_preserves_base64_embedding() -> None:
+    encoded = "AACAPgAAAL8="
+    with (
+        patch("any_llm.providers.azure.azure.aio.ChatCompletionsClient"),
+        patch("any_llm.providers.azure.azure.aio.EmbeddingsClient") as mock_embeddings_client,
+    ):
+        mock_embeddings_client.return_value.embed = AsyncMock(return_value=_azure_embeddings_result(encoded))
+        provider = AzureProvider(api_key="test-key", api_base="https://test.example.com")
+
+        result = await provider._aembedding("text-embedding-3-small", "hello", encoding_format="base64")
+
+    mock_embeddings_client.return_value.embed.assert_awaited_once_with(
+        model="text-embedding-3-small",
+        input=["hello"],
+        encoding_format="base64",
+    )
+    expected: list[float] | str = encoded
+    assert result.data[0].embedding == expected
