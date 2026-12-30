@@ -14,6 +14,7 @@ from any_llm.exceptions import (
     ContentFilterError,
     ContextLengthExceededError,
     GatewayTimeoutError,
+    IncompleteStreamError,
     InsufficientFundsError,
     InvalidRequestError,
     MissingApiKeyError,
@@ -1068,6 +1069,16 @@ def test_handle_exception_names_the_provider_on_an_unnamed_any_llm_error() -> No
 
     assert raised.value is original
     assert raised.value.provider_name == "fireworks"
+
+
+def test_handle_exception_keeps_an_incomplete_stream_error_catchable_as_a_provider_error() -> None:
+    original = IncompleteStreamError()
+
+    with pytest.raises(ProviderError) as raised:
+        _handle_exception(original, "fireworks", unified_exceptions=True)
+
+    assert raised.value is original
+    assert str(raised.value) == "[fireworks] The stream ended before the response was complete"
 
 
 def test_handle_exception_keeps_the_provider_name_an_any_llm_error_already_has() -> None:

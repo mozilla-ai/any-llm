@@ -8,7 +8,7 @@ import pytest
 from azure.ai.inference.models import ChatCompletions, JsonSchemaFormat, ModelInfo, StreamingChatCompletionsUpdate
 from azure.core.exceptions import HttpResponseError
 
-from any_llm.exceptions import MissingApiKeyError, ProviderError
+from any_llm.exceptions import IncompleteStreamError, MissingApiKeyError
 from any_llm.providers.azure.azure import _BLOCKED_REDIRECT_HEADERS, AzureProvider
 from any_llm.providers.azure.utils import (
     _convert_model_info_to_list,
@@ -542,7 +542,7 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
     stream = _azure_completion_stream([_azure_stream_chunk({"content": "Hi"}), _azure_stream_chunk({"content": "Hi"})])
 
     assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Hi", "Hi"]
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(stream)
 
 

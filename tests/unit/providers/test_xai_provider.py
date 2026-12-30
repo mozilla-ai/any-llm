@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from any_llm.exceptions import ProviderError
+from any_llm.exceptions import IncompleteStreamError
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams, CompletionUsage
 
 
@@ -747,7 +747,7 @@ async def test_stream_raises_when_it_ends_before_finish_reason() -> None:
     chunks = [_stream_chunk(None), _stream_chunk(None)]
     stream = _xai_completion_stream(chunks)
     assert [await anext(stream), await anext(stream)] == chunks
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]") as exc_info:
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]") as exc_info:
         await anext(stream)
     assert exc_info.value.provider_name == "xai"
 

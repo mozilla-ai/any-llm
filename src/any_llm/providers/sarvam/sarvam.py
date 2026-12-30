@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import ProviderError
+from any_llm.exceptions import IncompleteStreamError
 from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.reasoning import strip_extra_content
 from any_llm.utils.redirects import strip_headers_on_redirect
@@ -189,7 +189,7 @@ class SarvamProvider(AnyLLM):
                     "The stream ended before the provider sent a finish_reason for choice(s) "
                     f"{sorted(unfinished)}; the response is incomplete."
                 )
-                raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
+                raise IncompleteStreamError(msg, provider_name=self.PROVIDER_NAME)
         finally:
             await aclose_quietly(stream)
 

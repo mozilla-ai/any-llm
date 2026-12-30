@@ -15,9 +15,9 @@ from typing_extensions import override
 from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import (
     BatchNotCompleteError,
+    IncompleteStreamError,
     InvalidRequestError,
     MissingApiKeyError,
-    ProviderError,
     UnsupportedParameterError,
 )
 from any_llm.logging import logger
@@ -351,7 +351,7 @@ class _ConverseAsyncStream(AsyncIterator[ChatCompletionChunk]):
                         "The stream ended before the provider sent a finish_reason for choice(s) "
                         f"{sorted(unfinished)}; the response is incomplete."
                     )
-                    raise ProviderError(msg, provider_name=BedrockProvider.PROVIDER_NAME)
+                    raise IncompleteStreamError(msg, provider_name=BedrockProvider.PROVIDER_NAME)
                 raise StopAsyncIteration
             chunk = _create_openai_chunk_from_aws_chunk(
                 item, self._model_id, self._tool_index_map, self._response_id, self._created
@@ -728,7 +728,7 @@ class BedrockProvider(AnyLLM):
                     "The stream ended before the provider sent a finish_reason for choice(s) "
                     f"{sorted(unfinished)}; the response is incomplete."
                 )
-                raise ProviderError(msg, provider_name=BedrockProvider.PROVIDER_NAME)
+                raise IncompleteStreamError(msg, provider_name=BedrockProvider.PROVIDER_NAME)
         finally:
             event_stream.close()
 

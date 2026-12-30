@@ -16,7 +16,7 @@ from pydantic import BaseModel, ValidationError
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import BatchNotCompleteError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import BatchNotCompleteError, IncompleteStreamError, ProviderError, UnsupportedParameterError
 from any_llm.logging import logger
 from any_llm.providers.openai.utils import (
     _convert_chat_completion,
@@ -124,7 +124,7 @@ class OpenAIChunkStream(AsyncIterator[ChatCompletionChunk]):
                     "The stream ended before the provider sent a finish_reason for choice(s) "
                     f"{sorted(self._open_choices)}; the response is incomplete."
                 )
-                raise ProviderError(msg) from None
+                raise IncompleteStreamError(msg) from None
             raise
         except BaseException:
             await self.aclose()

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from openai.types.chat.chat_completion import ChoiceLogprobs
 
-from any_llm.exceptions import ProviderError
+from any_llm.exceptions import IncompleteStreamError
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -50,7 +50,7 @@ async def raise_on_incomplete_stream(
             "The stream ended before the provider sent a finish_reason for choice(s) "
             f"{sorted(unfinished)}; the response is incomplete."
         )
-        raise ProviderError(msg, provider_name=provider_name)
+        raise IncompleteStreamError(msg, provider_name=provider_name)
 
 
 def _merge_extra_content(target: dict[str, Any], update: dict[str, Any]) -> None:

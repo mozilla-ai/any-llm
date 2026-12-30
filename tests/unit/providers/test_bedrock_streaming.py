@@ -10,7 +10,7 @@ import pytest
 from botocore.exceptions import EventStreamError
 from typing_extensions import override
 
-from any_llm.exceptions import ProviderError, RateLimitError
+from any_llm.exceptions import IncompleteStreamError, RateLimitError
 from any_llm.providers.bedrock import BedrockProvider
 from any_llm.providers.bedrock.bedrock import _CLOSED, _OwnedConverseEvents
 from any_llm.types.completion import ChatCompletionChunk
@@ -243,7 +243,7 @@ async def test_converse_stream_raises_when_it_ends_before_message_stop() -> None
     stream = await _open_stream(event_stream)
 
     assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["", "Hi"]
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(stream)
     assert event_stream.closed
 

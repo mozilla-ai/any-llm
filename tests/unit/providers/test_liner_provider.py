@@ -5,7 +5,13 @@ from typing import Any
 import httpx
 import pytest
 
-from any_llm.exceptions import AuthenticationError, ProviderError, RateLimitError, UnsupportedParameterError
+from any_llm.exceptions import (
+    AuthenticationError,
+    IncompleteStreamError,
+    ProviderError,
+    RateLimitError,
+    UnsupportedParameterError,
+)
 from any_llm.providers.liner import LinerProvider
 from any_llm.providers.liner.utils import _convert_references, _parse_event
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
@@ -250,7 +256,7 @@ async def test_stream_raises_when_it_ends_before_the_finish_event() -> None:
     stream = await provider.acompletion(model="quick-answer", messages=MESSAGES, stream=True)
     assert isinstance(stream, AsyncIterator)
     assert [(await anext(stream)).choices[0].delta.content for _ in range(2)] == ["Fire", "fox"]
-    with pytest.raises(ProviderError, match=r"finish_reason for choice\(s\) \[0\]"):
+    with pytest.raises(IncompleteStreamError, match=r"finish_reason for choice\(s\) \[0\]"):
         await anext(stream)
 
 

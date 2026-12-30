@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from typing_extensions import override
 
 from any_llm.any_llm import AnyLLM
-from any_llm.exceptions import BatchNotCompleteError, InvalidRequestError, ProviderError
+from any_llm.exceptions import BatchNotCompleteError, IncompleteStreamError, InvalidRequestError
 from any_llm.logging import logger
 from any_llm.types.batch import Batch, BatchRequestCounts, BatchResult, BatchResultError, BatchResultItem
 from any_llm.types.completion import CompletionParams
@@ -325,7 +325,7 @@ class BaseAnthropicProvider(AnyLLM, ABC):
 
         if not received_message_stop:
             msg = "Completion stream ended before Anthropic sent message_stop."
-            raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
+            raise IncompleteStreamError(msg, provider_name=self.PROVIDER_NAME)
 
     @override
     async def _acompletion(
@@ -455,7 +455,7 @@ class BaseAnthropicProvider(AnyLLM, ABC):
 
         if not received_message_stop:
             msg = "Messages stream ended before Anthropic sent message_stop."
-            raise ProviderError(msg, provider_name=self.PROVIDER_NAME)
+            raise IncompleteStreamError(msg, provider_name=self.PROVIDER_NAME)
 
     @staticmethod
     def _convert_native_message_to_response(message: Message) -> MessageResponse:
