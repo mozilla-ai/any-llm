@@ -80,6 +80,8 @@ class WatsonxProvider(AnyLLM):
         converted_params = params.model_dump(
             exclude_none=True, exclude={"model_id", "messages", "response_format", "stream", "stream_options"}
         )
+        if isinstance(params.response_format, dict):
+            converted_params["response_format"] = params.response_format
         if converted_params.get("reasoning_effort") in ("auto", "none"):
             converted_params.pop("reasoning_effort")
         converted_params.update(kwargs)
