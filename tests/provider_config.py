@@ -33,9 +33,6 @@ PROVIDER_TEST_CONFIGS: dict[LLMProvider, ProviderTestConfig] = {
     LLMProvider.AZURE: ProviderTestConfig(
         completion_model="openai/gpt-4.1-nano",
         embedding_model="openai/text-embedding-3-small",
-        client_config={
-            "api_base": "https://models.github.ai/inference",
-        },
     ),
     LLMProvider.AZUREOPENAI: ProviderTestConfig(
         completion_model="gpt-4.1-nano",

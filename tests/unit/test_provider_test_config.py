@@ -4,7 +4,7 @@ import pytest
 
 from any_llm.constants import LLMProvider
 from tests import conftest as shared_fixtures
-from tests.provider_config import ProviderTestConfig
+from tests.provider_config import PROVIDER_TEST_CONFIGS, ProviderTestConfig
 
 
 @pytest.fixture
@@ -68,3 +68,7 @@ def test_provider_client_config_is_not_shared(
         "timeout": 10,
         "default_headers": {"X-Test": "original"},
     }
+
+
+def test_azure_provider_test_config_has_no_client_config() -> None:
+    assert PROVIDER_TEST_CONFIGS[LLMProvider.AZURE].client_config is None
