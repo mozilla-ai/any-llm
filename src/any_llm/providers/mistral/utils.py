@@ -452,13 +452,17 @@ def _extract_reasoning_text(message: dict[str, Any]) -> str:
     """Extract the plain-text reasoning content from a message, regardless of its shape.
 
     ``reasoning`` may be a plain string (the OpenAI-wire-compatible serialized form) or a
-    ``{"content": str}`` dict, depending on how the caller constructed the message.
+    ``{"content": str}`` dict, depending on how the caller constructed the message. Without it,
+    ``reasoning_content`` is used: the Messages bridge stores a replayed ``thinking`` block there.
     """
     reasoning = message.get("reasoning")
     if isinstance(reasoning, str):
         return reasoning
     if isinstance(reasoning, dict) and isinstance(content := reasoning.get("content"), str):
         return content
+    reasoning_content = message.get("reasoning_content")
+    if isinstance(reasoning_content, str):
+        return reasoning_content
     return ""
 
 
@@ -488,7 +492,9 @@ def _build_mistral_assistant_content(message: dict[str, Any]) -> list[dict[str, 
         return None
 
     content = message.get("content")
-    if content is not None and not isinstance(content, str):
+    if _is_empty_assistant_content(content):
+        content = None
+    elif not isinstance(content, str):
         # The caller already supplied provider-native content chunks; trust them as-is rather
         # than guessing how to merge a thinking block into them.
         return None
