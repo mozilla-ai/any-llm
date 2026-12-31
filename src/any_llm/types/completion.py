@@ -244,24 +244,18 @@ def _private_without_raw(private: dict[str, Any] | None) -> dict[str, Any] | Non
 def _eq_ignoring_raw(model: BaseModel, other: object) -> bool:
     """Compare fields and extras, leaving out the private provider object.
 
-    Pydantic includes ``__pydantic_private__`` in ``==``. Two completions with the same
-    OpenAI-shaped fields stay equal when only that object differs. The original private
-    dicts are put back even when comparison raises.
+    Pydantic includes ``__pydantic_private__`` in ``==``. Shallow copies are compared
+    after ``_raw_response`` is removed, so neither original is written, including when
+    comparison raises.
     """
     if not isinstance(other, BaseModel):
         # __eq__ must return NotImplemented so the other operand can try. The stubs type it as Any.
         return cast("bool", NotImplemented)
-    saved_model = model.__pydantic_private__
-    saved_other = other.__pydantic_private__
-    model.__pydantic_private__ = _private_without_raw(saved_model)
-    try:
-        other.__pydantic_private__ = _private_without_raw(saved_other)
-        try:
-            return BaseModel.__eq__(model, other)
-        finally:
-            other.__pydantic_private__ = saved_other
-    finally:
-        model.__pydantic_private__ = saved_model
+    left = model.model_copy()
+    right = other.model_copy()
+    left.__pydantic_private__ = _private_without_raw(left.__pydantic_private__)
+    right.__pydantic_private__ = _private_without_raw(right.__pydantic_private__)
+    return BaseModel.__eq__(left, right)
 
 
 class Choice(OpenAIChoice):

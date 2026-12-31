@@ -897,14 +897,65 @@ def test_raw_response_is_ignored_by_equality_and_kept_by_model_copy(
     assert (left == object()) is False
     attach_raw_response(left, first)
     assert left == right
+    assert left.raw_response is first
+    assert right.raw_response is None
     attach_raw_response(right, second)
     assert left == right
+    assert left.raw_response is first
+    assert right.raw_response is second
     assert left.model_copy().raw_response is first
     assert left.model_copy(deep=True).raw_response is first
 
+    class _ReadsRawDuringCompare:
+        def __init__(self, model: ChatCompletion | ChatCompletionChunk) -> None:
+            self._model = model
+            self.seen: object | None = None
+
+        @override
+        def __eq__(self, other: object) -> bool:
+            self.seen = self._model.raw_response
+            # Dict equality calls this once. Record the other operand too.
+            if isinstance(other, _ReadsRawDuringCompare):
+                other.seen = other._model.raw_response
+                return True
+            return False
+
+        __hash__ = None  # type: ignore[assignment]
+
+    left_probe = _ReadsRawDuringCompare(left)
+    right_probe = _ReadsRawDuringCompare(right)
+    left.__pydantic_extra__ = {"vendor_trace": left_probe}
+    right.__pydantic_extra__ = {"vendor_trace": right_probe}
+    assert left == right
+    assert left_probe.seen is first
+    assert right_probe.seen is second
+    assert left.raw_response is first
+    assert right.raw_response is second
+
+    compare_failed = "compare failed"
+
+    class _RaisesOnCompare:
+        @override
+        def __eq__(self, other: object) -> bool:
+            raise RuntimeError(compare_failed)
+
+        __hash__ = None  # type: ignore[assignment]
+
+    left.__pydantic_extra__ = {"vendor_trace": _RaisesOnCompare()}
+    right.__pydantic_extra__ = {"vendor_trace": _RaisesOnCompare()}
+    with pytest.raises(RuntimeError, match=compare_failed):
+        assert left == right
+    assert left.raw_response is first
+    assert right.raw_response is second
+
+    left.__pydantic_extra__ = None
+    right.__pydantic_extra__ = None
     right.model = "other-model"
     assert left != right
+    assert left.raw_response is first
+    assert right.raw_response is second
     assert left != _OtherPrivate()
+    assert left.raw_response is first
 
 
 def test_carry_raw_response_survives_parsed_validation() -> None:
