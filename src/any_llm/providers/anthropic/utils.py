@@ -1,3 +1,4 @@
+import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -199,6 +200,115 @@ def _build_anthropic_thinking_block(message: dict[str, Any]) -> dict[str, Any] |
     return {"type": "thinking", "thinking": _extract_reasoning_text(message), "signature": signature}
 
 
+def _build_anthropic_thinking_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """Reconstruct the Anthropic ``thinking`` and ``redacted_thinking`` blocks of a turn for replay.
+
+    A turn can hold several of these blocks in a row (Claude 5.5 and later put each progress
+    update in a block of its own), and Anthropic rejects a turn that drops or merges any of
+    them, so the blocks kept in ``thinking_blocks`` are replayed as they are. A message that
+    only carries ``signature`` is replayed as one block.
+    """
+    extra_content = message.get("extra_content")
+    anthropic_extra = extra_content.get("anthropic") if isinstance(extra_content, dict) else None
+    if isinstance(anthropic_extra, dict) and isinstance(blocks := anthropic_extra.get("thinking_blocks"), list):
+        return [dict(block) for block in blocks if isinstance(block, dict)]
+    thinking_block = _build_anthropic_thinking_block(message)
+    return [thinking_block] if thinking_block else []
+
+
+def _block_order_if_needed(order: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Return ``order`` unless the turn already is thinking, then text, then tool calls.
+
+    A Chat Completions message holds its text and tool calls apart, so any other order is lost
+    unless it is stored next to them.
+    """
+    ranks = [("thinking", "text", "tool_use").index(entry["type"]) for entry in order]
+    return order if ranks != sorted(ranks) else None
+
+
+def _is_text_part(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+
+
+def _text_parts(content: Any) -> list[dict[str, Any]]:
+    """The text blocks of an assistant message's content, whether a string or a list of parts.
+
+    List parts are kept whole, so fields such as ``cache_control`` stay on their text.
+    """
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}] if content else []
+    return [dict(block) for block in content or [] if _is_text_part(block)]
+
+
+def _text_digest(text: str) -> str:
+    """Fingerprint of a turn's text, stored with ``block_order`` to tell whether the caller edited it."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _arrange_assistant_blocks(
+    message: dict[str, Any],
+    text_parts: list[dict[str, Any]],
+    thinking_blocks: list[dict[str, Any]],
+    tool_blocks: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Put the thinking, text and tool_use blocks of a turn back in the order Claude produced them.
+
+    Anthropic rejects a turn whose thinking blocks moved. Without a usable stored order the blocks
+    are sent as thinking, text, tool calls. The caller may have edited the message, so the current
+    text and tool calls are always sent once, whatever the stored order says.
+    """
+    # Whitespace-only parts still count when the text is matched against the stored order, and
+    # are left out of what is sent, since Anthropic rejects a text block that is only whitespace.
+    text = "".join(part["text"] for part in text_parts)
+    sent_parts = [part for part in text_parts if part["text"].strip()]
+    default = [*thinking_blocks, *sent_parts, *tool_blocks]
+
+    extra_content = message.get("extra_content")
+    anthropic_extra = extra_content.get("anthropic") if isinstance(extra_content, dict) else None
+    order = anthropic_extra.get("block_order") if isinstance(anthropic_extra, dict) else None
+    if not isinstance(order, list) or not all(isinstance(entry, dict) for entry in order):
+        return default
+    lengths = [entry.get("length") for entry in order if entry.get("type") == "text"]
+    if (
+        sum(entry.get("type") == "thinking" for entry in order) != len(thinking_blocks)
+        or not all(isinstance(length, int) and length > 0 for length in lengths)
+        or (text and not lengths)
+    ):
+        return default
+
+    # Text goes back where Claude wrote it only while it is unchanged. Plain text is split at the
+    # original boundaries. Parts with fields of their own, such as cache_control, are never split,
+    # so they keep their places only when they match the original blocks one for one. Otherwise
+    # all the text goes in the first text position.
+    unchanged = (
+        sum(lengths) == len(text)
+        and isinstance(anthropic_extra, dict)
+        and anthropic_extra.get("text_sha256") == _text_digest(text)
+    )
+    if unchanged and all(part.keys() == {"type", "text"} for part in text_parts):
+        pieces = []
+        for length in lengths:
+            piece, text = text[:length], text[length:]
+            # Anthropic rejects a text block that is only whitespace.
+            pieces.append([{"type": "text", "text": piece}] if piece.strip() else [])
+    elif unchanged and [len(part["text"]) for part in text_parts] == lengths:
+        pieces = [[part] if part["text"].strip() else [] for part in text_parts]
+    else:
+        pieces = [sent_parts, *([] for _ in lengths[1:])]
+    remaining_thinking = list(thinking_blocks)
+    remaining_tools = list(tool_blocks)
+    blocks: list[dict[str, Any]] = []
+    for entry in order:
+        if entry.get("type") == "thinking":
+            blocks.append(remaining_thinking.pop(0))
+        elif entry.get("type") == "text":
+            blocks.extend(pieces.pop(0))
+        elif tool_block := next((tool for tool in remaining_tools if tool["id"] == entry.get("id")), None):
+            remaining_tools.remove(tool_block)
+            blocks.append(tool_block)
+    return [*blocks, *remaining_tools]
+
+
 def _convert_content_for_anthropic(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert content blocks from OpenAI format to Anthropic format.
     - Parse the "content" field block by block
@@ -286,25 +396,23 @@ def _convert_messages_for_anthropic(
             # See https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/overview#tool-use-examples
             if _is_tool_call(message):
                 # Convert ALL tool calls from the assistant message
-                content_blocks: list[dict[str, Any]] = []
-                if thinking_block := _build_anthropic_thinking_block(message):
-                    content_blocks.append(thinking_block)
-                # The model's own text belongs in its turn, between the thinking and the tool_use blocks.
-                content = message.get("content")
-                if isinstance(content, str) and content:
-                    content_blocks.append({"type": "text", "text": content})
-                for tool_call in message["tool_calls"]:
-                    content_blocks.append(
-                        {
-                            "type": "tool_use",
-                            "id": tool_call["id"],
-                            "name": tool_call["function"]["name"],
-                            "input": json.loads(tool_call["function"]["arguments"] or "{}"),
-                        }
-                    )
+                tool_blocks = [
+                    {
+                        "type": "tool_use",
+                        "id": tool_call["id"],
+                        "name": tool_call["function"]["name"],
+                        "input": json.loads(tool_call["function"]["arguments"] or "{}"),
+                    }
+                    for tool_call in message["tool_calls"]
+                ]
                 message = {
                     "role": "assistant",
-                    "content": content_blocks,
+                    "content": _arrange_assistant_blocks(
+                        message,
+                        _text_parts(message.get("content")),
+                        _build_anthropic_thinking_blocks(message),
+                        tool_blocks,
+                    ),
                 }
             elif message["role"] == "tool":
                 # Use tool_call_id from the message itself
@@ -327,16 +435,14 @@ def _convert_messages_for_anthropic(
                     "role": "user",
                     "content": [tool_result],
                 }
-            elif message["role"] == "assistant" and (thinking_block := _build_anthropic_thinking_block(message)):
+            elif message["role"] == "assistant" and (thinking_blocks := _build_anthropic_thinking_blocks(message)):
                 # existing_content may be None (a reasoning-only turn with no text/tool_calls),
                 # a plain string, or a list of content blocks.
                 existing_content = message.get("content")
-                content_blocks = [thinking_block]
-                if isinstance(existing_content, str):
-                    if existing_content:
-                        content_blocks.append({"type": "text", "text": existing_content})
-                elif isinstance(existing_content, list):
-                    content_blocks.extend(existing_content)
+                # Text parts go where Claude wrote them; other parts, such as images, follow the turn.
+                content_blocks = _arrange_assistant_blocks(message, _text_parts(existing_content), thinking_blocks, [])
+                if isinstance(existing_content, list):
+                    content_blocks.extend(block for block in existing_content if not _is_text_part(block))
                 message = {
                     "role": "assistant",
                     "content": content_blocks,
@@ -354,11 +460,15 @@ def _convert_messages_for_anthropic(
 
 @dataclass
 class _StreamBlockState:
-    """A content block that is open in an Anthropic stream."""
+    """A content block of an Anthropic stream."""
 
     type: str
     provider_block: dict[str, Any] | None = None
     partial_json: list[str] = field(default_factory=list)
+    thinking_block: dict[str, Any] | None = None
+    # The block's entry in ``block_order``, or None if it is not sent back.
+    order_entry: dict[str, Any] | None = None
+    text: str = ""
 
 
 def _create_openai_chunk_from_anthropic_chunk(
@@ -391,8 +501,16 @@ def _create_openai_chunk_from_anthropic_chunk(
         )
         if finish_reason == "content_filter":
             delta = {"refusal": _ANTHROPIC_CONTENT_FILTER_REFUSAL}
+        anthropic_extra: dict[str, Any] = {}
         if stop_details := _refusal_stop_details(chunk.delta):
-            delta["extra_content"] = {"anthropic": {"stop_details": stop_details}}
+            anthropic_extra["stop_details"] = stop_details
+        states = [state for _, state in sorted((open_blocks or {}).items())]
+        order = [state.order_entry for state in states if state.order_entry]
+        if stop_reason is not None and (block_order := _block_order_if_needed(order)):
+            anthropic_extra["block_order"] = block_order
+            anthropic_extra["text_sha256"] = _text_digest("".join(state.text for state in states))
+        if anthropic_extra:
+            delta["extra_content"] = {"anthropic": anthropic_extra}
 
     elif isinstance(chunk, MessageStopEvent):
         # The SDK stream helper attaches its accumulated snapshot, which keeps the inference_geo
@@ -446,6 +564,7 @@ def _convert_content_block_event(
         if chunk.content_block.type == "text":
             payload = {"content": ""}
         elif chunk.content_block.type == "tool_use":
+            state.order_entry = {"type": "tool_use", "id": chunk.content_block.id}
             payload = {
                 "tool_calls": [
                     {
@@ -457,7 +576,11 @@ def _convert_content_block_event(
                 ]
             }
         elif chunk.content_block.type == "thinking":
+            state.thinking_block = {"type": "thinking", "thinking": "", "signature": ""}
             payload = {"reasoning": {"content": ""}}
+        elif chunk.content_block.type == "redacted_thinking":
+            state.thinking_block = chunk.content_block.model_dump(mode="json", exclude_none=True)
+            state.order_entry = {"type": "thinking"}
         elif chunk.content_block.type not in _CHAT_COMPLETION_BLOCK_TYPES:
             state.provider_block = chunk.content_block.model_dump(mode="json", exclude_none=True)
 
@@ -467,6 +590,10 @@ def _convert_content_block_event(
             if chunk.delta.type == "input_json_delta":
                 open_block.partial_json.append(chunk.delta.partial_json)
         elif chunk.delta.type == "text_delta":
+            if open_block is not None and chunk.delta.text:
+                open_block.order_entry = open_block.order_entry or {"type": "text", "length": 0}
+                open_block.order_entry["length"] += len(chunk.delta.text)
+                open_block.text += chunk.delta.text
             payload = {"content": chunk.delta.text}
         elif chunk.delta.type == "input_json_delta":
             # Without its start event the block may be a server tool's input, which is not a client tool call.
@@ -480,17 +607,29 @@ def _convert_content_block_event(
                     ]
                 }
         elif chunk.delta.type == "thinking_delta":
+            if open_block is not None and open_block.thinking_block is not None:
+                open_block.thinking_block["thinking"] += chunk.delta.thinking
             payload = {"reasoning": {"content": chunk.delta.thinking}}
         elif chunk.delta.type == "signature_delta":
             # The encrypted signature of the thinking block. Must be preserved unmodified
             # and passed back to Anthropic on subsequent turns (e.g. alongside tool results)
             # to maintain reasoning continuity. See https://docs.claude.com/en/docs/build-with-claude/extended-thinking
+            if open_block is not None and open_block.thinking_block is not None:
+                open_block.thinking_block["signature"] = chunk.delta.signature
+                open_block.order_entry = {"type": "thinking"} if chunk.delta.signature else None
             payload = {"extra_content": {"anthropic": {"signature": chunk.delta.signature}}}
 
     elif isinstance(chunk, ContentBlockStopEvent):
-        closed_block = open_blocks.pop(chunk.index, None)
+        closed_block = open_blocks.get(chunk.index)
+        # A block that is sent back stays here when it closes, because the end of the turn reads the order from it.
+        if closed_block is not None and closed_block.order_entry is None:
+            del open_blocks[chunk.index]
         if closed_block is not None and closed_block.provider_block is not None:
             payload = {"extra_content": {"anthropic": {"content_blocks": [_close_provider_block(closed_block)]}}}
+        elif closed_block is not None and closed_block.thinking_block is not None:
+            # A thinking block without a signature cannot be replayed, as in the non-streaming conversion.
+            if closed_block.type == "redacted_thinking" or closed_block.thinking_block["signature"]:
+                payload = {"extra_content": {"anthropic": {"thinking_blocks": [closed_block.thinking_block]}}}
 
     return payload
 
@@ -554,11 +693,16 @@ def _convert_response(response: Message) -> ChatCompletion:
     tool_calls: list[ChatCompletionMessageFunctionToolCall | ChatCompletionMessageToolCall] = []
     reasoning_content: str | None = None
     thinking_signature: str | None = None
+    thinking_blocks: list[dict[str, Any]] = []
     provider_content_blocks: list[dict[str, Any]] = []
+    order: list[dict[str, Any]] = []
     for content_block in response.content:
         if content_block.type == "text":
             content_parts.append(content_block.text)
+            if content_block.text:
+                order.append({"type": "text", "length": len(content_block.text)})
         elif content_block.type == "tool_use":
+            order.append({"type": "tool_use", "id": content_block.id})
             tool_calls.append(
                 ChatCompletionMessageFunctionToolCall(
                     id=content_block.id,
@@ -579,10 +723,13 @@ def _convert_response(response: Message) -> ChatCompletion:
             # continuity. See https://docs.claude.com/en/docs/build-with-claude/extended-thinking
             if content_block.signature:
                 thinking_signature = content_block.signature
+                thinking_blocks.append(content_block.model_dump(mode="json", exclude_none=True))
+                order.append({"type": "thinking"})
         elif content_block.type == "redacted_thinking":
             # Anthropic encrypts thinking that its safety systems flag, so the block carries
-            # no readable text to surface. The rest of the turn is a normal response.
-            logger.debug("Skipping redacted_thinking block with no readable content.")
+            # no readable text to surface. It is still replayed with the turn.
+            thinking_blocks.append(content_block.model_dump(mode="json", exclude_none=True))
+            order.append({"type": "thinking"})
         else:
             # Server-side tool invocations and results have no Chat Completions equivalent.
             # Keep their raw forms so callers do not mistake provider-executed tools for their own.
@@ -593,6 +740,11 @@ def _convert_response(response: Message) -> ChatCompletion:
         anthropic_extra_content["content_blocks"] = provider_content_blocks
     if thinking_signature:
         anthropic_extra_content["signature"] = thinking_signature
+    if thinking_blocks:
+        anthropic_extra_content["thinking_blocks"] = thinking_blocks
+    if block_order := _block_order_if_needed(order):
+        anthropic_extra_content["block_order"] = block_order
+        anthropic_extra_content["text_sha256"] = _text_digest("".join(content_parts))
     if stop_details := _refusal_stop_details(response):
         anthropic_extra_content["stop_details"] = stop_details
 
