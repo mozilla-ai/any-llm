@@ -289,6 +289,32 @@ def test_patch_messages_rebuilds_thinking_chunk_for_replay(reasoning: Any) -> No
     ]
 
 
+def test_patch_messages_replays_thinking_from_messages_bridge() -> None:
+    """A `thinking` block replayed through the Messages API arrives as `reasoning_content`."""
+    from any_llm.utils.messages_compat import _convert_message_to_openai
+
+    (assistant,) = _convert_message_to_openai(
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "thought hard", "signature": "sig"},
+                {"type": "tool_use", "id": "call_1", "name": "read", "input": {"path": "a.txt"}},
+            ],
+        }
+    )
+    out = _patch_messages([{"role": "user", "content": "u1"}, assistant])
+    assert out[1]["content"] == [{"type": "thinking", "thinking": [{"type": "text", "text": "thought hard"}]}]
+    assert out[1]["tool_calls"] == assistant["tool_calls"]
+
+
+def test_patch_messages_prefers_reasoning_over_reasoning_content() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "assistant", "content": "a1", "reasoning": "from reasoning", "reasoning_content": "other"},
+    ]
+    out = _patch_messages(messages)
+    assert out[0]["content"][0] == {"type": "thinking", "thinking": [{"type": "text", "text": "from reasoning"}]}
+
+
 def test_patch_messages_replays_thinking_signature_from_extra_content() -> None:
     """A signature captured off the response has to be replayed with the thinking block."""
     messages: list[dict[str, Any]] = [

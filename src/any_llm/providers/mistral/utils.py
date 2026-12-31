@@ -452,13 +452,17 @@ def _extract_reasoning_text(message: dict[str, Any]) -> str:
     """Extract the plain-text reasoning content from a message, regardless of its shape.
 
     ``reasoning`` may be a plain string (the OpenAI-wire-compatible serialized form) or a
-    ``{"content": str}`` dict, depending on how the caller constructed the message.
+    ``{"content": str}`` dict, depending on how the caller constructed the message. Without it,
+    ``reasoning_content`` is used: the Messages bridge stores a replayed ``thinking`` block there.
     """
     reasoning = message.get("reasoning")
     if isinstance(reasoning, str):
         return reasoning
     if isinstance(reasoning, dict) and isinstance(content := reasoning.get("content"), str):
         return content
+    reasoning_content = message.get("reasoning_content")
+    if isinstance(reasoning_content, str):
+        return reasoning_content
     return ""
 
 
