@@ -32,6 +32,7 @@ from any_llm.types.completion import (
     CompletionParams,
     CreateEmbeddingResponse,
     ReasoningEffort,
+    attach_raw_response,
 )
 from any_llm.types.decide import DecideResponse, JSONContent, Question
 from any_llm.types.image import ImageEditParams, ImageGenerationParams, ImagesResponse
@@ -230,18 +231,21 @@ class BaseOpenAIProvider(AnyLLM):
     @override
     def _convert_completion_response(response: Any) -> ChatCompletion:
         """Convert OpenAI response to OpenAI format (passthrough)."""
-        if isinstance(response, OpenAIChatCompletion):
-            return _convert_chat_completion(response)
-            # If it's already our ChatCompletion type, return it
+        # Our model subclasses the OpenAI one, so this check comes first. Rebuilding it
+        # would drop the private provider object.
         if isinstance(response, ChatCompletion):
             return response
-        # Otherwise, validate it as our type
+        if isinstance(response, OpenAIChatCompletion):
+            return _convert_chat_completion(response)
         return ChatCompletion.model_validate(response)
 
     @staticmethod
     @override
     def _convert_completion_chunk_response(response: Any, **kwargs: Any) -> ChatCompletionChunk:
         """Convert OpenAI chunk response to OpenAI format (passthrough)."""
+        # Our chunk subclasses the OpenAI one, so this check comes first.
+        if isinstance(response, ChatCompletionChunk):
+            return response
         if isinstance(response, OpenAIChatCompletionChunk):
             if not isinstance(response.created, int):
                 logger.warning(
@@ -253,11 +257,9 @@ class BaseOpenAIProvider(AnyLLM):
             # Some APIs (i.e. Perplexity) return `chat.completion` without the chunk
             # We can hardcode it as openai expects a literal
             normalized_chunk["object"] = "chat.completion.chunk"
-            return ChatCompletionChunk.model_validate(normalized_chunk)
-        # If it's already our ChatCompletionChunk type, return it
-        if isinstance(response, ChatCompletionChunk):
-            return response
-        # Otherwise, validate it as our type
+            chunk = ChatCompletionChunk.model_validate(normalized_chunk)
+            attach_raw_response(chunk, response)
+            return chunk
         return ChatCompletionChunk.model_validate(response)
 
     @staticmethod
