@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -116,3 +117,23 @@ def test_prompt_caching_guide_is_in_navigation() -> None:
 
 def test_tinfoil_guide_is_in_navigation() -> None:
     assert "* [Private Inference with Tinfoil](tinfoil.md)" in convert_to_gitbook.build_summary()
+
+
+def test_rerank_guide_is_in_navigation() -> None:
+    """Check that build_summary includes the Rerank guide."""
+    assert "* [Rerank](rerank.md)" in convert_to_gitbook.build_summary()
+
+
+def test_top_level_docs_are_in_navigation() -> None:
+    """Check that every published top-level guide in docs/ appears in build_summary."""
+    docs_dir = Path(__file__).resolve().parents[2] / "docs"
+    summary = convert_to_gitbook.build_summary()
+    published_guides = [
+        path.name
+        for path in sorted(docs_dir.glob("*.md"))
+        if not any(fnmatch(path.name, pattern) for pattern in convert_to_gitbook.SITE_IGNORE_PATTERNS)
+    ]
+
+    assert published_guides
+    for guide_name in published_guides:
+        assert f"({guide_name})" in summary
