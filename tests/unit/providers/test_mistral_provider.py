@@ -307,6 +307,13 @@ def test_patch_messages_replays_thinking_from_messages_bridge() -> None:
     assert out[1]["tool_calls"] == assistant["tool_calls"]
 
 
+@pytest.mark.parametrize("content", [[], [{"type": "text", "text": ""}]], ids=["empty-list", "empty-text-part"])
+def test_patch_messages_rebuilds_thinking_chunk_when_content_is_an_empty_list(content: list[Any]) -> None:
+    messages: list[dict[str, Any]] = [{"role": "assistant", "content": content, "reasoning_content": "thought hard"}]
+    out = _patch_messages(messages)
+    assert out[0]["content"] == [{"type": "thinking", "thinking": [{"type": "text", "text": "thought hard"}]}]
+
+
 def test_patch_messages_prefers_reasoning_over_reasoning_content() -> None:
     messages: list[dict[str, Any]] = [
         {"role": "assistant", "content": "a1", "reasoning": "from reasoning", "reasoning_content": "other"},

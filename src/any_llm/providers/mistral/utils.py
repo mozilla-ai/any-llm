@@ -492,7 +492,9 @@ def _build_mistral_assistant_content(message: dict[str, Any]) -> list[dict[str, 
         return None
 
     content = message.get("content")
-    if content is not None and not isinstance(content, str):
+    if _is_empty_assistant_content(content):
+        content = None
+    elif not isinstance(content, str):
         # The caller already supplied provider-native content chunks; trust them as-is rather
         # than guessing how to merge a thinking block into them.
         return None
