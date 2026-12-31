@@ -60,6 +60,7 @@ def build_summary() -> str:
 * [Providers](providers.md)
 * [Files](files.md)
 * [Decide](decide.md)
+* [Rerank](rerank.md)
 * [Video Generation](video.md)
 * [TypeSafe](typesafe.md)
 * [Prompt Caching](caching.md)
