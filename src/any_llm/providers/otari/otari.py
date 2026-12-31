@@ -47,6 +47,7 @@ from any_llm.types.rerank import RerankResponse
 from any_llm.utils.structured_output import (
     build_responses_text_format,
     get_json_schema,
+    get_schema_name,
     is_structured_output_type,
     normalize_output_config,
     parse_json_content,
@@ -362,7 +363,7 @@ class OtariProvider(BaseOpenAIProvider):
         if is_structured_output_type(response_format):
             converted["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {"name": response_format.__name__, "schema": get_json_schema(response_format)},
+                "json_schema": {"name": get_schema_name(response_format.__name__), "schema": get_json_schema(response_format)},
             }
         return converted
 

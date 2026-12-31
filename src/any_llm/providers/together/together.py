@@ -11,7 +11,7 @@ from any_llm.exceptions import BatchNotCompleteError, ProviderError, Unsupported
 from any_llm.logging import logger
 from any_llm.types.batch import BatchResult, BatchResultError, BatchResultItem
 from any_llm.utils.embedding import apply_encoding_format, pop_encoding_format
-from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
+from any_llm.utils.structured_output import get_json_schema, get_schema_name, is_structured_output_type
 from any_llm.utils.token_limit import resolve_output_token_limit
 
 MISSING_PACKAGES_ERROR = None
@@ -154,7 +154,7 @@ class TogetherProvider(AnyLLM):
                 converted_params["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
-                        "name": params.response_format.__name__,
+                        "name": get_schema_name(params.response_format.__name__),
                         "schema": get_json_schema(params.response_format),
                     },
                 }

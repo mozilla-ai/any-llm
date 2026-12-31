@@ -16,7 +16,7 @@ from openai.types.chat.chat_completion_chunk import ChatCompletionChunk as OpenA
 
 from any_llm.providers.openai.base import BaseOpenAIProvider, OpenAIChunkStream
 from any_llm.utils.reasoning import strip_extra_content
-from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
+from any_llm.utils.structured_output import get_json_schema, get_schema_name, is_structured_output_type
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -88,7 +88,7 @@ def convert_mistral_params(params: CompletionParams, **kwargs: Any) -> dict[str,
         body["response_format"] = {
             "type": "json_schema",
             "json_schema": {
-                "name": params.response_format.__name__,
+                "name": get_schema_name(params.response_format.__name__),
                 "schema": get_json_schema(params.response_format),
             },
         }

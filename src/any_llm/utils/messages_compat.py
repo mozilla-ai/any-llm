@@ -30,7 +30,7 @@ from any_llm.types.messages import (
     ThinkingDelta,
     ToolUseBlock,
 )
-from any_llm.utils.structured_output import is_structured_output_type, normalize_output_config
+from any_llm.utils.structured_output import get_schema_name, is_structured_output_type, normalize_output_config
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -117,7 +117,7 @@ def _output_config_to_response_format(output_config: dict[str, Any]) -> dict[str
             'format object ({"type": "json_schema", "schema": {...}}).'
         )
         raise InvalidRequestError(msg)
-    name = schema.get("title", "structured_output")
+    name = get_schema_name(str(schema.get("title") or "structured_output"))
     return {"type": "json_schema", "json_schema": {"name": name, "schema": schema}}
 
 
