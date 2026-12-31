@@ -696,8 +696,8 @@ def _make_stream_chunk(
     return chunk
 
 
-async def _stream(chunks: list[Mock]) -> list[ChatCompletionChunk]:
-    async def chunk_iter() -> AsyncIterator[Mock]:
+async def _stream(chunks: list[Mock] | list[OllamaChatResponse]) -> list[ChatCompletionChunk]:
+    async def chunk_iter() -> AsyncIterator[Mock | OllamaChatResponse]:
         for chunk in chunks:
             yield chunk
 
@@ -718,6 +718,54 @@ async def _stream(chunks: list[Mock]) -> list[ChatCompletionChunk]:
 
 async def _stream_finish_reasons(chunks: list[Mock]) -> list[str | None]:
     return [choice.finish_reason for chunk in await _stream(chunks) for choice in chunk.choices]
+
+
+def _text_stream_chunk(content: str, *, thinking: str | None = None, done: bool = False) -> OllamaChatResponse:
+    return OllamaChatResponse(
+        model="qwen3:0.6b",
+        message=OllamaMessage(role="assistant", content=content, thinking=thinking),
+        done=done,
+        done_reason="stop" if done else None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_streaming_extracts_think_tags_from_content() -> None:
+    """Reasoning in <think> tags, split across chunks, is separated as it is without streaming."""
+    streamed = await _stream(
+        [_text_stream_chunk(piece) for piece in ["<th", "ink>The user wants", " a greeting.</th", "ink>", "Hello", "!"]]
+        + [_text_stream_chunk("", done=True)]
+    )
+
+    content = "".join(choice.delta.content or "" for chunk in streamed for choice in chunk.choices)
+    reasoning = "".join(
+        choice.delta.reasoning.content
+        for chunk in streamed
+        for choice in chunk.choices
+        if choice.delta.reasoning is not None
+    )
+    assert content == "Hello!"
+    assert reasoning == "The user wants a greeting."
+    assert streamed[-1].choices[0].finish_reason == "stop"
+
+
+@pytest.mark.asyncio
+async def test_streaming_keeps_tags_in_content_with_native_thinking() -> None:
+    """When Ollama fills its thinking field, a <think> tag in the content is part of the answer."""
+    streamed = await _stream(
+        [
+            _text_stream_chunk("", thinking="Explain the tag."),
+            _text_stream_chunk("Models emit "),
+            _text_stream_chunk("<think> before the answer."),
+            _text_stream_chunk("", done=True),
+        ]
+    )
+
+    assert [
+        (choice.delta.content or None, choice.delta.reasoning.content if choice.delta.reasoning else None)
+        for chunk in streamed
+        for choice in chunk.choices
+    ] == [(None, "Explain the tag."), ("Models emit ", None), ("<think> before the answer.", None), (None, None)]
 
 
 @pytest.mark.asyncio
