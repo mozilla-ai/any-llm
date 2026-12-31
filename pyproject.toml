@@ -79,7 +79,7 @@ groq = [
 ]
 
 bedrock = [
-  "boto3",
+  "boto3>=1.42.31",
 ]
 
 azure = [

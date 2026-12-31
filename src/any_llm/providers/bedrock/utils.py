@@ -12,6 +12,7 @@ from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
 from any_llm.logging import logger
 from any_llm.types.batch import Batch, BatchRequestCounts, BatchResult, BatchResultError, BatchResultItem
 from any_llm.types.completion import (
+    CacheCreationTokenDetails,
     ChatCompletion,
     ChatCompletionChunk,
     ChatCompletionMessage,
@@ -1140,26 +1141,46 @@ def _convert_assistant(message: dict[str, Any]) -> dict[str, Any] | None:
     return {"role": "assistant", "content": content} if content else None
 
 
+def _cache_writes_by_ttl(cache_details: list[dict[str, Any]] | None) -> CacheCreationTokenDetails | None:
+    if not cache_details:
+        return None
+    written = {"5m": 0, "1h": 0}
+    for entry in cache_details:
+        if entry["ttl"] not in written:
+            # No field to report it in, and a partial split would hide those writes.
+            return None
+        written[entry["ttl"]] += entry["inputTokens"]
+    return CacheCreationTokenDetails(ephemeral_5m_input_tokens=written["5m"], ephemeral_1h_input_tokens=written["1h"])
+
+
 def _extract_usage(usage_data: dict[str, Any]) -> CompletionUsage:
-    """Extract usage from a Bedrock response, including cached token details.
+    """Extract usage from a Bedrock response, including cache reads and writes.
 
     Bedrock's TokenUsage reports ``inputTokens`` *excluding* cached tokens;
     ``cacheReadInputTokens`` and ``cacheWriteInputTokens`` are additive.
     This applies to all models that support prompt caching on Bedrock
-    (Anthropic Claude and Amazon Nova families).
+    (Anthropic Claude and Amazon Nova families). ``cacheDetails`` splits the
+    writes by time-to-live, which decides their price.
 
     Reference: https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_TokenUsage.html
     """
     cache_read = usage_data.get("cacheReadInputTokens")
-    cache_write = usage_data.get("cacheWriteInputTokens", 0)
+    cache_write = usage_data.get("cacheWriteInputTokens")
     input_tokens = usage_data.get("inputTokens", 0)
-    prompt_tokens = input_tokens + (cache_read or 0) + cache_write
+    prompt_tokens = input_tokens + (cache_read or 0) + (cache_write or 0)
     output_tokens = usage_data.get("outputTokens", 0)
+    details = None
+    if cache_read is not None or cache_write is not None:
+        details = PromptTokensDetails(
+            cached_tokens=cache_read,
+            cache_write_tokens=cache_write,
+            cache_creation_token_details=_cache_writes_by_ttl(usage_data.get("cacheDetails")),
+        )
     return CompletionUsage(
         completion_tokens=output_tokens,
         prompt_tokens=prompt_tokens,
         total_tokens=prompt_tokens + output_tokens,
-        prompt_tokens_details=PromptTokensDetails(cached_tokens=cache_read) if cache_read is not None else None,
+        prompt_tokens_details=details,
     )
 
 
