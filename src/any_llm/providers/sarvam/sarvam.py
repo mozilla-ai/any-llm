@@ -10,7 +10,7 @@ from any_llm.exceptions import ProviderError
 from any_llm.utils.aio import aclose_quietly
 from any_llm.utils.reasoning import strip_extra_content
 from any_llm.utils.redirects import strip_headers_on_redirect
-from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
+from any_llm.utils.structured_output import get_json_schema, get_schema_name, is_structured_output_type
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -102,7 +102,7 @@ class SarvamProvider(AnyLLM):
                 converted["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
-                        "name": params.response_format.__name__,
+                        "name": get_schema_name(params.response_format.__name__),
                         "schema": get_json_schema(params.response_format),
                     },
                 }

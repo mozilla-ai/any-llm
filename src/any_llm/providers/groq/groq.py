@@ -14,6 +14,7 @@ from any_llm.utils.streaming import raise_on_incomplete_stream
 from any_llm.utils.structured_output import (
     build_responses_text_format,
     get_json_schema,
+    get_schema_name,
     is_structured_output_type,
 )
 
@@ -161,7 +162,7 @@ class GroqProvider(AnyLLM):
                 kwargs["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
-                        "name": params.response_format.__name__,
+                        "name": get_schema_name(params.response_format.__name__),
                         "schema": get_json_schema(params.response_format),
                     },
                 }

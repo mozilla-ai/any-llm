@@ -52,6 +52,8 @@ from any_llm.utils.reasoning import strip_extra_content
 from any_llm.utils.structured_output import (
     build_responses_text_format,
     get_json_schema,
+    get_schema_name,
+    get_strict_json_schema,
     is_structured_output_type,
 )
 
@@ -198,19 +200,27 @@ class BaseOpenAIProvider(AnyLLM):
 
         Structured-output types are converted to JSON schema dicts when streaming, or
         when using plain dataclasses, since the OpenAI SDK's ``.parse()`` helper only
-        supports non-streaming calls and Pydantic BaseModel types.
+        supports non-streaming calls and Pydantic BaseModel types. So are models whose class
+        name is not a valid schema name, such as the generic ``Page[int]``, because ``.parse()``
+        would send that name as is.
         """
         converted_params = params.model_dump(exclude_none=True, exclude={"model_id", "messages"})
-        if is_structured_output_type(params.response_format) and (
-            params.stream or not issubclass(params.response_format, BaseModel)
-        ):
-            converted_params["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": params.response_format.__name__,
-                    "schema": get_json_schema(params.response_format),
-                },
-            }
+        if is_structured_output_type(params.response_format):
+            name = get_schema_name(params.response_format.__name__)
+            if params.stream or not issubclass(params.response_format, BaseModel):
+                converted_params["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": name, "schema": get_json_schema(params.response_format)},
+                }
+            elif name != params.response_format.__name__:
+                converted_params["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": name,
+                        "strict": True,
+                        "schema": get_strict_json_schema(params.response_format),
+                    },
+                }
         converted_params.update(kwargs)
 
         if "max_tokens" in converted_params:
@@ -360,9 +370,11 @@ class BaseOpenAIProvider(AnyLLM):
 
         if is_structured_output_type(response_format):
             # Pydantic models use the native parse() helper (mirrors chat.completions.parse);
-            # dataclasses request schema-conformant JSON via text.format and are parsed by the base layer.
+            # dataclasses, and models whose class name parse() can't send as the schema name, request
+            # schema-conformant JSON via text.format and are parsed by the base layer.
             create_kwargs.pop("text", None)
-            if issubclass(response_format, BaseModel):
+            has_valid_name = get_schema_name(response_format.__name__) == response_format.__name__
+            if issubclass(response_format, BaseModel) and has_valid_name:
                 # openai>=3.42 overloads parse() on parse_as, which the spread kwargs could carry, so mypy infers Any.
                 parsed: ParsedResponse[Any] = await self.client.responses.parse(
                     text_format=response_format,

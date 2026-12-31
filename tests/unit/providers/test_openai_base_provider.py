@@ -7,7 +7,7 @@ import json
 import logging
 import pathlib
 from collections.abc import AsyncIterator
-from typing import Any, Literal
+from typing import Any, Generic, Literal, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -200,6 +200,13 @@ class _City(BaseModel):
     city_name: str
 
 
+_T = TypeVar("_T")
+
+
+class _Page(BaseModel, Generic[_T]):
+    value: _T
+
+
 @dataclasses.dataclass
 class _CityDataclass:
     city_name: str
@@ -342,6 +349,24 @@ async def test_aresponses_dataclass_uses_create_and_is_parsed(mock_openai_class:
     assert isinstance(result, ParsedResponse)
     assert isinstance(result.output_parsed, _CityDataclass)
     assert result.output_parsed.city_name == "Paris"
+
+
+@pytest.mark.asyncio
+@patch("any_llm.providers.openai.base.AsyncOpenAI")
+async def test_aresponses_generic_model_uses_create_with_valid_name(mock_openai_class: MagicMock) -> None:
+    """``.parse()`` would send ``_Page[int]``, which OpenAI rejects as a schema name."""
+    mock_client = AsyncMock()
+    mock_client.responses.create = AsyncMock(return_value=_make_openai_response('{"value": 1}'))
+    mock_client.responses.parse = AsyncMock()
+    mock_openai_class.return_value = mock_client
+
+    provider = _ResponsesProvider(api_key="key")
+    result = await provider.aresponses(model="gpt-4o", input_data="Hello", response_format=_Page[int])
+
+    mock_client.responses.parse.assert_not_called()
+    assert mock_client.responses.create.call_args.kwargs["text"]["format"]["name"] == "_Page_int"
+    assert isinstance(result, ParsedResponse)
+    assert result.output_parsed == _Page[int](value=1)
 
 
 @pytest.mark.asyncio
@@ -872,6 +897,23 @@ async def test_acompletion_with_dataclass_uses_create_not_parse() -> None:
 
         mock_client.chat.completions.create.assert_called_once()
         mock_client.chat.completions.parse.assert_not_called()
+
+
+def test_base_provider_gives_generic_model_a_valid_schema_name() -> None:
+    """A generic model's class name is not a valid schema name, so it can't go through ``.parse()``."""
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "hi"}]
+    params = CompletionParams(model_id="model", messages=messages, response_format=_Page[int])
+    json_schema = BaseOpenAIProvider._convert_completion_params(params)["response_format"]["json_schema"]
+    assert json_schema["name"] == "_Page_int"
+    assert json_schema["strict"] is True
+    assert json_schema["schema"]["additionalProperties"] is False
+
+    params = CompletionParams(model_id="model", messages=messages, response_format=_Page[int], stream=True)
+    json_schema = BaseOpenAIProvider._convert_completion_params(params)["response_format"]["json_schema"]
+    assert json_schema["name"] == "_Page_int"
+
+    params = CompletionParams(model_id="model", messages=messages, response_format=_Page)
+    assert BaseOpenAIProvider._convert_completion_params(params)["response_format"] is _Page
 
 
 class _TrackedStream(httpx.AsyncByteStream):

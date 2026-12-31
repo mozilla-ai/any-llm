@@ -1,6 +1,6 @@
 import dataclasses
 import json
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 import pytest
 from openai.types.responses import ResponseOutputMessage, ResponseOutputText
@@ -11,6 +11,7 @@ from any_llm.utils.structured_output import (
     build_parsed_message,
     build_responses_text_format,
     get_json_schema,
+    get_schema_name,
     is_structured_output_type,
     parse_json_content,
     parse_responses_output,
@@ -40,6 +41,13 @@ def _make_response(text: str) -> Response:
 class PydanticModel(BaseModel):
     name: str
     age: int
+
+
+T = TypeVar("T")
+
+
+class GenericModel(BaseModel, Generic[T]):
+    value: T
 
 
 @dataclasses.dataclass
@@ -130,6 +138,27 @@ def test_build_responses_text_format_dataclass() -> None:
     text_config = build_responses_text_format(DataclassModel)
     assert text_config["format"]["name"] == "DataclassModel"
     assert "age" in text_config["format"]["schema"]["properties"]
+
+
+def test_build_responses_text_format_generic_model_has_valid_name() -> None:
+    assert build_responses_text_format(GenericModel[int])["format"]["name"] == "GenericModel_int"
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("PydanticModel", "PydanticModel"),
+        ("_my-schema_2", "_my-schema_2"),
+        ("Page[int]", "Page_int"),
+        ("Pair[str, list[int]]", "Pair_str_list_int"),
+        ("Weather report", "Weather_report"),
+        ("天气", "structured_output"),
+        ("", "structured_output"),
+        ("a" * 65, "a" * 64),
+    ],
+)
+def test_get_schema_name(name: str, expected: str) -> None:
+    assert get_schema_name(name) == expected
 
 
 def test_build_responses_text_format_is_strict() -> None:

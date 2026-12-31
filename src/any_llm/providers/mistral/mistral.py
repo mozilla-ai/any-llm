@@ -12,7 +12,7 @@ from typing_extensions import override
 from any_llm.any_llm import AnyLLM
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.utils.streaming import raise_on_incomplete_stream
-from any_llm.utils.structured_output import get_json_schema, is_structured_output_type
+from any_llm.utils.structured_output import get_json_schema, get_schema_name, is_structured_output_type
 from any_llm.utils.token_limit import resolve_output_token_limit
 
 MISSING_PACKAGES_ERROR = None
@@ -147,7 +147,7 @@ class MistralProvider(AnyLLM):
                     {
                         "type": "json_schema",
                         "json_schema": {
-                            "name": params.response_format.__name__,
+                            "name": get_schema_name(params.response_format.__name__),
                             "schema": get_json_schema(params.response_format),
                         },
                     }

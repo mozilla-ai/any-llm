@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from pydantic import BaseModel, TypeAdapter
@@ -58,6 +59,18 @@ def is_structured_output_type(response_format: Any) -> TypeGuard[type]:
     if dataclasses.is_dataclass(response_format):
         return True
     return False
+
+
+def get_schema_name(name: str) -> str:
+    """Return a class name or schema title as a valid OpenAI ``json_schema`` name.
+
+    OpenAI accepts only letters, digits, underscores and dashes, and at most 64 characters. A
+    generic model's class name (``Page[int]``) or a schema title (``Weather report``) can hold
+    more than that, and the whole request is rejected over it. Valid names are returned as is.
+    """
+    if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
+        return name
+    return re.sub(r"[^a-zA-Z0-9_-]+", "_", name)[:64].rstrip("_") or "structured_output"
 
 
 def get_json_schema(response_format: type) -> dict[str, Any]:
@@ -132,7 +145,7 @@ def build_responses_text_format(response_format: type) -> dict[str, Any]:
         "format": {
             "type": "json_schema",
             "strict": True,
-            "name": response_format.__name__,
+            "name": get_schema_name(response_format.__name__),
             "schema": get_strict_json_schema(response_format),
         }
     }
