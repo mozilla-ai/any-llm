@@ -5,7 +5,7 @@ that need to extract reasoning content from XML tags (e.g., <think>, <thinking>)
 rather than using native reasoning fields.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from openai._streaming import AsyncStream
 from openai.types.chat.chat_completion import ChatCompletion as OpenAIChatCompletion
@@ -70,6 +70,7 @@ def clear_chunk_stream_metadata(chunk: ChatCompletionChunk) -> ChatCompletionChu
 
 def wrap_chunks_with_xml_reasoning(
     chunks: AsyncIterator[ChatCompletionChunk],
+    get_content: Callable[[ChatCompletionChunk], str | None] = get_chunk_content,
 ) -> AsyncIterator[ChatCompletionChunk]:
     """Wrap a chunk iterator to extract reasoning from XML tags.
 
@@ -78,21 +79,26 @@ def wrap_chunks_with_xml_reasoning(
 
     Args:
         chunks: Async iterator of ChatCompletionChunk objects
+        get_content: Returns the content to parse; a chunk it returns None for passes through unchanged
 
     Returns:
         Async iterator with XML reasoning tags extracted and converted to Reasoning objects
     """
-    return _XMLReasoningStream(chunks)
+    return _XMLReasoningStream(chunks, get_content)
 
 
 class _XMLReasoningStream(AsyncIterator[ChatCompletionChunk]):
     """Own both iterators so closing before the reasoning generator starts releases its source."""
 
-    def __init__(self, chunks: AsyncIterator[ChatCompletionChunk]) -> None:
+    def __init__(
+        self,
+        chunks: AsyncIterator[ChatCompletionChunk],
+        get_content: Callable[[ChatCompletionChunk], str | None],
+    ) -> None:
         self._chunks = chunks
         self._iterator = process_streaming_reasoning_chunks(
             chunks,
-            get_content=get_chunk_content,
+            get_content=get_content,
             set_content=set_chunk_content,
             set_reasoning=set_chunk_reasoning,
             is_terminal=is_terminal_chunk,

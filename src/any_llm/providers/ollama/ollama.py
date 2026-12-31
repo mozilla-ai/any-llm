@@ -17,6 +17,8 @@ MISSING_PACKAGES_ERROR = None
 try:
     from ollama import AsyncClient
 
+    from any_llm.providers.openai.xml_reasoning import wrap_chunks_with_xml_reasoning
+
     from .utils import (
         _convert_models_list,
         _convert_tool_calls,
@@ -47,6 +49,20 @@ REASONING_EFFORT_TO_OLLAMA_THINK: dict[str, str] = {
     "xhigh": "high",
     "max": "high",
 }
+
+
+def _extract_tagged_reasoning(chunks: AsyncIterator[ChatCompletionChunk]) -> AsyncIterator[ChatCompletionChunk]:
+    """Split <think> tags out of streamed content, unless Ollama fills its own thinking field."""
+    has_native_thinking = False
+
+    def get_content(chunk: ChatCompletionChunk) -> str | None:
+        nonlocal has_native_thinking
+        delta = chunk.choices[0].delta
+        has_native_thinking = has_native_thinking or delta.reasoning is not None
+        # With native thinking, a tag in the content is part of the answer.
+        return None if has_native_thinking else delta.content
+
+    return wrap_chunks_with_xml_reasoning(chunks, get_content)
 
 
 class OllamaProvider(AnyLLM):
@@ -372,8 +388,10 @@ class OllamaProvider(AnyLLM):
         completion_kwargs = self._convert_completion_params(params, **kwargs)
 
         if params.stream:
-            return self._stream_completion_async(
-                params.model_id, cleaned_messages, output_format=output_format, **completion_kwargs
+            return _extract_tagged_reasoning(
+                self._stream_completion_async(
+                    params.model_id, cleaned_messages, output_format=output_format, **completion_kwargs
+                )
             )
 
         response: OllamaChatResponse = await self.client.chat(
