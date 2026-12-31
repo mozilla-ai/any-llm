@@ -40,12 +40,14 @@ from any_llm.providers.bedrock.utils import (
     _cut_stream_at_stop_sequence,
 )
 from any_llm.types.completion import (
+    CacheCreationTokenDetails,
     ChatCompletion,
     ChatCompletionChunk,
     ChatCompletionMessageFunctionToolCall,
     CompletionParams,
     ReasoningEffort,
 )
+from any_llm.utils.messages_compat import chat_completion_to_message_response
 
 
 @contextmanager
@@ -1424,6 +1426,7 @@ def test_convert_response_extracts_cached_tokens() -> None:
     assert result.usage.total_tokens == 250  # 200 + 50
     assert result.usage.prompt_tokens_details is not None
     assert result.usage.prompt_tokens_details.cached_tokens == 80
+    assert result.usage.prompt_tokens_details.cache_write_tokens == 20
 
 
 def test_convert_response_without_cached_tokens() -> None:
@@ -1597,6 +1600,7 @@ def test_streaming_metadata_chunk_extracts_cached_tokens() -> None:
     assert result.usage.total_tokens == 250
     assert result.usage.prompt_tokens_details is not None
     assert result.usage.prompt_tokens_details.cached_tokens == 80
+    assert result.usage.prompt_tokens_details.cache_write_tokens == 20
 
 
 def test_streaming_metadata_chunk_without_cached_tokens() -> None:
@@ -4059,3 +4063,108 @@ def test_usage_preserves_reported_cached_tokens(
         else:
             assert usage.prompt_tokens_details is not None
             assert usage.prompt_tokens_details.cached_tokens == expected_cached
+
+
+@pytest.mark.parametrize(
+    ("cache_usage", "expected_write", "expected_split"),
+    [
+        ({"cacheWriteInputTokens": 900}, 900, None),
+        ({"cacheWriteInputTokens": 0}, 0, None),
+        ({"cacheWriteInputTokens": 900, "cacheDetails": []}, 900, None),
+        ({"cacheWriteInputTokens": 900, "cacheDetails": [{"ttl": "5m", "inputTokens": 900}]}, 900, (900, 0)),
+        ({"cacheWriteInputTokens": 900, "cacheDetails": [{"ttl": "1h", "inputTokens": 900}]}, 900, (0, 900)),
+        (
+            {
+                "cacheWriteInputTokens": 900,
+                "cacheDetails": [
+                    {"ttl": "1h", "inputTokens": 500},
+                    {"ttl": "5m", "inputTokens": 300},
+                    {"ttl": "5m", "inputTokens": 100},
+                ],
+            },
+            900,
+            (400, 500),
+        ),
+    ],
+)
+def test_usage_reports_cache_writes_and_their_ttl(
+    cache_usage: dict[str, Any], expected_write: int, expected_split: tuple[int, int] | None
+) -> None:
+    usage_data = {"inputTokens": 20, "outputTokens": 5, "totalTokens": 25 + expected_write, **cache_usage}
+    expected = (
+        None
+        if expected_split is None
+        else CacheCreationTokenDetails(
+            ephemeral_5m_input_tokens=expected_split[0], ephemeral_1h_input_tokens=expected_split[1]
+        )
+    )
+
+    response = _convert_response({"output": {"message": {"content": [{"text": "Hi"}]}}, "usage": usage_data})
+    chunk = _create_openai_chunk_from_aws_chunk({"metadata": {"usage": usage_data}}, "test-model", {})
+
+    assert chunk is not None
+    for usage in (response.usage, chunk.usage):
+        assert usage is not None
+        assert usage.prompt_tokens == 20 + expected_write
+        assert usage.total_tokens == 25 + expected_write
+        assert usage.prompt_tokens_details is not None
+        assert usage.prompt_tokens_details.cached_tokens is None
+        assert usage.prompt_tokens_details.cache_write_tokens == expected_write
+        assert usage.prompt_tokens_details.cache_creation_token_details == expected
+
+
+def test_a_ttl_without_a_field_leaves_the_split_unreported() -> None:
+    """A partial split would read as if the other writes had been free."""
+    response = _convert_response(
+        {
+            "output": {"message": {"content": [{"text": "Hi"}]}},
+            "usage": {
+                "inputTokens": 20,
+                "outputTokens": 5,
+                "cacheWriteInputTokens": 900,
+                "cacheDetails": [{"ttl": "5m", "inputTokens": 400}, {"ttl": "24h", "inputTokens": 500}],
+            },
+        }
+    )
+
+    assert response.usage is not None
+    assert response.usage.prompt_tokens_details is not None
+    assert response.usage.prompt_tokens_details.cache_write_tokens == 900
+    assert response.usage.prompt_tokens_details.cache_creation_token_details is None
+
+
+def test_a_cache_write_is_not_plain_input_on_the_messages_bridge() -> None:
+    completion = _convert_response(
+        {
+            "output": {"message": {"content": [{"text": "Hi"}]}},
+            "stopReason": "end_turn",
+            "usage": {
+                "inputTokens": 20,
+                "outputTokens": 5,
+                "totalTokens": 1025,
+                "cacheReadInputTokens": 100,
+                "cacheWriteInputTokens": 900,
+                "cacheDetails": [{"ttl": "1h", "inputTokens": 900}],
+            },
+        }
+    )
+
+    usage = chat_completion_to_message_response(completion).usage
+
+    assert usage.input_tokens == 20
+    assert usage.cache_read_input_tokens == 100
+    assert usage.cache_creation_input_tokens == 900
+    assert usage.cache_creation is not None
+    assert usage.cache_creation.ephemeral_5m_input_tokens == 0
+    assert usage.cache_creation.ephemeral_1h_input_tokens == 900
+
+
+def test_the_cache_usage_fields_match_the_aws_service_model() -> None:
+    model = botocore.session.get_session().get_service_model("bedrock-runtime")  # type: ignore[no-untyped-call]
+
+    usage = model.shape_for("TokenUsage").members
+
+    assert {"cacheReadInputTokens", "cacheWriteInputTokens", "cacheDetails"} <= set(usage)
+    entry = usage["cacheDetails"].member.members
+    assert set(entry) == {"ttl", "inputTokens"}
+    assert set(entry["ttl"].enum) == {"5m", "1h"}
