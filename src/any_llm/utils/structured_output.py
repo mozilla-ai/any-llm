@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from typing import TYPE_CHECKING, Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from pydantic import BaseModel, TypeAdapter
 
@@ -219,21 +219,24 @@ def build_parsed_message(message: AnthropicMessage, output_format: type | dict[s
     text_block_cls = parsed_text_block[type_param]
     message_cls = parsed_message[type_param]
 
-    # A refused turn's text is the refusal or a partial answer, never the requested JSON, so it is
-    # left unparsed, as the completion and Responses paths leave refusals unparsed.
-    refused = message.stop_reason == "refusal"
+    # A refused turn's text is the refusal or a partial answer, and a schema_enforcement_failed one
+    # does not match the schema. Neither is the requested JSON, so both are left unparsed.
+    unusable = message.stop_reason in ("refusal", "schema_enforcement_failed")
     content: list[Any] = []
     for block in message.content:
         if isinstance(block, BetaTextBlock):
             block = TextBlock.model_validate(block.model_dump())
         if isinstance(block, TextBlock):
-            parsed = _parse(block.text) if block.text and not refused else None
+            parsed = _parse(block.text) if block.text and not unusable else None
             content.append(
                 text_block_cls(type="text", text=block.text, citations=block.citations, parsed_output=parsed)
             )
         else:
             content.append(block)
 
-    data = message.model_dump(exclude={"content"})
+    # stop_reason is assigned after construction: the SDK's Literal rejects reasons newer than the
+    # installed release, which the response must still carry through.
+    data = message.model_dump(exclude={"content", "stop_reason"})
     result: ParsedMessage[Any] = message_cls(**data, content=content)
+    result.stop_reason = cast("Any", message.stop_reason)
     return result

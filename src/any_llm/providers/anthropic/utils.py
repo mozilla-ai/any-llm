@@ -19,7 +19,7 @@ from anthropic.types import (
 from anthropic.types.model_info import ModelInfo as AnthropicModelInfo
 from pydantic import BaseModel
 
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import ProviderError, UnsupportedParameterError
 from any_llm.logging import logger
 from any_llm.types.completion import (
     CacheCreationTokenDetails,
@@ -57,6 +57,14 @@ ANTHROPIC_STOP_REASON_TO_FINISH_REASON: dict[str, Literal["stop", "length", "too
     "model_context_window_exceeded": "length",
     "tool_use": "tool_calls",
     "refusal": "content_filter",
+}
+# Stop reasons that mean the reply must be discarded, so Chat Completions raises instead of
+# picking a finish_reason. Matched as strings: anthropic releases before 2.24.0 do not type them.
+ANTHROPIC_STOP_REASON_ERRORS = {
+    "schema_enforcement_failed": (
+        "The model's output didn't match the schema of the output format or strict tool. "
+        "Discard the response, and don't run its tool calls."
+    ),
 }
 REASONING_EFFORT_TO_ANTHROPIC_EFFORT = {
     "minimal": "low",
@@ -487,6 +495,7 @@ def _create_openai_chunk_from_anthropic_chunk(
 
     if isinstance(chunk, MessageDeltaEvent):
         stop_reason = chunk.delta.stop_reason
+        _raise_for_failed_stop_reason(stop_reason)
         finish_reason = (
             ANTHROPIC_STOP_REASON_TO_FINISH_REASON.get(stop_reason, "stop") if stop_reason is not None else None
         )
@@ -664,8 +673,19 @@ def _convert_usage(usage: Usage) -> CompletionUsage:
     )
 
 
+def _raise_for_failed_stop_reason(stop_reason: str | None) -> None:
+    if stop_reason is not None and (message := ANTHROPIC_STOP_REASON_ERRORS.get(stop_reason)):
+        raise ProviderError(message, code=stop_reason)
+
+
 def _convert_response(response: Message) -> ChatCompletion:
-    """Convert Anthropic Message to OpenAI ChatCompletion format."""
+    """Convert Anthropic Message to OpenAI ChatCompletion format.
+
+    Raises:
+        ProviderError: If the stop reason says the reply must be discarded.
+
+    """
+    _raise_for_failed_stop_reason(response.stop_reason)
     finish_reason_raw = response.stop_reason or "end_turn"
     finish_reason = ANTHROPIC_STOP_REASON_TO_FINISH_REASON.get(finish_reason_raw, "stop")
 

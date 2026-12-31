@@ -55,9 +55,17 @@ def test_normalize_reasoning_preserves_empty_and_whitespace_semantics(
         assert message["reasoning"] == {"content": expected_reasoning}
 
 
-def test_normalize_reasoning_preserves_provider_field_precedence() -> None:
+@pytest.mark.parametrize(
+    ("content", "expected_reasoning"),
+    [
+        ("<think>first</think><thinking>second</thinking>answer", "preferred field\nfirst\nsecond"),
+        ("<think></think>answer", "preferred field"),
+        ("<think></think>answer<think>partial", "preferred field\npartial"),
+    ],
+)
+def test_normalize_reasoning_preserves_provider_field_precedence(content: str, expected_reasoning: str) -> None:
     message: dict[str, Any] = {
-        "content": "<think>first</think><thinking>second</thinking>answer",
+        "content": content,
         "reasoning_content": "preferred field",
         "thinking": "other field",
         "reasoning": "fallback field",
@@ -65,7 +73,7 @@ def test_normalize_reasoning_preserves_provider_field_precedence() -> None:
 
     normalize_reasoning_from_provider_fields_and_xml_tags(message)
 
-    assert message["reasoning"] == {"content": "preferred field\nfirst\nsecond"}
+    assert message["reasoning"] == {"content": expected_reasoning}
     assert message["content"] == "answer"
 
 

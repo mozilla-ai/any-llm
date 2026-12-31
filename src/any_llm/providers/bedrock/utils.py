@@ -1150,16 +1150,16 @@ def _extract_usage(usage_data: dict[str, Any]) -> CompletionUsage:
 
     Reference: https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_TokenUsage.html
     """
-    cache_read = usage_data.get("cacheReadInputTokens", 0)
+    cache_read = usage_data.get("cacheReadInputTokens")
     cache_write = usage_data.get("cacheWriteInputTokens", 0)
     input_tokens = usage_data.get("inputTokens", 0)
-    prompt_tokens = input_tokens + cache_read + cache_write
+    prompt_tokens = input_tokens + (cache_read or 0) + cache_write
     output_tokens = usage_data.get("outputTokens", 0)
     return CompletionUsage(
         completion_tokens=output_tokens,
         prompt_tokens=prompt_tokens,
         total_tokens=prompt_tokens + output_tokens,
-        prompt_tokens_details=PromptTokensDetails(cached_tokens=cache_read) if cache_read else None,
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=cache_read) if cache_read is not None else None,
     )
 
 

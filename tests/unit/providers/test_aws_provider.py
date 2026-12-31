@@ -4030,3 +4030,32 @@ async def test_closing_a_cut_ergo_stream_before_reading_closes_the_source() -> N
 
     source.aclose.assert_awaited_once()
     source.__anext__.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("cache_usage", "expected_cached", "expected_prompt"),
+    [
+        ({}, None, 20),
+        ({"cacheReadInputTokens": None}, None, 20),
+        ({"cacheReadInputTokens": 0}, 0, 20),
+        ({"cacheReadInputTokens": 80}, 80, 100),
+    ],
+)
+def test_usage_preserves_reported_cached_tokens(
+    cache_usage: dict[str, int | None], expected_cached: int | None, expected_prompt: int
+) -> None:
+    usage_data = {"inputTokens": 20, "outputTokens": 5, **cache_usage}
+
+    response = _convert_response({"output": {"message": {"content": [{"text": "Hi"}]}}, "usage": usage_data})
+    chunk = _create_openai_chunk_from_aws_chunk({"metadata": {"usage": usage_data}}, "test-model", {})
+
+    assert chunk is not None
+    for usage in (response.usage, chunk.usage):
+        assert usage is not None
+        assert usage.prompt_tokens == expected_prompt
+        assert usage.total_tokens == expected_prompt + 5
+        if expected_cached is None:
+            assert usage.prompt_tokens_details is None
+        else:
+            assert usage.prompt_tokens_details is not None
+            assert usage.prompt_tokens_details.cached_tokens == expected_cached

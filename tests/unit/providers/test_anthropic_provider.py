@@ -1845,11 +1845,14 @@ def test_non_streaming_response_maps_every_anthropic_stop_reason(stop_reason: St
         "tool_use": "tool_calls",
         "refusal": "content_filter",
     }
-    assert stop_reason in expected_finish_reasons, (
-        f"New Anthropic stop reason {stop_reason!r} needs a finish_reason mapping."
+    # These raise instead of finishing: the reply must not be read as a result.
+    expected_errors = {"schema_enforcement_failed"}
+    assert stop_reason in expected_finish_reasons.keys() | expected_errors, (
+        f"New Anthropic stop reason {stop_reason!r} needs a finish_reason mapping or an error."
     )
 
-    response = Message(
+    # model_construct so that older SDKs, which do not type every reason, can build the message.
+    response = Message.model_construct(
         id="msg_123",
         type="message",
         role="assistant",
@@ -1858,6 +1861,12 @@ def test_non_streaming_response_maps_every_anthropic_stop_reason(stop_reason: St
         content=[TextBlock(type="text", text="Hello")],
         usage=Usage(input_tokens=10, output_tokens=5),
     )
+
+    if stop_reason in expected_errors:
+        with pytest.raises(ProviderError, match="didn't match the schema") as raised:
+            _convert_response(response)
+        assert raised.value.code == stop_reason
+        return
 
     result = _convert_response(response)
 
@@ -3897,3 +3906,119 @@ def test_whitespace_between_thinking_blocks_is_not_sent_as_a_text_block(streamed
     message = _stored_message([_thinking("a"), _text("\n\n"), _thinking("b"), _tool_use("Paris")], streamed=streamed)
 
     assert _sent_blocks(message) == [_thinking("a"), _thinking("b"), _tool_use("Paris")]
+
+
+def _schema_failure_events() -> bytes:
+    return _sse(
+        *_text_stream_events('{"a":'),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "schema_enforcement_failed", "stop_sequence": None},
+                "usage": {"output_tokens": 2},
+            },
+        ),
+        _message_stop_event(),
+    )
+
+
+def _schema_failure_provider() -> AnthropicProvider:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        message = {
+            **_ANTHROPIC_STREAM_MESSAGE,
+            "content": [{"type": "text", "text": '{"a":'}],
+            "stop_reason": "schema_enforcement_failed",
+        }
+        return httpx2.Response(200, json=message)
+
+    return AnthropicProvider(
+        api_key="test-key",
+        api_base="https://anthropic.test",
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+    )
+
+
+class _SchemaFailureAnswer(BaseModel):
+    a: int
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_format", [None, _SchemaFailureAnswer])
+async def test_completion_raises_on_schema_enforcement_failed(response_format: type[BaseModel] | None) -> None:
+    provider = _schema_failure_provider()
+    try:
+        with pytest.raises(ProviderError, match="Discard the response") as raised:
+            await provider.acompletion(
+                model="model-id",
+                messages=[{"role": "user", "content": "Hello"}],
+                response_format=response_format,
+                max_tokens=16,
+            )
+        assert raised.value.code == "schema_enforcement_failed"
+        assert raised.value.provider_name == "anthropic"
+    finally:
+        await provider.client.close()
+
+
+@pytest.mark.asyncio
+async def test_streaming_completion_raises_on_schema_enforcement_failed() -> None:
+    provider = _streaming_provider(_schema_failure_events())
+    try:
+        stream = await provider.acompletion(
+            model="model-id",
+            messages=[{"role": "user", "content": "Hello"}],
+            stream=True,
+            max_tokens=16,
+        )
+        assert isinstance(stream, AsyncIterator)
+        chunks: list[Any] = []
+        with pytest.raises(ProviderError, match="Discard the response") as raised:
+            await _consume(stream, chunks)
+        assert raised.value.code == "schema_enforcement_failed"
+        assert raised.value.provider_name == "anthropic"
+        assert _chunk_text(chunks) == '{"a":'
+        assert _finish_reasons(chunks) == []
+    finally:
+        await provider.client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "output_format",
+    [None, {"format": {"type": "json_schema", "schema": {"type": "object", "properties": {}}}}],
+)
+async def test_messages_passes_schema_enforcement_failed_through(output_format: dict[str, Any] | None) -> None:
+    provider = _schema_failure_provider()
+    try:
+        response = await provider.amessages(
+            model="model-id",
+            messages=[{"role": "user", "content": "Hello"}],
+            max_tokens=16,
+            output_format=output_format,
+        )
+        assert not isinstance(response, AsyncIterator)
+        assert response.stop_reason == "schema_enforcement_failed"
+    finally:
+        await provider.client.close()
+
+
+@pytest.mark.asyncio
+async def test_messages_stream_passes_schema_enforcement_failed_through() -> None:
+    provider = _streaming_provider(_schema_failure_events())
+    try:
+        stream = await provider.amessages(
+            model="model-id",
+            messages=[{"role": "user", "content": "Hello"}],
+            max_tokens=16,
+            stream=True,
+        )
+        assert isinstance(stream, AsyncIterator)
+        events: list[Any] = []
+        await _consume(stream, events)
+        assert [event.delta.stop_reason for event in events if event.type == "message_delta"] == [
+            "schema_enforcement_failed"
+        ]
+    finally:
+        await provider.client.close()
