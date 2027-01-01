@@ -34,6 +34,7 @@ try:
     from anthropic import AsyncAnthropic, transform_schema
 
     from .utils import (
+        DEFAULT_MAX_TOKENS,
         _convert_models_list,
         _convert_params,
         _convert_response,
@@ -59,6 +60,8 @@ if TYPE_CHECKING:
     from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CreateEmbeddingResponse
     from any_llm.types.model import Model
 
+
+_ANTHROPIC_TOOL_CHOICE_TYPES = frozenset({"auto", "any", "tool", "none"})
 
 _COMPACTION_BETA = "compact-2026-01-12"
 _COMPACTION_MIN_TRIGGER_TOKENS = 50_000
@@ -481,9 +484,12 @@ class BaseAnthropicProvider(AnyLLM, ABC):
                 continue
             entry = json.loads(line)
             body = entry.get("body", {})
+            max_tokens = body.get("max_tokens")
+            if max_tokens is None:
+                max_tokens = DEFAULT_MAX_TOKENS
             params: dict[str, Any] = {
                 "model": body.get("model", ""),
-                "max_tokens": body.get("max_tokens", 1024),
+                "max_tokens": max_tokens,
                 "messages": body.get("messages", []),
             }
             if "temperature" in body:
@@ -492,22 +498,30 @@ class BaseAnthropicProvider(AnyLLM, ABC):
                 params["top_p"] = body["top_p"]
             if "system" in body:
                 params["system"] = body["system"]
-            if "thinking" in body:
+            if body.get("thinking") is not None:
                 params["thinking"] = body["thinking"]
             if body.get("tools"):
                 params["tools"] = _convert_tool_spec(body["tools"], provider_name=self.PROVIDER_NAME)
 
-            tool_choice = body.get("tool_choice")
-            parallel_tool_calls = body.get("parallel_tool_calls")
-            if isinstance(tool_choice, dict) and tool_choice.get("type") not in ("function", "custom"):
-                # Already in Anthropic's format.
-                params["tool_choice"] = tool_choice
-            elif tool_choice is not None or parallel_tool_calls is not None:
-                params["tool_choice"] = _convert_tool_choice(
-                    CompletionParams.model_construct(tool_choice=tool_choice, parallel_tool_calls=parallel_tool_calls)
-                )
+            if params.get("tools"):
+                tool_choice = body.get("tool_choice")
+                parallel_tool_calls = body.get("parallel_tool_calls")
+                if isinstance(tool_choice, dict) and tool_choice.get("type") in _ANTHROPIC_TOOL_CHOICE_TYPES:
+                    # Already in Anthropic's format.
+                    native_tool_choice = dict(tool_choice)
+                    if parallel_tool_calls is not None and native_tool_choice["type"] != "none":
+                        native_tool_choice.setdefault("disable_parallel_tool_use", not parallel_tool_calls)
+                    params["tool_choice"] = native_tool_choice
+                elif tool_choice is not None or parallel_tool_calls is not None:
+                    params["tool_choice"] = _convert_tool_choice(
+                        CompletionParams.model_construct(
+                            tool_choice=tool_choice, parallel_tool_calls=parallel_tool_calls
+                        )
+                    )
 
-            stop = body.get("stop_sequences", body.get("stop"))
+            stop = body.get("stop_sequences")
+            if stop is None:
+                stop = body.get("stop")
             if stop is not None:
                 params["stop_sequences"] = [stop] if isinstance(stop, str) else stop
             requests.append(
