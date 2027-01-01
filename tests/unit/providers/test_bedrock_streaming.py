@@ -16,6 +16,7 @@ from any_llm.providers.bedrock.bedrock import _CLOSED, _OwnedConverseEvents
 from any_llm.types.completion import ChatCompletionChunk
 
 MODEL = "amazon.nova-lite-v1:0"
+QWEN_CODER = "qwen.qwen3-coder-30b-a3b-v1:0"
 
 
 class _FakeEventStream:
@@ -85,13 +86,19 @@ _STOP = {"messageStop": {"stopReason": "end_turn"}}
 
 
 async def _open_stream(
-    event_stream: _FakeEventStream, response_metadata: dict[str, Any] | None = None
+    event_stream: _FakeEventStream,
+    response_metadata: dict[str, Any] | None = None,
+    *,
+    model: str = MODEL,
+    stop: str | None = None,
 ) -> AsyncGenerator[ChatCompletionChunk, None]:
     """Return the public stream. The cast is for ``aclose``, which the runtime wrapper has."""
     client = Mock()
     client.converse_stream.return_value = {"stream": event_stream, "ResponseMetadata": response_metadata or {}}
     provider = BedrockProvider(client=client, unified_exceptions=True)
-    stream = await provider.acompletion(model=MODEL, messages=[{"role": "user", "content": "Hello"}], stream=True)
+    stream = await provider.acompletion(
+        model=model, messages=[{"role": "user", "content": "Hello"}], stream=True, stop=stop
+    )
     assert isinstance(stream, AsyncIterator)
     return cast("AsyncGenerator[ChatCompletionChunk, None]", stream)
 
@@ -238,6 +245,27 @@ async def test_converse_stream_reports_usage_on_a_chunk_with_no_choices() -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "reason", "expected_text", "expected_reason"),
+    [
+        ("Hi END tail", "max_tokens", "Hi ", "stop"),
+        ("Hi EN", "max_tokens", "Hi EN", "length"),
+        ("Hi END tail", "guardrail_intervened", "Hi ", "content_filter"),
+        ("Hi END", "content_filtered", "Hi ", "content_filter"),
+    ],
+)
+async def test_qwen_stream_stop_preserves_filter_and_unmatched_finish_reason(
+    text: str, reason: str, expected_text: str, expected_reason: str
+) -> None:
+    events = _FakeEventStream([_text(text), {"messageStop": {"stopReason": reason}}])
+    stream = await _open_stream(events, model=QWEN_CODER, stop="END")
+    choices = [chunk.choices[0] async for chunk in stream]
+    assert "".join(choice.delta.content or "" for choice in choices) == expected_text
+    assert [choice.finish_reason for choice in choices if choice.finish_reason] == [expected_reason]
+    assert events.close_count == 1
+
+
+@pytest.mark.asyncio
 async def test_converse_stream_raises_when_it_ends_before_message_stop() -> None:
     event_stream = _FakeEventStream([{"messageStart": {"role": "assistant"}}, _text("Hi")])
     stream = await _open_stream(event_stream)
@@ -266,12 +294,13 @@ async def test_converse_stream_ends_normally(events: list[dict[str, Any]]) -> No
 
 
 @pytest.mark.asyncio
-async def test_converse_stream_error_is_converted_and_closes_the_stream() -> None:
+@pytest.mark.parametrize(("model", "stop"), [(MODEL, None), (QWEN_CODER, "first")])
+async def test_converse_stream_error_is_converted_and_closes_the_stream(model: str, stop: str | None) -> None:
     error = EventStreamError(  # type: ignore[no-untyped-call]
         {"Error": {"Code": "ThrottlingException", "Message": "Too many requests"}}, "ConverseStream"
     )
     event_stream = _FakeEventStream([_text("first")], error=error)
-    stream = await _open_stream(event_stream)
+    stream = await _open_stream(event_stream, model=model, stop=stop)
 
     await anext(stream)
     with pytest.raises(RateLimitError) as raised:
@@ -314,9 +343,10 @@ async def test_converse_stream_closed_before_first_read_closes_once() -> None:
 
 
 @pytest.mark.asyncio
-async def test_public_converse_stream_closed_before_first_read_closes_once() -> None:
+@pytest.mark.parametrize(("model", "stop"), [(MODEL, None), (QWEN_CODER, "END")])
+async def test_public_converse_stream_closed_before_first_read_closes_once(model: str, stop: str | None) -> None:
     event_stream = _FakeEventStream([_text("first")])
-    stream = await _open_stream(event_stream)
+    stream = await _open_stream(event_stream, model=model, stop=stop)
 
     await stream.aclose()
     with pytest.raises(StopAsyncIteration):
@@ -368,12 +398,13 @@ async def test_converse_stream_heartbeat_runs_during_a_slow_read() -> None:
 
 
 @pytest.mark.asyncio
-async def test_converse_stream_cancel_during_read_closes_once_after_the_read() -> None:
+@pytest.mark.parametrize(("model", "stop"), [(MODEL, None), (QWEN_CODER, "first")])
+async def test_converse_stream_cancel_during_read_closes_once_after_the_read(model: str, stop: str | None) -> None:
     """A cancelled read stays inside ``next`` until it returns, then the raw stream is closed once."""
     started = threading.Event()
     release = threading.Event()
     event_stream = _FakeEventStream([_text("late"), _text("more")], started=started, release=release)
-    stream = await _open_stream(event_stream)
+    stream = await _open_stream(event_stream, model=model, stop=stop)
     read: asyncio.Task[ChatCompletionChunk] = asyncio.create_task(_next_chunk(stream))
     try:
         assert await asyncio.to_thread(started.wait, 5)
@@ -498,12 +529,18 @@ async def test_converse_stream_cancelled_aclose_still_closes_and_a_later_aclose_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("public", [False, True], ids=["provider", "public"])
-async def test_converse_cancelled_close_during_read_closes_once(public: bool) -> None:
+@pytest.mark.parametrize(
+    ("public", "model", "stop"), [(False, MODEL, None), (True, MODEL, None), (True, QWEN_CODER, "END")]
+)
+async def test_converse_cancelled_close_during_read_closes_once(public: bool, model: str, stop: str | None) -> None:
     started = threading.Event()
     release = threading.Event()
     event_stream = _FakeEventStream([_text("late")], started=started, release=release)
-    stream = await _open_stream(event_stream) if public else BedrockProvider._stream_converse(event_stream, MODEL, "id")
+    stream = (
+        await _open_stream(event_stream, model=model, stop=stop)
+        if public
+        else BedrockProvider._stream_converse(event_stream, MODEL, "id")
+    )
     read = asyncio.create_task(_next_chunk(stream))
     entered = asyncio.Event()
 

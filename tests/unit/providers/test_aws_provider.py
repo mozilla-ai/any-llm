@@ -18,11 +18,12 @@ from botocore.exceptions import ClientError, ProfileNotFound
 from botocore.stub import Stubber
 from botocore.tokens import ScopedEnvTokenProvider
 from botocore.validate import validate_parameters
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from any_llm.exceptions import (
     ContentFilterFinishReasonError,
     InvalidRequestError,
+    LengthFinishReasonError,
     MissingApiKeyError,
     UnsupportedParameterError,
 )
@@ -46,6 +47,7 @@ from any_llm.types.completion import (
     CompletionParams,
     ReasoningEffort,
 )
+from any_llm.types.messages import ParsedMessage
 
 
 @contextmanager
@@ -2182,6 +2184,9 @@ def test_convert_params_gpt_oss_refuses_response_format(model_id: str, response_
         )
 
 
+_ERGO = "global.amazon.ergo-1.0"
+_QWEN_CODER = "qwen.qwen3-coder-30b-a3b-v1:0"
+_OTHER_QWEN = "qwen.qwen3-coder-480b-a35b-v1:0"
 ERGO_MODEL_IDS = ["amazon.ergo-1.0", "us.amazon.ergo-1.0", "global.amazon.ergo-1.0"]
 
 
@@ -2540,11 +2545,11 @@ def test_convert_params_grok_keeps_a_forced_tool_with_reasoning_effort() -> None
         },
     ],
 )
-def test_convert_params_ergo_sends_response_format_as_output_config(response_format: Any) -> None:
-    """Ergo validates the schema itself, so the format goes in `outputConfig` rather than a forced tool."""
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+def test_convert_params_sends_native_response_format_as_output_config(model_id: str, response_format: Any) -> None:
     result = _convert_params(
         CompletionParams(
-            model_id="global.amazon.ergo-1.0",
+            model_id=model_id,
             messages=[{"role": "user", "content": "hi"}],
             response_format=response_format,
         ),
@@ -2600,6 +2605,30 @@ def test_convert_params_ergo_keeps_the_callers_tools_beside_a_response_format() 
     _validate_converse(result)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("choice", ["none", {"type": "function", "function": {"name": "search"}}])
+def test_qwen_schema_preserves_tool_choice(
+    tool_choice_tools: list[dict[str, Any]], stream: bool, choice: str | dict[str, Any]
+) -> None:
+    params = CompletionParams(
+        model_id=_QWEN_CODER,
+        messages=[{"role": "user", "content": "hi"}],
+        tools=tool_choice_tools,
+        tool_choice=choice,
+        response_format=_CityDataclass,
+        stream=stream,
+    )
+    result = _convert_params(params, {})
+
+    if choice == "none":
+        assert "toolConfig" not in result
+    else:
+        assert result["toolConfig"]["toolChoice"] == {"tool": {"name": "search"}}
+        assert [tool["toolSpec"]["name"] for tool in result["toolConfig"]["tools"]] == ["lookup", "search"]
+    assert result["outputConfig"]["textFormat"]["type"] == "json_schema"
+    _validate_converse(result, stream=stream)
+
+
 def test_convert_params_ergo_streams_with_a_response_format() -> None:
     """Ergo emits the JSON as text, so unlike Claude's forced-tool emulation a stream is allowed."""
     result = _convert_params(
@@ -2616,12 +2645,13 @@ def test_convert_params_ergo_streams_with_a_response_format() -> None:
     _validate_converse(result, stream=True)
 
 
-def test_convert_params_ergo_refuses_a_json_object_format() -> None:
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+def test_convert_params_native_output_refuses_a_json_object_format(model_id: str) -> None:
     """Converse has no "any JSON" mode, so a caller asking for one is told to name a schema."""
     with pytest.raises(UnsupportedParameterError, match="json_object"):
         _convert_params(
             CompletionParams(
-                model_id="global.amazon.ergo-1.0",
+                model_id=model_id,
                 messages=[{"role": "user", "content": "hi"}],
                 response_format={"type": "json_object"},
             ),
@@ -2848,7 +2878,17 @@ def test_convert_params_response_format_non_anthropic_model_raises() -> None:
 
 
 @pytest.mark.parametrize(
-    "model_id", [*ANTHROPIC_MODEL_IDS, *GPT_OSS_MODEL_IDS, "amazon.nova-lite-v1:0", "mistral.devstral-2-123b"]
+    "model_id",
+    [
+        *ANTHROPIC_MODEL_IDS,
+        *GPT_OSS_MODEL_IDS,
+        *ERGO_MODEL_IDS,
+        _QWEN_CODER,
+        _OTHER_QWEN,
+        "qwen.qwen3-coder-30b-a3b-v1:1",
+        "amazon.nova-lite-v1:0",
+        "mistral.devstral-2-123b",
+    ],
 )
 def test_supports_completion_response_format_agrees_with_convert_params(model_id: str) -> None:
     """The per-model answer is the one `_convert_params` acts on, so a caller can trust it before sending."""
@@ -3433,7 +3473,10 @@ def test_convert_response_without_stop_reason_finishes_as_stop() -> None:
 
 
 @pytest.mark.asyncio
-async def test_guardrail_blocked_structured_output_raises_content_filter_error() -> None:
+@pytest.mark.parametrize(
+    ("model_id", "stop"), [("us.anthropic.claude-sonnet-4-20250514-v1:0", None), (_QWEN_CODER, "cannot")]
+)
+async def test_guardrail_blocked_structured_output_raises_content_filter_error(model_id: str, stop: str | None) -> None:
     """A guardrail block on a structured-output call must reach the caller as a typed error.
 
     While guardrail_intervened mapped to "stop", the content_filter guard in
@@ -3450,9 +3493,10 @@ async def test_guardrail_blocked_structured_output_raises_content_filter_error()
 
     with pytest.raises(ContentFilterFinishReasonError):
         await provider.acompletion(
-            model="us.anthropic.claude-sonnet-4-20250514-v1:0",
+            model=model_id,
             messages=[{"role": "user", "content": "Hello"}],
             response_format=_City,
+            stop=stop,
         )
 
 
@@ -3811,7 +3855,18 @@ async def test_llama_tool_use_block_is_returned_as_converse_gave_it() -> None:
     assert [call.id for call in choice.message.tool_calls] == ["tooluse_1"]
 
 
-_ERGO = "global.amazon.ergo-1.0"
+@pytest.mark.parametrize("stop", [None, "", [], [""]])
+def test_qwen_empty_stops_leave_an_ordinary_request_unchanged(stop: str | list[str] | None) -> None:
+    result = _convert_params(
+        CompletionParams(model_id=_QWEN_CODER, messages=[{"role": "user", "content": "Hi"}], stop=stop), {}
+    )
+    assert result == {"modelId": _QWEN_CODER, "messages": [{"role": "user", "content": [{"text": "Hi"}]}]}
+
+
+def test_qwen_rejects_raw_stop_sequences_with_guidance() -> None:
+    params = CompletionParams(model_id=_QWEN_CODER, messages=[{"role": "user", "content": "Hi"}])
+    with pytest.raises(UnsupportedParameterError, match="Use `stop`"):
+        _convert_params(params, {"inferenceConfig": {"stopSequences": ["END"]}})
 
 
 def test_convert_params_leaves_stop_sequences_out_for_ergo() -> None:
@@ -3822,7 +3877,7 @@ def test_convert_params_leaves_stop_sequences_out_for_ergo() -> None:
     assert "stopSequences" not in result.get("inferenceConfig", {})
 
 
-def _ergo_provider(content: list[dict[str, Any]], stop_reason: str = "end_turn") -> tuple[BedrockProvider, Mock]:
+def _converse_provider(content: list[dict[str, Any]], stop_reason: str = "end_turn") -> tuple[BedrockProvider, Mock]:
     client = Mock()
     client.converse.return_value = {
         "output": {"message": {"role": "assistant", "content": content}},
@@ -3833,8 +3888,9 @@ def _ergo_provider(content: list[dict[str, Any]], stop_reason: str = "end_turn")
 
 
 @pytest.mark.asyncio
-async def test_ergo_completion_is_cut_at_the_earliest_stop_sequence() -> None:
-    provider, client = _ergo_provider(
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+async def test_completion_is_cut_at_the_earliest_stop_sequence(model_id: str) -> None:
+    provider, client = _converse_provider(
         [
             {"text": "<block>no</block> then <severity>low</severity> and more"},
             {"toolUse": {"toolUseId": "t1", "name": "f", "input": {}}},
@@ -3843,7 +3899,7 @@ async def test_ergo_completion_is_cut_at_the_earliest_stop_sequence() -> None:
     )
 
     completion = await provider.acompletion(
-        model=_ERGO, messages=[{"role": "user", "content": "Hi"}], stop=["</severity>", "</block>"]
+        model=model_id, messages=[{"role": "user", "content": "Hi"}], stop=["</severity>", "</block>"]
     )
 
     assert "stopSequences" not in client.converse.call_args.kwargs.get("inferenceConfig", {})
@@ -3857,17 +3913,29 @@ async def test_ergo_completion_is_cut_at_the_earliest_stop_sequence() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ergo_completion_without_a_stop_sequence_in_its_text_is_kept() -> None:
-    provider, _ = _ergo_provider([{"text": "all of it"}])
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+async def test_local_stop_does_not_hide_a_blocked_completion(model_id: str) -> None:
+    provider, _ = _converse_provider([{"text": "Blocked by guardrail"}], "guardrail_intervened")
+    result = await provider.acompletion(model=model_id, messages=[{"role": "user", "content": "Hi"}], stop=" by")
+    assert isinstance(result, ChatCompletion)
+    assert result.choices[0].message.content == "Blocked"
+    assert result.choices[0].finish_reason == "content_filter"
 
-    completion = await provider.acompletion(model=_ERGO, messages=[{"role": "user", "content": "Hi"}], stop="END")
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+async def test_completion_without_a_stop_sequence_in_its_text_is_kept(model_id: str) -> None:
+    provider, _ = _converse_provider([{"text": "all of it"}])
+
+    completion = await provider.acompletion(model=model_id, messages=[{"role": "user", "content": "Hi"}], stop="END")
 
     assert isinstance(completion, ChatCompletion)
     assert completion.choices[0].message.content == "all of it"
 
 
 @pytest.mark.asyncio
-async def test_other_models_send_stop_sequences_and_are_not_cut() -> None:
+@pytest.mark.parametrize("model_id", ["us.amazon.nova-pro-v1:0", _OTHER_QWEN, "qwen.qwen3-coder-30b-a3b-v1:1"])
+async def test_other_models_send_stop_sequences_and_are_not_cut(model_id: str) -> None:
     client = Mock()
     client.converse.return_value = {
         "output": {"message": {"role": "assistant", "content": [{"text": "a END b"}]}},
@@ -3876,9 +3944,7 @@ async def test_other_models_send_stop_sequences_and_are_not_cut() -> None:
     }
     provider = BedrockProvider(client=client)
 
-    completion = await provider.acompletion(
-        model="us.amazon.nova-pro-v1:0", messages=[{"role": "user", "content": "Hi"}], stop="END"
-    )
+    completion = await provider.acompletion(model=model_id, messages=[{"role": "user", "content": "Hi"}], stop="END")
 
     assert client.converse.call_args.kwargs["inferenceConfig"]["stopSequences"] == ["END"]
     assert isinstance(completion, ChatCompletion)
@@ -3889,7 +3955,7 @@ def _text_event(text: str) -> dict[str, Any]:
     return {"contentBlockDelta": {"delta": {"text": text}, "contentBlockIndex": 0}}
 
 
-async def _ergo_stream(events: list[dict[str, Any]], stop: list[str]) -> list[ChatCompletionChunk]:
+def _event_stream(events: list[dict[str, Any]]) -> Mock:
     event_stream = Mock()
     event_stream.__iter__ = Mock(
         return_value=iter(
@@ -3901,14 +3967,21 @@ async def _ergo_stream(events: list[dict[str, Any]], stop: list[str]) -> list[Ch
             ]
         )
     )
+    return event_stream
+
+
+async def _stream_with_stops(model_id: str, events: list[dict[str, Any]], stop: list[str]) -> list[ChatCompletionChunk]:
+    event_stream = _event_stream(events)
     client = Mock()
     client.converse_stream.return_value = {"stream": event_stream, "ResponseMetadata": {"RequestId": "r1"}}
     provider = BedrockProvider(client=client)
     stream = await provider.acompletion(
-        model=_ERGO, messages=[{"role": "user", "content": "Hi"}], stop=stop, stream=True
+        model=model_id, messages=[{"role": "user", "content": "Hi"}], stop=stop, stream=True
     )
     assert "stopSequences" not in client.converse_stream.call_args.kwargs.get("inferenceConfig", {})
-    return [chunk async for chunk in stream]
+    chunks = [chunk async for chunk in stream]
+    event_stream.close.assert_called_once()
+    return chunks
 
 
 def _streamed_text(chunks: list[ChatCompletionChunk]) -> str:
@@ -3920,9 +3993,10 @@ def _finish_reasons(chunks: list[ChatCompletionChunk]) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_ergo_stream_is_cut_at_a_stop_sequence_split_across_chunks() -> None:
-    chunks = await _ergo_stream(
-        [_text_event("<block>yes</bl"), _text_event("ock> trailing"), _text_event(" text")], ["</block>"]
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+async def test_stream_is_cut_at_a_stop_sequence_split_across_chunks(model_id: str) -> None:
+    chunks = await _stream_with_stops(
+        model_id, [_text_event("<block>yes</bl"), _text_event("ock> trailing"), _text_event(" text")], ["</block>"]
     )
 
     assert _streamed_text(chunks) == "<block>yes"
@@ -3931,8 +4005,9 @@ async def test_ergo_stream_is_cut_at_a_stop_sequence_split_across_chunks() -> No
 
 
 @pytest.mark.asyncio
-async def test_ergo_stream_without_a_stop_sequence_says_everything_it_held() -> None:
-    chunks = await _ergo_stream([_text_event("hello wor"), _text_event("ld")], ["</block>"])
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+async def test_stream_without_a_stop_sequence_says_everything_it_held(model_id: str) -> None:
+    chunks = await _stream_with_stops(model_id, [_text_event("hello wor"), _text_event("ld")], ["</block>"])
 
     assert _streamed_text(chunks) == "hello world"
     assert _finish_reasons(chunks) == ["stop"]
@@ -3941,18 +4016,82 @@ async def test_ergo_stream_without_a_stop_sequence_says_everything_it_held() -> 
 @pytest.mark.asyncio
 async def test_ergo_stream_says_held_text_before_a_tool_call() -> None:
     tool_start = {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "f"}}, "contentBlockIndex": 1}}
-    chunks = await _ergo_stream([_text_event("Calling it"), tool_start], ["</block>"])
+    chunks = await _stream_with_stops(_ERGO, [_text_event("Calling it"), tool_start], ["</block>"])
 
     tool_chunk = next(i for i, chunk in enumerate(chunks) if chunk.choices and chunk.choices[0].delta.tool_calls)
     assert _streamed_text(chunks[: tool_chunk + 1]) == "Calling it"
 
 
 @pytest.mark.asyncio
-async def test_ergo_messages_with_stop_sequences_answer_up_to_the_stop() -> None:
-    provider, client = _ergo_provider([{"text": "<block>no</block> because"}])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("stop_sequences", [None, ["</block>"]])
+async def test_qwen_messages_sends_schema_through_converse(stream: bool, stop_sequences: list[str] | None) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"title": {"type": "string"}},
+        "required": ["title"],
+        "additionalProperties": False,
+    }
+    text = '{"title":"Hi"}'
+    parts = [text + "</bl", "ock> ignored"] if stop_sequences else [text]
+    provider, client = _converse_provider([{"text": "".join(parts)}])
+    client.converse_stream.return_value = {"stream": _event_stream([_text_event(part) for part in parts])}
 
     response = await provider.amessages(
-        model=_ERGO, messages=[{"role": "user", "content": "Hi"}], max_tokens=64, stop_sequences=["</block>"]
+        model=_QWEN_CODER,
+        messages=[{"role": "user", "content": "Hi"}],
+        max_tokens=64,
+        output_format={"type": "json_schema", "schema": schema},
+        stop_sequences=stop_sequences,
+        stream=stream,
+    )
+
+    if stream:
+        assert isinstance(response, AsyncIterator)
+        assert [
+            event.delta.text
+            async for event in response
+            if event.type == "content_block_delta" and event.delta.type == "text_delta"
+        ] == [text]
+        request = client.converse_stream.call_args.kwargs
+    else:
+        assert isinstance(response, ParsedMessage)
+        assert response.parsed_output == {"title": "Hi"}
+        request = client.converse.call_args.kwargs
+    assert "toolConfig" not in request
+    assert request["inferenceConfig"] == {"maxTokens": 64}
+    text_format = request["outputConfig"]["textFormat"]
+    assert text_format["type"] == "json_schema"
+    assert json.loads(text_format["structure"]["jsonSchema"]["schema"]) == schema
+    _validate_converse(request, stream=stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "reason", "stop", "error"),
+    [
+        ('{"name":"Paris"}', "end_turn", "Paris", ValidationError),
+        ("not JSON", "end_turn", None, ValidationError),
+        ('{"name":', "max_tokens", None, LengthFinishReasonError),
+    ],
+)
+async def test_qwen_typed_output_rejects_incomplete_or_malformed_json(
+    text: str, reason: str, stop: str | None, error: type[Exception]
+) -> None:
+    provider, _ = _converse_provider([{"text": text}], reason)
+    with pytest.raises(error):
+        await provider.acompletion(
+            model=_QWEN_CODER, messages=[{"role": "user", "content": "Hi"}], response_format=_City, stop=stop
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+async def test_messages_with_stop_sequences_answer_up_to_the_stop(model_id: str) -> None:
+    provider, client = _converse_provider([{"text": "<block>no</block> because"}])
+
+    response = await provider.amessages(
+        model=model_id, messages=[{"role": "user", "content": "Hi"}], max_tokens=64, stop_sequences=["</block>"]
     )
 
     assert "stopSequences" not in client.converse.call_args.kwargs.get("inferenceConfig", {})
@@ -3960,15 +4099,16 @@ async def test_ergo_messages_with_stop_sequences_answer_up_to_the_stop() -> None
 
 
 @pytest.mark.asyncio
-async def test_ergo_stream_waits_for_an_earlier_stop_sequence_to_complete() -> None:
-    chunks = await _ergo_stream([_text_event("xABC"), _text_event("DE tail")], ["ABCDE", "BC"])
+@pytest.mark.parametrize("model_id", [_ERGO, _QWEN_CODER])
+async def test_stream_waits_for_an_earlier_stop_sequence_to_complete(model_id: str) -> None:
+    chunks = await _stream_with_stops(model_id, [_text_event("xABC"), _text_event("DE tail")], ["ABCDE", "BC"])
 
     assert _streamed_text(chunks) == "x"
 
 
 @pytest.mark.asyncio
 async def test_ergo_stream_takes_a_later_stop_once_the_earlier_one_cannot_complete() -> None:
-    chunks = await _ergo_stream([_text_event("xABC"), _text_event("Z tail")], ["ABCDE", "BC"])
+    chunks = await _stream_with_stops(_ERGO, [_text_event("xABC"), _text_event("Z tail")], ["ABCDE", "BC"])
 
     assert _streamed_text(chunks) == "xA"
     assert _finish_reasons(chunks) == ["stop"]
@@ -3976,7 +4116,7 @@ async def test_ergo_stream_takes_a_later_stop_once_the_earlier_one_cannot_comple
 
 @pytest.mark.asyncio
 async def test_ergo_stream_takes_a_held_stop_when_the_answer_finishes() -> None:
-    chunks = await _ergo_stream([_text_event("xABC")], ["ABCDE", "BC"])
+    chunks = await _stream_with_stops(_ERGO, [_text_event("xABC")], ["ABCDE", "BC"])
 
     assert _streamed_text(chunks) == "xA"
     assert _finish_reasons(chunks) == ["stop"]
@@ -3985,7 +4125,7 @@ async def test_ergo_stream_takes_a_held_stop_when_the_answer_finishes() -> None:
 @pytest.mark.asyncio
 async def test_ergo_stream_takes_a_held_stop_when_a_tool_call_starts() -> None:
     tool_start = {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "f"}}, "contentBlockIndex": 1}}
-    chunks = await _ergo_stream([_text_event("xABC"), tool_start], ["ABCDE", "BC"])
+    chunks = await _stream_with_stops(_ERGO, [_text_event("xABC"), tool_start], ["ABCDE", "BC"])
 
     assert _streamed_text(chunks) == "xA"
     assert not any(chunk.choices and chunk.choices[0].delta.tool_calls for chunk in chunks)
