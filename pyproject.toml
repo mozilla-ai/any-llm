@@ -122,7 +122,7 @@ databricks = []
 deepseek = []
 gmi = []
 otari = [
-  "otari>=0.4.0,<0.5",
+  "otari>=0.4.0,<0.86",
 ]
 github = []
 inception = []
