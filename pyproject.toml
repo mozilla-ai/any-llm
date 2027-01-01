@@ -154,7 +154,7 @@ deepinfra = []
 edenai = []
 telnyx = []
 tinfoil = [
-  "tinfoil>=0.15.0,<0.16",
+  "tinfoil>=0.15.0,<0.17",
 ]
 
 typesafe = [
