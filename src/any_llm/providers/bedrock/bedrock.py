@@ -41,7 +41,7 @@ from any_llm.utils.structured_output import normalize_output_config
 # work on the class even when boto3 is not installed.
 from .pegasus import convert_pegasus_response, convert_pegasus_stream_event, is_pegasus_model, pegasus_body
 from .stability import convert_stability_response, stability_edit_body
-from .utils import _is_anthropic_model
+from .utils import _is_anthropic_model, _uses_native_output_config
 
 MISSING_PACKAGES_ERROR = None
 try:
@@ -406,7 +406,7 @@ class BedrockProvider(AnyLLM):
     SUPPORTS_IMAGE_EDIT = True
     # Claude models only, see `serves_messages_natively`.
     SUPPORTS_MESSAGES_NATIVE = True
-    # Claude and Pegasus models only, see `supports_completion_response_format`.
+    # Support varies by model, see `supports_completion_response_format`.
     SUPPORTS_COMPLETION_RESPONSE_FORMAT = True
 
     # The Converse conversion turns the bridge's breakpoints into cachePoint blocks, see `_convert_messages`.
@@ -807,8 +807,8 @@ class BedrockProvider(AnyLLM):
     @classmethod
     @override
     def supports_completion_response_format(cls, model: str) -> bool:
-        """Claude models take the forced-tool-call emulation (see `_build_tool_config`), and Pegasus takes a schema."""
-        return _is_anthropic_model(model) or is_pegasus_model(model)
+        """Accept schemas via Claude's forced tool, native Converse output or Pegasus."""
+        return _is_anthropic_model(model) or _uses_native_output_config(model) or is_pegasus_model(model)
 
     @override
     async def _amessages(

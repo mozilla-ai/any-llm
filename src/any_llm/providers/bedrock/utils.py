@@ -36,11 +36,10 @@ from any_llm.utils.token_limit import resolve_output_token_limit
 
 INFERENCE_PARAMETERS = ["maxTokens", "temperature", "topP", "stopSequences"]
 
-# Bedrock's Converse API has no native structured-output field. For Anthropic/Claude
-# models we emulate `response_format` by forcing a single synthetic tool call whose
-# input schema is the requested schema, then unwrapping that tool call's input back
-# into `message.content` in `_convert_response`. Other Bedrock model families (Nova,
-# Titan, Llama, ...) have no equivalent verified mechanism, so they keep raising.
+_QWEN3_CODER_30B = "qwen.qwen3-coder-30b-a3b-v1:0"
+
+# For Claude we force a synthetic tool call with the requested schema and unwrap
+# its input into `message.content` in `_convert_response`.
 _STRUCTURED_OUTPUT_TOOL_NAME = "any_llm_structured_output"
 
 _FinishReason = Literal["stop", "length", "tool_calls", "content_filter", "function_call"]
@@ -111,13 +110,14 @@ def _is_llama_model(model_id: str) -> bool:
     return "meta.llama" in model_id
 
 
-def _client_side_stop_sequences(params: CompletionParams) -> list[str]:
-    """Return the stop sequences applied here rather than sent, which is all of them for Ergo.
+def _uses_client_side_stops(model_id: str) -> bool:
+    """These models reject the Converse `stopSequences` field."""
+    return _is_ergo_model(model_id) or model_id == _QWEN3_CODER_30B
 
-    Ergo refuses the Converse `stopSequences` field ("This model doesn't support the
-    stopSequences field"), so its answer is cut at the earliest one instead.
-    """
-    if not params.stop or not _is_ergo_model(params.model_id):
+
+def _client_side_stop_sequences(params: CompletionParams) -> list[str]:
+    """Return the nonempty stop sequences to apply locally to the answer."""
+    if not params.stop or not _uses_client_side_stops(params.model_id):
         return []
     stops = [params.stop] if isinstance(params.stop, str) else params.stop
     return [stop for stop in stops if stop]
@@ -142,7 +142,8 @@ def _cut_at_stop_sequence(completion: ChatCompletion, stops: list[str]) -> ChatC
         return completion
     choice.message.content = content[:index] if content else content
     choice.message.tool_calls = None
-    choice.finish_reason = "stop"
+    if choice.finish_reason != "content_filter":
+        choice.finish_reason = "stop"
     return completion
 
 
@@ -180,7 +181,9 @@ class _StopSequenceCutStream(AsyncIterator[ChatCompletionChunk]):
         return await anext(self._chunks)
 
     async def aclose(self) -> None:
-        await self._chunks.aclose()
+        # A generator waiting on a read refuses aclose(). Still signal the owner
+        # of the SDK stream so it can close safely when the read returns.
+        await aclose_quietly(self._chunks)
         await aclose_quietly(self._source)
 
 
@@ -214,7 +217,7 @@ async def _cut_chunks_at_stop_sequence(
                 delta.content = None
                 delta.tool_calls = None
                 delta.reasoning = None
-                if choice.finish_reason is not None:
+                if choice.finish_reason not in (None, "content_filter"):
                     choice.finish_reason = "stop"
                 if choice.finish_reason is not None or chunk.usage is not None:
                     yield chunk
@@ -229,7 +232,7 @@ async def _cut_chunks_at_stop_sequence(
                 delta.tool_calls = None
                 pending = ""
                 stopped = True
-                if choice.finish_reason is not None:
+                if choice.finish_reason not in (None, "content_filter"):
                     choice.finish_reason = "stop"
                 yield chunk
                 continue
@@ -517,13 +520,17 @@ def _convert_response_format_to_tool_spec(response_format: dict[str, Any] | type
     }
 
 
+def _uses_native_output_config(model_id: str) -> bool:
+    """Return whether to send a JSON schema through Converse `outputConfig.textFormat`."""
+    return _is_ergo_model(model_id) or model_id == _QWEN3_CODER_30B
+
+
 def _convert_response_format_to_output_config(
     response_format: dict[str, Any] | type, provider_name: str
 ) -> dict[str, Any]:
     """Convert an any-llm response_format into Converse's native structured-output `outputConfig`.
 
-    Ergo validates the schema itself, so the format travels here rather than as a forced
-    tool call, and Converse takes the schema as a JSON string.
+    Converse takes the schema as a JSON string.
     https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
     """
     json_schema: dict[str, Any] = {
@@ -565,9 +572,8 @@ def _build_tool_config(params: CompletionParams) -> dict[str, Any] | None:
     """
     _check_no_reserved_tool_name_collision(params.tools)
 
-    if params.response_format is None or _is_ergo_model(params.model_id):
-        # Ergo carries a format in `outputConfig` (see `_convert_response_format_to_output_config`),
-        # so it keeps its own tools instead of forcing the structured-output one.
+    if params.response_format is None or _uses_native_output_config(params.model_id):
+        # A native format travels separately in `outputConfig`, leaving tool choice to the caller.
         if params.tool_choice == "none":
             # Converse has no "none" choice, so the tools are withheld; `_replayed_tool_config`
             # still declares the ones the history called, which Converse requires.
@@ -703,6 +709,13 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
             "pass the model's own reasoning field in additionalModelRequestFields.",
         )
 
+    raw_config = kwargs.get("inferenceConfig")
+    if params.model_id == _QWEN3_CODER_30B and isinstance(raw_config, dict) and "stopSequences" in raw_config:
+        msg = "inferenceConfig.stopSequences"
+        raise UnsupportedParameterError(
+            msg, "bedrock", "Use `stop` or Messages `stop_sequences` for client-side stops."
+        )
+
     inference_config: dict[str, Any] = {}
     max_tokens = resolve_output_token_limit(params)
     if max_tokens:
@@ -711,7 +724,7 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
         inference_config["temperature"] = params.temperature
     if params.top_p is not None:
         inference_config["topP"] = params.top_p
-    if params.stop and not ergo:
+    if params.stop and not _uses_client_side_stops(params.model_id):
         inference_config["stopSequences"] = [params.stop] if isinstance(params.stop, str) else params.stop
     if reasoning_enabled and nova_2 and params.reasoning_effort == "high":
         unset = [name for name in _NOVA_2_UNSET_AT_HIGH_EFFORT if inference_config.pop(name, None) is not None]
@@ -723,7 +736,7 @@ def _convert_params(params: CompletionParams, kwargs: dict[str, Any]) -> dict[st
     if inference_config:
         result_kwargs["inferenceConfig"] = inference_config
 
-    if params.response_format is not None and ergo:
+    if params.response_format is not None and _uses_native_output_config(params.model_id):
         result_kwargs["outputConfig"] = _convert_response_format_to_output_config(params.response_format, "bedrock")
 
     if reasoning_enabled and gpt_oss:

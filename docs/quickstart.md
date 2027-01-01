@@ -96,6 +96,18 @@ print(response.choices[0].message.content)
 
 **Finding model names:** Check the [providers page](providers.md) for provider IDs, or use the [`list_models`](api/list-models.md) API to see available models for your provider.
 
+### Bedrock Qwen3 Coder 30B
+
+For `qwen.qwen3-coder-30b-a3b-v1:0`, use `stop` in Completions or `stop_sequences` in Messages.
+Bedrock rejects `inferenceConfig.stopSequences` for this model. Any-llm cuts the text locally
+at the first match, including across streaming chunks. Usage includes tokens generated after the match.
+
+For this [model](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-coder-30b-a3b-instruct.html),
+any-llm sends JSON schemas from `response_format` or Messages `output_format` through
+[Converse `outputConfig.textFormat`](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html).
+If a stop matches inside the JSON, the result can be incomplete. Validate the complete text
+before using it, especially when assembling a stream.
+
 ## Custom OpenAI-compatible Endpoints
 
 If your gateway or server speaks the OpenAI API but is not one of the [supported providers](providers.md), point any-llm at it directly with `AnyLLM.create_openai_compatible`. The provider reports the name you give it rather than reporting itself as `openai`, and is used exactly like any other provider instance:
