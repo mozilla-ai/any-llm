@@ -186,7 +186,12 @@ class UnsupportedParameterError(AnyLLMError):
 
 
 class InsufficientFundsError(AnyLLMError):
-    """Raised when the user's budget or credits are exhausted (HTTP 402)."""
+    """Raised when the user's budget or credits are exhausted.
+
+    HTTP 402, or a structured billing code such as ``insufficient_quota``
+    that some providers carry on a 429. Unlike a rate limit, retrying does
+    not help until the account is topped up.
+    """
 
     default_message = "Insufficient funds or budget exceeded"
 

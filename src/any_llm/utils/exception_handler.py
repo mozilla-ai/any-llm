@@ -66,6 +66,25 @@ _ERROR_PATTERNS: tuple[tuple[str, type[AnyLLMError]], ...] = (
     # SDK's "invalid" wording and the field paths it embeds would otherwise pick the class.
     # Matched by name, not by 2xx status: Anthropic raises mid-stream errors with the stream's 200.
     (r"responsevalidation", ProviderError),
+    # Gemini's quota failure is a transient rate limit, even though its message
+    # opens with the same "exceeded your current quota" wording OpenAI uses for
+    # an exhausted account. Its RESOURCE_EXHAUSTED status and per-metric line
+    # are the distinguishing markers, so they win over the billing pattern
+    # below. A structured billing code is checked before message patterns, so
+    # it still takes precedence over these markers.
+    (r"(?<![a-z0-9_])resource[ _]exhausted(?![a-z0-9_])|quota exceeded for metric", RateLimitError),
+    # Exhausted quota or balance is a billing failure, not a rate limit: retrying
+    # cannot help until the account is topped up. Ahead of the rate-limit pattern,
+    # whose "quota exceeded" would otherwise claim the message-only shape. The
+    # code-shaped alternatives match only as complete tokens, so an unrelated
+    # identifier such as "billing_error_handler" does not classify as billing.
+    (
+        (
+            r"(?<![a-z0-9_])(?:insufficient[ _]quota|insufficient[ _]balance|billing_error)(?![a-z0-9_])"
+            r"|exceeded your current quota"
+        ),
+        InsufficientFundsError,
+    ),
     # botocore names the error code in parentheses; the bare word "throttle" can be a parameter name.
     (r"ratelimit|rate_limit|too many requests|rate limit|quota exceeded|\(throttlingexception\)", RateLimitError),
     (
@@ -143,14 +162,33 @@ def _classify_by_message(exc_text: str) -> type[AnyLLMError]:
     return ProviderError
 
 
-def _classify(exc_text: str, status_code: int | None) -> type[AnyLLMError]:
+# Structured error codes that mean the account is out of money, whatever status
+# carries them. OpenAI reports an exhausted quota as 429 insufficient_quota, which
+# the status table alone would call a rate limit, and some OpenAI-compatible
+# gateways report an empty balance the same way. Anthropic's billing_error type
+# normally arrives as 402, but the code is unambiguous on its own. A true rate
+# limit (rate_limit_exceeded, RESOURCE_EXHAUSTED) is deliberately absent.
+_BILLING_ERROR_CODES: frozenset[str] = frozenset({"insufficient_quota", "insufficient_balance", "billing_error"})
+
+
+def _classify(
+    exc_text: str,
+    status_code: int | None,
+    code: str | None = None,
+    error_type: str | None = None,
+) -> type[AnyLLMError]:
     """Pick the unified exception class for a failure.
 
-    Prefers the HTTP status where it is unambiguous and falls back to the
-    message patterns otherwise, so a provider that returns an unhelpful body
+    A structured billing code wins first, because it is more specific than the
+    status that carries it. Then the HTTP status where it is unambiguous, and
+    the message patterns otherwise, so a provider that returns an unhelpful body
     still classifies correctly and a message coincidence cannot override a
     status the provider actually sent.
     """
+    for value in (code, error_type):
+        if value is not None and value.strip().lower() in _BILLING_ERROR_CODES:
+            return InsufficientFundsError
+
     if status_code is None:
         return _classify_by_message(exc_text)
 
@@ -403,7 +441,7 @@ def convert_exception(
         # "safety-api" or "auth-proxy" must not decide the class.
         message = _URL_PATTERN.sub("", str(exception))
         exc_text = f"{type(exception).__name__.lower()} {message.lower()}"
-        error_class = _classify(exc_text, metadata.status_code)
+        error_class = _classify(exc_text, metadata.status_code, code=metadata.code, error_type=metadata.error_type)
 
     error = error_class(
         message=str(exception),
@@ -481,7 +519,7 @@ def raise_for_error_chunk(chunk: Any) -> None:
     param = param if isinstance(param, str) else None
 
     exc_text = " ".join(part for part in (_URL_PATTERN.sub("", message), error_type, code) if part).lower()
-    error_class = _classify(exc_text, status_code)
+    error_class = _classify(exc_text, status_code, code=code, error_type=error_type)
     raise error_class(message=message, status_code=status_code, code=code, param=param, error_type=error_type)
 
 
