@@ -349,8 +349,8 @@ class OllamaProvider(AnyLLM):
                 )
                 cleaned_message.pop("name", None)
                 cleaned_message.pop("tool_call_id", None)
-                if tool_name:
-                    cleaned_message.setdefault("tool_name", tool_name)
+                if tool_name and not cleaned_message.get("tool_name"):
+                    cleaned_message["tool_name"] = tool_name
             elif input_message["role"] == "assistant" and input_message.get("tool_calls"):
                 tool_calls: list[dict[str, Any]] = input_message["tool_calls"]
                 for tool_call in tool_calls:

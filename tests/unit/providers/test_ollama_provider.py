@@ -989,7 +989,17 @@ async def test_reasoning_tool_turn_round_trip(first_stream: bool) -> None:
         assert assistant.reasoning is not None
         assert assistant.reasoning.content == "Check the weather"
         assert assistant.tool_calls
-        messages.extend([assistant, {"role": "tool", "tool_call_id": assistant.tool_calls[0].id, "content": "Sunny"}])
+        messages.extend(
+            [
+                assistant,
+                {
+                    "role": "tool",
+                    "tool_call_id": assistant.tool_calls[0].id,
+                    "tool_name": "" if first_stream else None,
+                    "content": "Sunny",
+                },
+            ]
+        )
         before = deepcopy(messages)
         second = await provider.acompletion(model="llama3.2", messages=messages, stream=not first_stream)
         if not first_stream:
