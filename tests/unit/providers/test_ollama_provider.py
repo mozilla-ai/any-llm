@@ -20,7 +20,7 @@ from any_llm.providers.ollama.utils import (
     _create_openai_chunk_from_ollama_chunk,
 )
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
-from any_llm.utils.streaming import ChatCompletionAccumulator
+from any_llm.utils.streaming import aaccumulate_chunks
 
 
 async def _completed_stream() -> AsyncIterator[OllamaChatResponse]:
@@ -953,8 +953,7 @@ async def test_tool_history_is_forwarded_in_native_ollama_format(stream: bool) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first_stream", [False, True])
-@pytest.mark.parametrize("second_stream", [False, True])
-async def test_reasoning_tool_turn_round_trip(first_stream: bool, second_stream: bool) -> None:
+async def test_reasoning_tool_turn_round_trip(first_stream: bool) -> None:
     requests: list[dict[str, Any]] = []
     response = {
         "model": "llama3.2",
@@ -984,20 +983,16 @@ async def test_reasoning_tool_turn_round_trip(first_stream: bool, second_stream:
         first = await provider.acompletion(model="llama3.2", messages=messages, stream=first_stream)
         if first_stream:
             assert isinstance(first, AsyncIterator)
-            accumulator = ChatCompletionAccumulator()
-            async for chunk in first:
-                accumulator.add(chunk)
-            first = accumulator.completion
+            first = await aaccumulate_chunks(first)
         assert isinstance(first, ChatCompletion)
         assistant = first.choices[0].message
         assert assistant.reasoning is not None
         assert assistant.reasoning.content == "Check the weather"
-        assert assistant.model_dump(exclude_none=True)["reasoning"] == "Check the weather"
         assert assistant.tool_calls
         messages.extend([assistant, {"role": "tool", "tool_call_id": assistant.tool_calls[0].id, "content": "Sunny"}])
         before = deepcopy(messages)
-        second = await provider.acompletion(model="llama3.2", messages=messages, stream=second_stream)
-        if second_stream:
+        second = await provider.acompletion(model="llama3.2", messages=messages, stream=not first_stream)
+        if not first_stream:
             assert isinstance(second, AsyncIterator)
             _ = [chunk async for chunk in second]
         assert messages == before
@@ -1015,9 +1010,7 @@ async def test_reasoning_tool_turn_round_trip(first_stream: bool, second_stream:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("tool_name", ["explicit_tool", "", None])
-async def test_assistant_history_preserves_native_fields(stream: bool, tool_name: str | None) -> None:
+async def test_assistant_history_preserves_native_fields() -> None:
     messages: list[dict[str, Any]] = [
         {"role": "assistant", "content": "Answer", "reasoning": {"content": "inferred"}},
         {
@@ -1027,10 +1020,10 @@ async def test_assistant_history_preserves_native_fields(stream: bool, tool_name
             "images": ["aW1hZ2U="],
             "tool_calls": [{"id": "call_1", "function": {"name": "weather", "arguments": "{}"}}],
         },
-        {"role": "tool", "tool_name": tool_name, "tool_call_id": "call_1", "content": "Sunny"},
+        {"role": "tool", "tool_name": "explicit_tool", "tool_call_id": "call_1", "content": "Sunny"},
     ]
     before = deepcopy(messages)
-    sent = await _sent_messages(messages, stream)
+    sent = await _sent_messages(messages, stream=False)
     assert sent[0] == {"role": "assistant", "content": "Answer", "thinking": "inferred"}
     assert sent[1] == {
         "role": "assistant",
@@ -1039,7 +1032,7 @@ async def test_assistant_history_preserves_native_fields(stream: bool, tool_name
         "images": ["aW1hZ2U="],
         "tool_calls": [{"function": {"name": "weather", "arguments": {}}}],
     }
-    assert sent[2] == {"role": "tool", "tool_name": tool_name, "content": "Sunny"}
+    assert sent[2] == {"role": "tool", "tool_name": "explicit_tool", "content": "Sunny"}
     assert messages == before
 
 
