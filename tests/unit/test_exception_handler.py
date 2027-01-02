@@ -120,6 +120,13 @@ def test_convert_exception_budget_exceeded() -> None:
     assert isinstance(result, InsufficientFundsError)
 
 
+_GEMINI_QUOTA_MESSAGE = (
+    "You exceeded your current quota, please check your plan and billing details. "
+    "Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, "
+    "limit: 0, model: gemini-2.0-flash. Please retry in 42s. RESOURCE_EXHAUSTED"
+)
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
@@ -178,6 +185,21 @@ def test_convert_exception_budget_exceeded() -> None:
         ),
         (Exception("insufficient_quota"), InsufficientFundsError),
         (Exception("Quota exceeded for metric: requests per minute"), RateLimitError),
+        # Gemini's full quota message opens with the billing wording above, but
+        # its per-metric line and RESOURCE_EXHAUSTED marker make it a transient
+        # rate limit. Mid-stream the attached response still says 200, and a
+        # flattened error may carry no status at all; both must stay retryable.
+        (_ResponseStatusError(200, _GEMINI_QUOTA_MESSAGE), RateLimitError),
+        (Exception(_GEMINI_QUOTA_MESSAGE), RateLimitError),
+        # A structured billing code still wins over the Gemini markers.
+        (_StatusError(429, _GEMINI_QUOTA_MESSAGE, code="insufficient_quota"), InsufficientFundsError),
+        # Billing codes match only as complete tokens, so a parameter or code
+        # that merely contains one keeps its own class.
+        (
+            _StatusError(400, "Invalid value for billing_error_handler: expected a boolean"),
+            InvalidRequestError,
+        ),
+        (_ResponseStatusError(200, "billing_error_handler_failed"), ProviderError),
     ],
 )
 def test_convert_exception_billing_codes_beat_the_status(error: Exception, expected: type[AnyLLMError]) -> None:

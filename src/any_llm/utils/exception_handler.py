@@ -66,12 +66,23 @@ _ERROR_PATTERNS: tuple[tuple[str, type[AnyLLMError]], ...] = (
     # SDK's "invalid" wording and the field paths it embeds would otherwise pick the class.
     # Matched by name, not by 2xx status: Anthropic raises mid-stream errors with the stream's 200.
     (r"responsevalidation", ProviderError),
+    # Gemini's quota failure is a transient rate limit, even though its message
+    # opens with the same "exceeded your current quota" wording OpenAI uses for
+    # an exhausted account. Its RESOURCE_EXHAUSTED status and per-metric line
+    # are the distinguishing markers, so they win over the billing pattern
+    # below. A structured billing code is checked before message patterns, so
+    # it still takes precedence over these markers.
+    (r"(?<![a-z0-9_])resource[ _]exhausted(?![a-z0-9_])|quota exceeded for metric", RateLimitError),
     # Exhausted quota or balance is a billing failure, not a rate limit: retrying
     # cannot help until the account is topped up. Ahead of the rate-limit pattern,
-    # whose "quota exceeded" would otherwise claim the message-only shape. Gemini's
-    # "Quota exceeded for metric ..." wording does not match and stays a rate limit.
+    # whose "quota exceeded" would otherwise claim the message-only shape. The
+    # code-shaped alternatives match only as complete tokens, so an unrelated
+    # identifier such as "billing_error_handler" does not classify as billing.
     (
-        r"insufficient[ _]quota|insufficient[ _]balance|exceeded your current quota|billing_error",
+        (
+            r"(?<![a-z0-9_])(?:insufficient[ _]quota|insufficient[ _]balance|billing_error)(?![a-z0-9_])"
+            r"|exceeded your current quota"
+        ),
         InsufficientFundsError,
     ),
     # botocore names the error code in parentheses; the bare word "throttle" can be a parameter name.
