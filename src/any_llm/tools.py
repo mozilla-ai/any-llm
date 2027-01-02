@@ -229,7 +229,8 @@ def _type_to_json_schema(python_type: Any) -> dict[str, Any]:
         return {"type": "string"}
 
     primitive_map = {str: "string", int: "integer", float: "number", bool: "boolean"}
-    if python_type in primitive_map:
+    # Hashing a generic also hashes its arguments, including any unhashable Annotated metadata.
+    if origin is None and python_type in primitive_map:
         return {"type": primitive_map[python_type]}
 
     if python_type is bytes:

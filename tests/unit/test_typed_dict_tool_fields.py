@@ -46,6 +46,24 @@ def test_annotated_typed_dict_qualifiers_override_postponed_metadata() -> None:
     assert schema["required"] == ["count"]
 
 
+class BatchOptions(TypedDict):
+    ids: list[Annotated[int, {"description": "Document ID"}]]
+    weights: NotRequired[dict[str, Annotated[float, {"minimum": 0}]]]
+
+
+def rank_documents(options: BatchOptions) -> None:
+    """Rank a batch of documents."""
+
+
+def test_typed_dict_collections_with_unhashable_annotated_metadata() -> None:
+    schema = callable_to_tool(rank_documents)["function"]["parameters"]["properties"]["options"]
+    assert schema["properties"] == {
+        "ids": {"type": "array", "items": {"type": "integer"}},
+        "weights": {"type": "object", "additionalProperties": {"type": "number"}},
+    }
+    assert schema["required"] == ["ids"]
+
+
 class ReadOnlyOptions(ExtTypedDict, total=False):
     count: ReadOnly[Required[int]]
     ratio: Required[ReadOnly[float]]
