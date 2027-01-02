@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
-from any_llm.exceptions import BatchNotCompleteError
+from any_llm.exceptions import BatchNotCompleteError, InvalidRequestError, UnsupportedParameterError
 
 if TYPE_CHECKING:
     from google.genai import types
@@ -273,6 +273,117 @@ def test_convert_openai_request_to_inlined_request_basic() -> None:
     assert result.metadata == {"custom_id": "req-1"}
     assert result.config is not None
     assert result.config.max_output_tokens == 100
+
+
+def test_convert_openai_request_forwards_tools_tool_choice_and_response_format() -> None:
+    pytest.importorskip("google.genai")
+    from google.genai import types
+
+    from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
+
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Get weather",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+        },
+    }
+    entry = {
+        "custom_id": "req-1",
+        "body": {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "Weather in Paris?"}],
+            "tools": [tool],
+            "tool_choice": "required",
+            "response_format": {"type": "json_object"},
+        },
+    }
+
+    result = _convert_openai_request_to_inlined_request(entry)
+
+    config = result.config
+    assert config is not None
+    assert config.tools is not None
+    assert isinstance(config.tools[0], types.Tool)
+    assert config.tools[0].function_declarations is not None
+    assert config.tools[0].function_declarations[0].name == "get_weather"
+    assert config.tool_config is not None
+    assert config.tool_config.function_calling_config is not None
+    assert config.tool_config.function_calling_config.mode is not None
+    assert config.tool_config.function_calling_config.mode.value == "ANY"
+    assert config.response_mime_type == "application/json"
+
+
+def test_convert_openai_request_with_tools_only_sets_no_tool_config() -> None:
+    pytest.importorskip("google.genai")
+    from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
+
+    entry = {
+        "body": {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "tools": [{"type": "function", "function": {"name": "get_weather"}}],
+        },
+    }
+
+    result = _convert_openai_request_to_inlined_request(entry)
+
+    assert result.config is not None
+    assert result.config.tools is not None
+    assert len(result.config.tools) == 1
+    assert result.config.tool_config is None
+
+
+def test_convert_openai_request_enables_server_side_invocations_for_mixed_tools() -> None:
+    pytest.importorskip("google.genai")
+    from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
+
+    entry = {
+        "body": {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "tools": [{"type": "function", "function": {"name": "get_weather"}}, {"google_search": {}}],
+        },
+    }
+
+    result = _convert_openai_request_to_inlined_request(entry)
+
+    assert result.config is not None
+    assert result.config.tool_config is not None
+    assert result.config.tool_config.include_server_side_tool_invocations is True
+
+
+def test_convert_openai_request_unsupported_tool_choice_raises() -> None:
+    pytest.importorskip("google.genai")
+    from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
+
+    entry = {
+        "body": {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "tool_choice": "bogus",
+        },
+    }
+
+    with pytest.raises(UnsupportedParameterError, match="tool_choice"):
+        _convert_openai_request_to_inlined_request(entry)
+
+
+def test_convert_openai_request_unsupported_tool_raises() -> None:
+    pytest.importorskip("google.genai")
+    from any_llm.providers.gemini.utils import _convert_openai_request_to_inlined_request
+
+    entry = {
+        "body": {
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "tools": [{"type": "bogus"}],
+        },
+    }
+
+    with pytest.raises(InvalidRequestError, match="Unsupported tool"):
+        _convert_openai_request_to_inlined_request(entry)
 
 
 def test_convert_openai_request_sends_tool_result_images_as_parts_for_the_model() -> None:

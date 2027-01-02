@@ -564,7 +564,10 @@ class BaseAnthropicProvider(AnyLLM, ABC):
         async for entry in await self.client.messages.batches.results(batch_id):
             item = BatchResultItem(custom_id=entry.custom_id)
             if entry.result.type == "succeeded":
-                item.result = _convert_response(entry.result.message)
+                try:
+                    item.result = _convert_response(entry.result.message)
+                except ProviderError as e:
+                    item.error = BatchResultError(code=e.code or "unknown", message=e.message)
             elif entry.result.type == "errored":
                 err = entry.result.error
                 item.error = BatchResultError(

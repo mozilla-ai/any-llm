@@ -345,17 +345,20 @@ def test_build_parsed_message_passes_non_text_blocks_through() -> None:
     "output_format",
     [PydanticModel, {"format": {"type": "json_schema", "schema": {"type": "object"}}}],
 )
-def test_build_parsed_message_leaves_refusal_text_unparsed(output_format: type | dict[str, Any]) -> None:
-    """A refused turn keeps its text but is not parsed, so the caller can read stop_reason instead of catching."""
+@pytest.mark.parametrize("stop_reason", ["refusal", "schema_enforcement_failed"])
+def test_build_parsed_message_leaves_unusable_text_unparsed(
+    output_format: type | dict[str, Any], stop_reason: str
+) -> None:
+    """The turn keeps its text but is not parsed, so the caller can read stop_reason instead of catching."""
     from anthropic.types import TextBlock
     from anthropic.types.parsed_message import ParsedTextBlock
 
     message = _make_anthropic_message([TextBlock(type="text", text="I cannot help with that.")]).model_copy(
-        update={"stop_reason": "refusal"}
+        update={"stop_reason": stop_reason}
     )
     parsed = build_parsed_message(message, output_format)
 
-    assert parsed.stop_reason == "refusal"
+    assert parsed.stop_reason == stop_reason
     block = parsed.content[0]
     assert isinstance(block, ParsedTextBlock)
     assert block.text == "I cannot help with that."

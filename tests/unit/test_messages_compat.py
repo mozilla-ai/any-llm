@@ -3828,6 +3828,42 @@ def test_request_other_server_tool_blocks_are_dropped() -> None:
     }
 
 
+@pytest.mark.parametrize("text", ["99", None])
+def test_replay_response_content_with_tool_use(text: str | None) -> None:
+    message = ChatCompletionMessage(
+        role="assistant",
+        content=text,
+        tool_calls=[
+            ChatCompletionMessageFunctionToolCall(
+                id="call_a",
+                type="function",
+                function=Function(name="lookup", arguments='{"code":"0099","count":0}'),
+            )
+        ],
+    )
+    response = chat_completion_to_message_response(_gemini_completion(message, "tool_calls"))
+    params = MessagesParams(
+        model=response.model,
+        max_tokens=64,
+        messages=[
+            {"role": "user", "content": "Look up 0099"},
+            {"role": "assistant", "content": response.content},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_a", "content": "42"}]},
+        ],
+    )
+    original = params.model_copy(deep=True)
+
+    replayed = messages_params_to_completion_params(params)["messages"]
+
+    assert replayed[1]["content"] == text
+    call = replayed[1]["tool_calls"][0]
+    assert call["id"] == "call_a"
+    assert call["function"]["name"] == "lookup"
+    assert json.loads(call["function"]["arguments"]) == {"code": "0099", "count": 0}
+    assert replayed[2] == {"role": "tool", "tool_call_id": "call_a", "content": "42"}
+    assert params == original
+
+
 def test_response_round_trips_through_request_conversion() -> None:
     message = ChatCompletionMessage(
         role="assistant",

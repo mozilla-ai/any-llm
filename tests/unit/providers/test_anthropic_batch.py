@@ -620,3 +620,47 @@ async def test_acreate_batch_passes_anthropic_native_fields() -> None:
     )
 
     assert {key: params.get(key) for key in native} == native
+
+
+@pytest.mark.asyncio
+async def test_aretrieve_batch_results_schema_enforcement_failed_fails_only_its_item() -> None:
+    pytest.importorskip("anthropic")
+    from anthropic.types import Message, TextBlock, Usage
+
+    from any_llm.providers.anthropic.anthropic import AnthropicProvider
+
+    def _entry(custom_id: str, stop_reason: str) -> Mock:
+        entry = Mock()
+        entry.custom_id = custom_id
+        entry.result.type = "succeeded"
+        entry.result.message = Message.model_construct(
+            id="msg_123",
+            type="message",
+            role="assistant",
+            model="model-id",
+            stop_reason=stop_reason,
+            content=[TextBlock(type="text", text="Hello")],
+            usage=Usage(input_tokens=10, output_tokens=5),
+        )
+        return entry
+
+    async def _entries() -> Any:
+        yield _entry("req-1", "schema_enforcement_failed")
+        yield _entry("req-2", "end_turn")
+
+    with patch("any_llm.providers.anthropic.anthropic.AsyncAnthropic"):
+        provider = AnthropicProvider(api_key="test-key")
+
+    provider.client.messages.batches.retrieve = AsyncMock(return_value=_make_mock_message_batch())  # type: ignore[method-assign]
+    provider.client.messages.batches.results = AsyncMock(return_value=_entries())  # type: ignore[method-assign]
+
+    result = await provider._aretrieve_batch_results("msgbatch_123")
+
+    failed, succeeded = result.results
+    assert failed.custom_id == "req-1"
+    assert failed.result is None
+    assert failed.error is not None
+    assert failed.error.code == "schema_enforcement_failed"
+    assert "Discard the response" in failed.error.message
+    assert succeeded.error is None
+    assert succeeded.result is not None

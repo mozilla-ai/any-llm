@@ -11,8 +11,6 @@ from any_llm.exceptions import MissingApiKeyError, UnsupportedParameterError
 from any_llm.types.completion import ChatCompletionChunk
 from tests.constants import EXPECTED_PROVIDERS, LOCAL_PROVIDERS
 
-_NEBIUS_TRUNCATION = "Nebius cuts off streamed gpt-oss-120b tool-call arguments before the closing quote and brace"
-
 
 @pytest.mark.asyncio
 async def test_streaming_completion_async(
@@ -119,7 +117,6 @@ async def test_streaming_tool_call_keeps_one_id(
     provider_model_map: dict[LLMProvider, str],
     provider_client_config: dict[LLMProvider, dict[str, Any]],
     tools: list[dict[str, Any]],
-    request: pytest.FixtureRequest,
 ) -> None:
     """A streamed tool call's deltas share one id and name its function once.
 
@@ -159,16 +156,7 @@ async def test_streaming_tool_call_keeps_one_id(
             assert len(ids.get(index, set())) == 1, f"Tool call {index} carried ids {ids.get(index)}"
             assert names.get(index) == ["get_weather"], f"Tool call {index} carried names {names.get(index)}"
         for args in arguments.values():
-            try:
-                parsed = json.loads(args)
-            except json.JSONDecodeError:
-                if provider == LLMProvider.NEBIUS:
-                    pytest.xfail(_NEBIUS_TRUNCATION)
-                raise
-            assert "location" in parsed
-        if provider == LLMProvider.NEBIUS:
-            # Marked only after every check passed, so a complete Nebius response reports XPASS.
-            request.applymarker(pytest.mark.xfail(strict=False, reason=_NEBIUS_TRUNCATION))
+            assert "location" in json.loads(args)
     except MissingApiKeyError:
         if provider in EXPECTED_PROVIDERS:
             raise
