@@ -120,6 +120,71 @@ def test_convert_exception_budget_exceeded() -> None:
     assert isinstance(result, InsufficientFundsError)
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        # OpenAI reports an exhausted quota as 429, but retrying cannot help
+        # until the account is topped up, so it is not a rate limit.
+        (
+            _StatusError(
+                429,
+                "You exceeded your current quota, please check your plan and billing details.",
+                body={
+                    "error": {
+                        "message": "You exceeded your current quota",
+                        "type": "insufficient_quota",
+                        "code": "insufficient_quota",
+                    }
+                },
+            ),
+            InsufficientFundsError,
+        ),
+        # The same code flattened onto the exception, as the OpenAI SDK exposes it.
+        (_StatusError(429, "quota", code="insufficient_quota", type="insufficient_quota"), InsufficientFundsError),
+        # Some OpenAI-compatible gateways report an empty balance as 429 too.
+        (_StatusError(429, "Insufficient balance", code="insufficient_balance"), InsufficientFundsError),
+        # Anthropic's billing type, here on a status that would otherwise win.
+        (
+            _StatusError(
+                429, "billing", body={"type": "error", "error": {"type": "billing_error", "message": "billing"}}
+            ),
+            InsufficientFundsError,
+        ),
+        # A true rate limit keeps its class and its retry semantics.
+        (
+            _StatusError(
+                429,
+                "Rate limit reached for requests",
+                body={"error": {"message": "Rate limit reached", "type": "requests", "code": "rate_limit_exceeded"}},
+            ),
+            RateLimitError,
+        ),
+        # Gemini's quota wording is a transient rate limit, not a billing failure.
+        (
+            _StatusError(
+                429,
+                "Quota exceeded for metric: generate_content_free_tier_requests",
+                body={"error": {"code": 429, "message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}},
+            ),
+            RateLimitError,
+        ),
+        # 402 stays insufficient funds with or without a structured code.
+        (_StatusError(402, "Insufficient balance", code="insufficient_balance"), InsufficientFundsError),
+        (_StatusError(402, "Payment required"), InsufficientFundsError),
+        # No status and no code: the billing wording alone still classifies.
+        (
+            Exception("You exceeded your current quota, please check your plan and billing details."),
+            InsufficientFundsError,
+        ),
+        (Exception("insufficient_quota"), InsufficientFundsError),
+        (Exception("Quota exceeded for metric: requests per minute"), RateLimitError),
+    ],
+)
+def test_convert_exception_billing_codes_beat_the_status(error: Exception, expected: type[AnyLLMError]) -> None:
+    result = convert_exception(error, "openai")
+    assert type(result) is expected
+
+
 def test_convert_exception_bad_gateway() -> None:
     original = Exception("Bad gateway")
     result = convert_exception(original, "gateway")
@@ -1090,6 +1155,20 @@ def test_handle_exception_keeps_the_provider_name_an_any_llm_error_already_has()
             "internal_server_error",
         ),
         ({"error": {"message": "Slow down", "code": 429}}, RateLimitError, 429, None, None),
+        (
+            {
+                "error": {
+                    "message": "You exceeded your current quota",
+                    "type": "insufficient_quota",
+                    "code": "insufficient_quota",
+                    "status_code": 429,
+                }
+            },
+            InsufficientFundsError,
+            429,
+            "insufficient_quota",
+            "insufficient_quota",
+        ),
         ({"error": {"message": "Upstream failed", "code": 502}}, UpstreamProviderError, 502, None, None),
         (
             {"error": {"message": "Too many requests", "type": "rate_limit_error"}},
