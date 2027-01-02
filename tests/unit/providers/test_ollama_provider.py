@@ -3,6 +3,7 @@ import logging
 import os
 import time
 from collections.abc import AsyncIterator, Iterator
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -19,6 +20,7 @@ from any_llm.providers.ollama.utils import (
     _create_openai_chunk_from_ollama_chunk,
 )
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionParams
+from any_llm.utils.streaming import ChatCompletionAccumulator
 
 
 async def _completed_stream() -> AsyncIterator[OllamaChatResponse]:
@@ -947,6 +949,98 @@ async def test_tool_history_is_forwarded_in_native_ollama_format(stream: bool) -
         "tool_calls": [{"function": {"name": "get_weather", "arguments": {"location": "Paris"}}}],
     }
     assert sent[2] == {"role": "tool", "content": "15C and sunny", "tool_name": "get_weather"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_stream", [False, True])
+@pytest.mark.parametrize("second_stream", [False, True])
+async def test_reasoning_tool_turn_round_trip(first_stream: bool, second_stream: bool) -> None:
+    requests: list[dict[str, Any]] = []
+    response = {
+        "model": "llama3.2",
+        "created_at": "2024-09-12T21:17:29.110811Z",
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "thinking": "Check the weather",
+            "tool_calls": [{"function": {"name": "weather", "arguments": {"city": "Paris"}}}],
+        },
+        "done": True,
+        "done_reason": "stop",
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if body["stream"]:
+            return httpx.Response(
+                200, content=json.dumps(response) + "\n", headers={"content-type": "application/x-ndjson"}
+            )
+        return httpx.Response(200, json=response)
+
+    provider = OllamaProvider(api_base="http://ollama.test", transport=httpx.MockTransport(handle))
+    try:
+        messages: list[Any] = [{"role": "user", "content": "Weather?"}]
+        first = await provider.acompletion(model="llama3.2", messages=messages, stream=first_stream)
+        if first_stream:
+            assert isinstance(first, AsyncIterator)
+            accumulator = ChatCompletionAccumulator()
+            async for chunk in first:
+                accumulator.add(chunk)
+            first = accumulator.completion
+        assert isinstance(first, ChatCompletion)
+        assistant = first.choices[0].message
+        assert assistant.reasoning is not None
+        assert assistant.reasoning.content == "Check the weather"
+        assert assistant.model_dump(exclude_none=True)["reasoning"] == "Check the weather"
+        assert assistant.tool_calls
+        messages.extend([assistant, {"role": "tool", "tool_call_id": assistant.tool_calls[0].id, "content": "Sunny"}])
+        before = deepcopy(messages)
+        second = await provider.acompletion(model="llama3.2", messages=messages, stream=second_stream)
+        if second_stream:
+            assert isinstance(second, AsyncIterator)
+            _ = [chunk async for chunk in second]
+        assert messages == before
+        assert requests[1]["messages"] == [
+            {"role": "user", "content": "Weather?"},
+            {
+                "role": "assistant",
+                "thinking": "Check the weather",
+                "tool_calls": [{"function": {"name": "weather", "arguments": {"city": "Paris"}}}],
+            },
+            {"role": "tool", "content": "Sunny", "tool_name": "weather"},
+        ]
+    finally:
+        await provider.client._client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("tool_name", ["explicit_tool", "", None])
+async def test_assistant_history_preserves_native_fields(stream: bool, tool_name: str | None) -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "assistant", "content": "Answer", "reasoning": {"content": "inferred"}},
+        {
+            "role": "assistant",
+            "thinking": "explicit",
+            "reasoning": "inferred",
+            "images": ["aW1hZ2U="],
+            "tool_calls": [{"id": "call_1", "function": {"name": "weather", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_name": tool_name, "tool_call_id": "call_1", "content": "Sunny"},
+    ]
+    before = deepcopy(messages)
+    sent = await _sent_messages(messages, stream)
+    assert sent[0] == {"role": "assistant", "content": "Answer", "thinking": "inferred"}
+    assert sent[1] == {
+        "role": "assistant",
+        "content": "",
+        "thinking": "explicit",
+        "images": ["aW1hZ2U="],
+        "tool_calls": [{"function": {"name": "weather", "arguments": {}}}],
+    }
+    assert sent[2] == {"role": "tool", "tool_name": tool_name, "content": "Sunny"}
+    assert messages == before
 
 
 @pytest.mark.asyncio
