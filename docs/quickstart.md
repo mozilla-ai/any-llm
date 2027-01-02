@@ -143,6 +143,8 @@ Ollama, Gemini (including native Gemini models on Vertex AI) and Cohere raise `P
 
 To replay a streamed turn, for example to send tool results back, feed the chunks to `ChatCompletionAccumulator`. It assembles the same message a non-streaming call returns: text, reasoning, tool calls, and the `extra_content` that providers use to carry state across turns (Gemini's `thought_signature`, Anthropic's thinking `signature`, DeepSeek's `reasoning_content`).
 
+When a message is replayed to Ollama, its reasoning is sent as Ollama's `thinking` field. An explicit `thinking` field takes precedence.
+
 ```python
 from any_llm import completion
 from any_llm.utils.streaming import ChatCompletionAccumulator

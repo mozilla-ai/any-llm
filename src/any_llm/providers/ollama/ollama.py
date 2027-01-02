@@ -73,6 +73,8 @@ class OllamaProvider(AnyLLM):
     SUPPORTS_BATCH = False
     SUPPORTS_RERANK = False
 
+    _REPLAYS_MESSAGE_REASONING = True
+
     # The Ollama client only accepts a timeout at construction, not per request, so a per-request
     # `timeout` cannot be honored.
     TIMEOUT_SUPPORT = "unsupported"
@@ -327,21 +329,27 @@ class OllamaProvider(AnyLLM):
         tool_names_by_call_id: dict[str, str] = {}
         cleaned_messages = []
         for input_message in params.messages:
+            cleaned_message = input_message.copy()
+            if input_message["role"] == "assistant":
+                reasoning = cleaned_message.pop("reasoning", None)
+                if isinstance(reasoning, dict):
+                    reasoning = reasoning.get("content")
+                if isinstance(reasoning, str):
+                    cleaned_message.setdefault("thinking", reasoning)
             if input_message["role"] == "tool":
                 # OpenAI also allows a tool result as a list of content parts, while Ollama
                 # takes a plain string, so flatten it the same way user turns are.
                 tool_content, tool_images = self._extract_images_from_message(input_message)
-                cleaned_message: dict[str, Any] = {
-                    "role": "tool",
-                    "content": tool_content or "",
-                }
+                cleaned_message["content"] = tool_content or ""
                 if tool_images:
                     cleaned_message["images"] = tool_images
                 # OpenAI identifies a tool result by call id, Ollama by tool name.
                 tool_name = input_message.get("name") or tool_names_by_call_id.get(
                     input_message.get("tool_call_id", "")
                 )
-                if tool_name:
+                cleaned_message.pop("name", None)
+                cleaned_message.pop("tool_call_id", None)
+                if tool_name and not cleaned_message.get("tool_name"):
                     cleaned_message["tool_name"] = tool_name
             elif input_message["role"] == "assistant" and input_message.get("tool_calls"):
                 tool_calls: list[dict[str, Any]] = input_message["tool_calls"]
@@ -349,16 +357,11 @@ class OllamaProvider(AnyLLM):
                     if tool_call.get("id"):
                         tool_names_by_call_id[tool_call["id"]] = tool_call["function"]["name"]
                 text_content, images = self._extract_images_from_message(input_message)
-                cleaned_message = {
-                    "role": "assistant",
-                    "content": text_content or "",
-                    "tool_calls": _convert_tool_calls(tool_calls),
-                }
+                cleaned_message["content"] = text_content or ""
+                cleaned_message["tool_calls"] = _convert_tool_calls(tool_calls)
                 if images:
                     cleaned_message["images"] = images
             else:
-                cleaned_message = input_message.copy()
-
                 # Ollama takes a plain string for every role, so flatten content parts here too.
                 text_content, images = self._extract_images_from_message(input_message)
                 if "content" in input_message:
